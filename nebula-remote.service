@@ -1,0 +1,14 @@
+[Unit]
+Description=nebula-remote: drive nebula from your phone
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=@BIN@ serve
+# Also covers boot, when Wi-Fi may not have an address yet.
+Restart=on-failure
+RestartSec=5
+Environment=RUST_LOG=nebula_remote=info
+
+[Install]
+WantedBy=default.target

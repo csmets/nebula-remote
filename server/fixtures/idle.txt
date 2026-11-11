@@ -1,0 +1,13 @@
+❯ Run this exact bash command and nothing else: echo hello-nebula
+
+  Ran 1 shell command
+
+● The command printed hello-nebula.
+
+✻ Baked for 2s · done 10:31 AM
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Run the touch command now
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⚠ Transcript saving is off
+  ⏸ manual mode on · ? for shortcuts

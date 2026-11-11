@@ -1,0 +1,16 @@
+❯ Use the AskUserQuestion tool to ask me exactly one question: which color do I prefer, with the
+  two options Red and Blue. Do nothing else.
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☐ Color
+
+Which color do you prefer?
+
+  1. Red
+     Choose Red as your preferred color.
+❯ 2. Blue
+     Choose Blue as your preferred color.
+  3. Type something.
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel

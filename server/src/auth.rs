@@ -1,0 +1,167 @@
+//! Paired devices. A device pairs once with a short-lived code from
+//! `nebula-remote pair` and gets a long-lived random token in a cookie; only
+//! the token's hash is stored. `devices.json` is re-read when it changes, so
+//! `nebula-remote revoke` takes effect on a running server.
+
+use crate::config::{data_dir, now_ms, write_private};
+use anyhow::{bail, Result};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+pub const COOKIE: &str = "nr_device";
+const CODE_TTL_MS: i64 = 10 * 60 * 1000;
+const CODE_ATTEMPTS: u32 = 5;
+/// 32 symbols, so a random byte maps on without bias; no I or O.
+const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub token_hash: String,
+    pub created_at: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Pairing {
+    code_hash: String,
+    expires_at: i64,
+    attempts: u32,
+    /// A device moving to another address of this server: it is unpaired
+    /// when this code pairs, so the phone doesn't end up notified twice.
+    #[serde(default)]
+    replaces: Option<String>,
+}
+
+pub struct Auth {
+    devices_path: PathBuf,
+    pairing_path: PathBuf,
+    cache: Mutex<(Option<SystemTime>, Vec<Device>)>,
+}
+
+impl Auth {
+    pub fn new() -> Self {
+        let dir = data_dir();
+        Self {
+            devices_path: dir.join("devices.json"),
+            pairing_path: dir.join("pairing.json"),
+            cache: Mutex::new((None, Vec::new())),
+        }
+    }
+
+    pub fn devices(&self) -> Vec<Device> {
+        let mtime = std::fs::metadata(&self.devices_path)
+            .and_then(|m| m.modified())
+            .ok();
+        let mut cache = self.cache.lock();
+        if cache.0 != mtime || mtime.is_none() {
+            let devices = std::fs::read(&self.devices_path)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+            *cache = (mtime, devices);
+        }
+        cache.1.clone()
+    }
+
+    fn save(&self, devices: &[Device]) -> Result<()> {
+        write_private(&self.devices_path, &serde_json::to_vec_pretty(devices)?)
+    }
+
+    /// The device a cookie token belongs to.
+    pub fn device_for_token(&self, token: &str) -> Option<Device> {
+        let hash = sha256_hex(token.as_bytes());
+        self.devices().into_iter().find(|d| d.token_hash == hash)
+    }
+
+    /// Starts a pairing window and returns its code, shaped `XXXX-XXXX`.
+    /// With `replaces`, pairing with it unpairs that device.
+    pub fn new_pairing_code(&self, replaces: Option<&str>) -> Result<String> {
+        let mut bytes = [0u8; 8];
+        rand::fill(&mut bytes);
+        let code: String = bytes
+            .iter()
+            .map(|b| CODE_ALPHABET[(*b as usize) % 32] as char)
+            .collect();
+        let pairing = Pairing {
+            code_hash: sha256_hex(code.as_bytes()),
+            expires_at: now_ms() + CODE_TTL_MS,
+            attempts: 0,
+            replaces: replaces.map(str::to_string),
+        };
+        write_private(&self.pairing_path, &serde_json::to_vec(&pairing)?)?;
+        Ok(format!("{}-{}", &code[..4], &code[4..]))
+    }
+
+    /// Trades a pairing code for a new device and its token, and the device
+    /// it replaces, if any. A code works once, for ten minutes, and dies
+    /// after five wrong guesses.
+    pub fn pair(&self, code: &str, name: &str) -> Result<(Device, String, Option<Device>)> {
+        let pairing: Pairing = std::fs::read(&self.pairing_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .ok_or_else(|| anyhow::anyhow!("no pairing code is active — run `nebula-remote pair`"))?;
+        if now_ms() > pairing.expires_at {
+            let _ = std::fs::remove_file(&self.pairing_path);
+            bail!("that pairing code expired — run `nebula-remote pair` again");
+        }
+        let normalized: String = code
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        if sha256_hex(normalized.as_bytes()) != pairing.code_hash {
+            let attempts = pairing.attempts + 1;
+            if attempts >= CODE_ATTEMPTS {
+                let _ = std::fs::remove_file(&self.pairing_path);
+                bail!("wrong code too many times — run `nebula-remote pair` again");
+            }
+            let pairing = Pairing { attempts, ..pairing };
+            write_private(&self.pairing_path, &serde_json::to_vec(&pairing)?)?;
+            bail!("wrong pairing code");
+        }
+        let _ = std::fs::remove_file(&self.pairing_path);
+
+        let mut token = [0u8; 32];
+        rand::fill(&mut token);
+        let token = hex::encode(token);
+        let mut id = [0u8; 4];
+        rand::fill(&mut id);
+        let name = name.trim();
+        let device = Device {
+            id: hex::encode(id),
+            name: if name.is_empty() { "Phone".into() } else { name.chars().take(40).collect() },
+            token_hash: sha256_hex(token.as_bytes()),
+            created_at: now_ms(),
+        };
+        let mut devices = self.devices();
+        let replaced = pairing
+            .replaces
+            .and_then(|id| devices.iter().position(|d| d.id == id))
+            .map(|i| devices.remove(i));
+        devices.push(device.clone());
+        self.save(&devices)?;
+        Ok((device, token, replaced))
+    }
+
+    /// Removes the device whose id starts with `prefix`.
+    pub fn revoke(&self, prefix: &str) -> Result<Device> {
+        let mut devices = self.devices();
+        let matches: Vec<usize> = (0..devices.len())
+            .filter(|&i| devices[i].id.starts_with(prefix))
+            .collect();
+        let [i] = matches[..] else {
+            bail!("{} devices match {prefix:?}", matches.len());
+        };
+        let device = devices.remove(i);
+        self.save(&devices)?;
+        Ok(device)
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}

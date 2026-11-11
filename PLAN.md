@@ -1,0 +1,213 @@
+# nebula-remote — plan
+
+Drive [nebula](https://github.com/AgentSystemLabs/nebula) from a phone: see every
+session, get a push notification when one needs you or finishes, answer it, and
+start new sessions and worktrees — all against the same daemon the desktop TUI
+uses, so both always show the same tree.
+
+## Decisions
+
+| | |
+|---|---|
+| Phone | Android (Chrome) |
+| Notifications | Web Push (VAPID) from the server, through a service worker |
+| Reach | Home LAN, plus Tailscale for away from home — no router port forwarding |
+| Location | `~/projects/nebula-remote` |
+
+## Architecture
+
+```
+ Phone (Chrome PWA, HTTPS) ──LAN──▶ nebula-remote (this PC)    ──unix socket──▶ nebula daemon ◀── desktop TUI
+        ▲                           Rust · axum · nebula-core                    (owns every PTY)
+        └──── Web Push ◀────────────┘ on needs_feedback / finished
+```
+
+nebula-remote is just another client of the daemon socket
+(`$XDG_RUNTIME_DIR/nebula/daemon.sock`, length-prefixed MessagePack). It
+depends on `nebula-core` from the nebula repo, pinned to the tag of the
+installed nebula, so the protocol types are the daemon's own.
+
+### Server (`server/`, Rust)
+
+- One long-lived `Subscribe` connection: `Snapshot` then `EntityUpserted` /
+  `EntityRemoved` / `StatusChanged` deltas → in-memory tree.
+- REST: projects, worktrees, sessions; create worktree (`CreateWorktree`), new
+  session (`CreateAgent { starting_prompt }`), send a reply (`Input`, the same
+  two-write paste + Enter the TUI's follow-up box uses), archive, restart,
+  worktree check before delete (`CheckWorktree`).
+- WebSocket per open terminal: `Attach` / `Output` / `Input` ↔ xterm.js.
+- Conversation feed: the session's Claude transcript JSONL (`Agent.session_id`)
+  rendered as chat; `ReadSession` as the fallback for other harnesses.
+- Notifier: `StatusChanged` into `needs_feedback`, or `running → finished` →
+  Web Push, debounced, tapping opens that session.
+- TLS, device pairing, serves the built web app.
+- Runs as a systemd user service; reconnects when the daemon restarts
+  (`nebula reload` / `upgrade` drop every client).
+
+### Web app (`web/`, Vite + React + TS + Tailwind, PWA)
+
+- **Inbox** — needs-feedback first, then unseen finished, then running; grouped
+  by project.
+- **Session** — *Chat* tab (transcript, reply box, quick buttons: Yes / No /
+  Esc / Continue) and *Terminal* tab (xterm.js + key bar: Esc, Tab, ↑ ↓, Enter,
+  Ctrl-C, 1–3) for permission dialogs and menus.
+- **New session** — project → worktree (existing / new branch / main) → harness
+  & model → prompt; nebula's agent presets.
+- **Worktrees** — list, create, delete with the dirty/ahead check.
+
+### Security
+
+The server can drive agents that run shell commands, so:
+
+- Bind to the LAN address only (192.168.1.117 — give the PC a DHCP
+  reservation), never `0.0.0.0` (docker bridges).
+- HTTPS with a local CA from `mkcert`; install its root on the phone
+  (Settings → Security → Encryption & credentials → Install a certificate →
+  CA certificate). Needed anyway: service workers and Web Push require a
+  secure origin.
+- Pairing: the server prints a one-time code / QR; the phone trades it for a
+  long-lived device token (httpOnly, SameSite=Strict cookie). Devices are
+  listed and revocable. WebSocket upgrades check `Origin`.
+
+## Phases
+
+| Phase | Scope | Outcome |
+|---|---|---|
+| 0. Spike | Daemon client, handshake, snapshot, status stream; verify the risky assumptions | ✅ see findings below |
+| 1. See + get notified | Server, TLS, pairing, inbox, chat view, Web Push | ✅ — setup in [README.md](README.md) |
+| 2. Answer | Reply box, quick answers, live terminal, archive / restart | ✅ — see Phase 2 findings |
+| 3. Start work | New session, new worktree, presets, add project | ✅ — see Phase 3 findings |
+| 4. Polish | "At desk" mute, per-project mute, diff / PR view, Tailscale | ✅ — see Phase 4 findings |
+| Next? | Voice replies (phone mic → text), read-aloud of answers | Not started |
+
+## Phase 0 findings
+
+- **Protocol** — `[u32 LE length][rmp-serde payload]`, `nebula-core::codec`.
+  Handshake is `Hello { protocol_version }` → `HelloOk` or `Incompatible`.
+  nebula 0.46.0 speaks protocol 51 and accepts ≥ 49.
+- **Notification trigger is reliable** — nebula's status machine
+  (`nebula-daemon/src/status.rs`) already folds permission prompts *and*
+  `AskUserQuestion` dialogs into `needs_feedback`, and holds `running` while
+  background subagents are still working, so a `finished` really is the end of
+  the turn.
+- **Terminal size is shared** — `Attach` resizes the PTY to the attaching
+  client's grid and `Resize` is last-writer-wins. A phone attaching at its own
+  width would reflow the desktop TUI. So the phone attaches at the PTY's
+  *current* size (read from `TailOutput`'s `cols` / `rows`) and scrolls a
+  full-size xterm.js. "Fit to phone" is opt-in: it borrows the PTY at the
+  phone's grid and hands the old size back on leaving (unless something else
+  resized it meanwhile). Chat is the default view.
+- **Upgrades** — a nebula release that moves `MIN_COMPATIBLE_PROTOCOL` past
+  ours makes the handshake fail with a clear message; `make sync-nebula`
+  repins `nebula-core` to `nebula --version` and rebuilds.
+
+Run the spike: `cargo run --example watch` (read-only — it never changes
+daemon state).
+
+## Phase 2 findings
+
+Verified against real Claude Code 2.1.310 sessions, in an isolated nebula
+daemon (`NEBULA_RUNTIME_DIR` / `NEBULA_DATA_DIR`) so no real session was
+touched. Screens captured from Claude are the parser's test fixtures
+(`server/fixtures/`).
+
+- **Answering = keystrokes, verified.** The server rebuilds the screen
+  (attach at the PTY's size, replay its 1 MB ring through `vt100`), finds the
+  dialog by its `❯` cursor, moves with arrow keys, re-reads to confirm the
+  cursor landed, then presses Enter. "Type something." takes the text typed
+  over it. The phone sends the label it showed; a dialog that changed
+  meanwhile is refused (409) rather than answered blind.
+- **Dialogs differ.** Permission prompts are numbered with wrapping labels;
+  questions have per-option descriptions and a rule before "Chat about this";
+  multi-question asks end in an un-hinted review step; the folder-trust
+  prompt is unnumbered and defaults to "No, exit". The prompt box also starts
+  with `❯`, so a dialog needs a numbered list or a key hint under it.
+- **Not every dialog is `needs_feedback`.** A session started in a new folder
+  sits at the trust prompt while nebula still says `running` (no hook has
+  fired yet). So the server watches every PTY that starts — new session or
+  resume — until it reaches its prompt box; a dialog that stays up 8 s marks
+  the session waiting (the phone shows it as "Needs you") and notifies. The
+  open session page also polls a running session's screen.
+- **Declining keeps nebula at `needs_feedback`** until the next message:
+  Claude ends that turn without a Stop hook, suppresses `idle_prompt` after a
+  keypress, and in this setup prints no OSC 9;4 progress (none of the live
+  sessions did either). Same at the desk. Claude is asking "What should Claude
+  do instead?", so the phone leaves it as waiting.
+- **Answers are in the transcript**: `toolUseResult.answers` maps question
+  text → the pick (several comma-joined, or the typed text). The chat marks
+  the picked option.
+- **Replies** are typed as nebula's follow-up box does: a bracketed paste only
+  for several lines, Enter as its own write. A reply refuses while a dialog
+  is open unless dismissed (Esc) first — keys would otherwise answer it.
+- **Waking a stopped session**: attach with a size makes nebula resume it;
+  the reply waits for the prompt box, whose top edge can carry the session
+  title (`─── name ─`).
+- **The transcript trails the status** by a moment at a turn's end; the chat
+  re-reads 1.5 s after each status change.
+
+## Phase 3 findings
+
+Verified in the isolated daemon, through the phone UI (new session on the
+main checkout, in a new worktree, delete with the check, add an existing repo
+and a new one).
+
+- **Harnesses come from nebula-core's own registry** (`harness::registry` over
+  the `harnesses` / `custom_harnesses` settings), filtered by `<id>_enabled`;
+  the form preselects the `<id>_model` / `<id>_effort` settings. No `nebula`
+  CLI call, so the service's PATH doesn't matter. Codex and Cursor list no
+  models (nebula reads theirs from the CLIs), so the form takes a typed id.
+- **Presets** are read from nebula's `agent_presets.json`; the server composes
+  prefix + task + postfix (blank-line separated, 16 KB cap) as the TUI does.
+- **Names**: a session started without one gets the first free `agent-N` in
+  its worktree plus `auto_title`, so the agent titles itself
+  (`nebula rename`) like any TUI-made session.
+- **Worktrees**: `CreateWorktree` fetches origin and runs the project's
+  worktree hook before its Ack (up to ~60 s, so a 90 s timeout); spaces in a
+  typed branch become hyphens, as `nebula worktree` does. nebula's refusals
+  (existing branch, path in use) reach the phone as messages.
+- **Deleting a worktree** shows `CheckWorktree` first and forces only after
+  the user confirms what's lost. nebula's own managed hook file counts as an
+  uncommitted change. The daemon announces only the worktree's removal (the
+  store cascades its sessions silently), so the hub drops those sessions
+  itself — likewise a removed project's worktrees.
+- **Adding a project** offers the git checkouts in `--projects-dir`
+  (default `~/projects`) that aren't projects yet — repo roots only, not
+  worktree checkouts — and the server only registers a path from that list.
+  A new project is a new folder there (`create_missing`: nebula makes it and
+  `git init`s it); its name is restricted to `[A-Za-z0-9._-]`.
+
+## Phase 4 findings
+
+- **At the desk = recent input, unlocked.** Idle time comes from the
+  compositor over Wayland's `ext-idle-notify`. Hyprland speaks version 2,
+  whose input-only idle ignores inhibitors, so a video playing in a tab
+  doesn't count as you being there. The lock state comes from
+  `omarchy-shell lock isLocked`, since omarchy's lock screen sets no logind
+  hint. With no compositor to ask, everything is sent.
+- **Held, not dropped.** A notification raised while you're at the PC is held
+  per session. Every 10 s, once you're away (or the setting is off), it is
+  sent if it still stands: the session is still waiting, or its finish is
+  still unseen. Answered or read at the desk means never sent. A muted project
+  never notifies; muting is per nebula project id, kept in `prefs.json`.
+- **Changes mirror nebula's own diff modal.** It uses git with
+  `GIT_OPTIONAL_LOCKS=0`, so a status refresh never holds `index.lock` under
+  an agent's commit. *Whole branch* compares the working tree with the
+  merge-base of HEAD and the base nebula's delete check uses: the
+  `worktree_base_branch` setting (origin's copy first), else `origin/HEAD`,
+  else the main checkout's branch. *Uncommitted* is against HEAD. Untracked
+  files are shown whole via `diff --no-index`. Patches are capped per file
+  (2000 lines) and per answer (1.5 MB).
+- **PRs come from `gh pr view`** in the worktree, with checks folded into
+  passed / failed / pending. "No PR", no remote and a non-GitHub remote all
+  read as no PR. Under the systemd service, `gh` reaches its keyring login
+  through the user session's D-Bus.
+- **Tailscale is a second listener, not a wildcard.** `tailscale status
+  --json` gives the tailnet IPv4 and MagicDNS name. The server binds that
+  address, polling every minute until Tailscale is up. It reissues the mkcert
+  certificate to cover the name and reloads it for both listeners, so the
+  phone, which already trusts the CA, needs nothing new.
+- **One origin per phone.** The LAN and tailnet addresses are different
+  origins, so each has its own cookie, service worker and push subscription.
+  A phone on both would get every notification twice. *Switch to Tailscale*
+  mints a pairing code tied to the device asking. Pairing with it at the
+  tailnet address unpairs the old device and drops its push subscriptions.

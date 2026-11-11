@@ -1,0 +1,91 @@
+import { lazy, StrictMode, Suspense, useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { BrowserRouter, Navigate, Route, Routes, useNavigate } from "react-router";
+import { api, ApiError } from "./api";
+import { Button } from "./components/ui";
+import { ChangesPage } from "./pages/Changes";
+import { Inbox } from "./pages/Inbox";
+import { NewSession } from "./pages/NewSession";
+import { AddProject, ProjectPage, Projects } from "./pages/Projects";
+import { Pair } from "./pages/Pair";
+import { Session } from "./pages/Session";
+import { Settings } from "./pages/Settings";
+import { refreshPush, serviceWorker } from "./push";
+import { TreeProvider } from "./tree";
+import "./index.css";
+
+const TerminalPage = lazy(() => import("./pages/Terminal"));
+
+type Auth = "checking" | "paired" | "unpaired" | "unreachable";
+
+function App() {
+  const [auth, setAuth] = useState<Auth>("checking");
+  const navigate = useNavigate();
+
+  const check = () =>
+    api("/api/me")
+      .then(() => setAuth("paired"))
+      .catch((e) => setAuth(e instanceof ApiError && e.status === 401 ? "unpaired" : "unreachable"));
+
+  useEffect(() => {
+    serviceWorker();
+    check();
+    // A tapped notification, with the app already open, routes here.
+    const onMessage = (e: MessageEvent) => {
+      if (e.data?.type === "open") navigate(e.data.url);
+    };
+    navigator.serviceWorker?.addEventListener("message", onMessage);
+    return () => navigator.serviceWorker?.removeEventListener("message", onMessage);
+  }, [navigate]);
+
+  useEffect(() => {
+    if (auth === "paired") refreshPush();
+  }, [auth]);
+
+  if (auth === "checking") return null;
+  if (auth === "unreachable")
+    return (
+      <main className="mx-auto max-w-md space-y-4 px-4 py-16 text-center">
+        <p className="text-muted">Can't reach your PC. Is nebula-remote running, and is this phone on the same Wi-Fi?</p>
+        <Button onClick={check}>Try again</Button>
+      </main>
+    );
+  if (auth === "unpaired")
+    return (
+      <Routes>
+        <Route path="/pair" element={<Pair />} />
+        <Route path="*" element={<Navigate to="/pair" replace />} />
+      </Routes>
+    );
+  return (
+    <TreeProvider>
+      <Routes>
+        <Route path="/" element={<Inbox />} />
+        <Route path="/s/:id" element={<Session />} />
+        <Route path="/s/:id/changes" element={<ChangesPage />} />
+        <Route
+          path="/s/:id/terminal"
+          element={
+            <Suspense fallback={null}>
+              <TerminalPage />
+            </Suspense>
+          }
+        />
+        <Route path="/settings" element={<Settings />} />
+        <Route path="/new" element={<NewSession />} />
+        <Route path="/projects" element={<Projects />} />
+        <Route path="/projects/add" element={<AddProject />} />
+        <Route path="/p/:id" element={<ProjectPage />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </TreeProvider>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <BrowserRouter>
+      <App />
+    </BrowserRouter>
+  </StrictMode>,
+);

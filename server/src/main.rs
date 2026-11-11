@@ -1,0 +1,232 @@
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use nebula_remote::api::{self, AppState};
+use nebula_remote::auth::Auth;
+use nebula_remote::cert::{self, CertPaths};
+use nebula_remote::config;
+use nebula_remote::hub::Hub;
+use nebula_remote::config::Tailnet;
+use nebula_remote::notify::Notifier;
+use nebula_remote::presence::Presence;
+use nebula_remote::transcript::Transcripts;
+use axum_server::tls_rustls::RustlsConfig;
+use qrcode::render::unicode::Dense1x2;
+use qrcode::QrCode;
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+const DEFAULT_PORT: u16 = 8443;
+/// How often to look for Tailscale coming up, while it isn't.
+const TAILNET_CHECK: Duration = Duration::from_secs(60);
+
+/// Drive nebula from a phone, on the LAN or a tailnet.
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the server (the default).
+    Serve(ServeArgs),
+    /// Print a one-time code and QR that pairs a phone.
+    Pair(HostArgs),
+    /// List paired devices.
+    Devices,
+    /// Unpair a device by id (or a unique prefix of it).
+    Revoke { id: String },
+    /// Reissue the HTTPS certificate for this machine's current addresses.
+    Cert(HostArgs),
+}
+
+#[derive(clap::Args)]
+struct HostArgs {
+    /// Address the phone reaches this machine at (default: the LAN address).
+    #[arg(long)]
+    host: Option<IpAddr>,
+    #[arg(long, default_value_t = DEFAULT_PORT)]
+    port: u16,
+}
+
+#[derive(clap::Args)]
+struct ServeArgs {
+    #[command(flatten)]
+    host: HostArgs,
+    /// The built web app.
+    #[arg(long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/../web/dist"))]
+    web_dir: PathBuf,
+    /// Where the phone can add repos from and create new projects
+    /// (default: ~/projects).
+    #[arg(long)]
+    projects_dir: Option<PathBuf>,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "nebula_remote=info".into()),
+        )
+        .init();
+    let cli = Cli::parse();
+    match cli.command.unwrap_or(Command::Serve(ServeArgs {
+        host: HostArgs { host: None, port: DEFAULT_PORT },
+        web_dir: concat!(env!("CARGO_MANIFEST_DIR"), "/../web/dist").into(),
+        projects_dir: None,
+    })) {
+        Command::Serve(args) => serve(args).await,
+        Command::Pair(args) => {
+            let host = match config::tailnet().await {
+                Some(tailnet) => tailnet.host(),
+                None => host(&args)?.to_string(),
+            };
+            print_pairing(&Auth::new(), &host, args.port)?;
+            Ok(())
+        }
+        Command::Devices => {
+            let devices = Auth::new().devices();
+            if devices.is_empty() {
+                println!("no paired devices — run `nebula-remote pair`");
+            }
+            for d in devices {
+                println!("{}  {}", d.id, d.name);
+            }
+            Ok(())
+        }
+        Command::Revoke { id } => {
+            let device = Auth::new().revoke(&id)?;
+            Notifier::load()?.forget_device(&device.id)?;
+            println!("unpaired {} ({})", device.name, device.id);
+            Ok(())
+        }
+        Command::Cert(args) => {
+            let hosts = cert_hosts(host(&args)?, config::tailnet().await.as_ref());
+            cert::issue(&CertPaths::new(), &hosts)
+        }
+    }
+}
+
+fn host(args: &HostArgs) -> Result<IpAddr> {
+    match args.host {
+        Some(ip) => Ok(ip),
+        None => config::lan_ip().context("finding this machine's LAN address (pass --host)"),
+    }
+}
+
+fn cert_hosts(ip: IpAddr, tailnet: Option<&Tailnet>) -> Vec<String> {
+    let name = config::hostname();
+    let mut hosts = vec![ip.to_string(), "localhost".into(), "127.0.0.1".into()];
+    if !name.is_empty() {
+        hosts.push(name.clone());
+        hosts.push(format!("{name}.local"));
+    }
+    if let Some(tailnet) = tailnet {
+        hosts.push(tailnet.ip.to_string());
+        hosts.extend(tailnet.name.clone());
+    }
+    hosts
+}
+
+async fn serve(args: ServeArgs) -> Result<()> {
+    let ip = host(&args.host)?;
+    let port = args.host.port;
+    let tailnet = config::tailnet().await;
+    let certs = CertPaths::new();
+    cert::ensure(&certs, &cert_hosts(ip, tailnet.as_ref()))?;
+    if !args.web_dir.join("index.html").exists() {
+        tracing::warn!(dir = %args.web_dir.display(), "web app not built — run `make web`");
+    }
+
+    let auth = Arc::new(Auth::new());
+    let notifier = Arc::new(Notifier::load()?);
+    let hub = Hub::new(notifier.clone(), auth.clone(), Arc::new(Transcripts::default()), Presence::start());
+    tokio::spawn(hub.clone().run());
+    tokio::spawn(hub.clone().release_held());
+
+    let state = AppState {
+        hub,
+        auth: auth.clone(),
+        notifier,
+        root_ca: Arc::new(cert::root_ca().context("reading mkcert's root CA")?),
+        projects_dir: Arc::new(args.projects_dir.unwrap_or_else(|| {
+            std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("projects")
+        })),
+        tailnet_url: Default::default(),
+    };
+    let tailnet_url = state.tailnet_url.clone();
+    let app = api::router(state, args.web_dir);
+    let tls = RustlsConfig::from_pem_file(&certs.cert, &certs.key).await?;
+    let addr = SocketAddr::new(ip, port);
+
+    println!("nebula-remote on https://{addr}");
+    if auth.devices().is_empty() {
+        let host = tailnet.as_ref().map_or_else(|| ip.to_string(), Tailnet::host);
+        print_pairing(&auth, &host, port)?;
+    }
+    tokio::spawn(serve_tailnet(app.clone(), tls.clone(), ip, port, tailnet_url));
+    axum_server::bind_rustls(addr, tls)
+        .serve(app.into_make_service())
+        .await?;
+    Ok(())
+}
+
+/// Serves on the tailnet address too, from whenever Tailscale is up: the
+/// certificate is reissued to cover the tailnet name, and the LAN listener
+/// shares it. Never binds a wildcard address (docker bridges).
+async fn serve_tailnet(
+    app: axum::Router,
+    tls: RustlsConfig,
+    lan: IpAddr,
+    port: u16,
+    url: Arc<parking_lot::RwLock<Option<String>>>,
+) {
+    let mut reported = false;
+    loop {
+        if let Some(tailnet) = config::tailnet().await {
+            let hosts = cert_hosts(lan, Some(&tailnet));
+            let certs = CertPaths::new();
+            let issued = tokio::task::spawn_blocking(move || cert::ensure(&certs, &hosts)).await;
+            let certs = CertPaths::new();
+            match issued {
+                Ok(Ok(())) => {
+                    if let Err(e) = tls.reload_from_pem_file(&certs.cert, &certs.key).await {
+                        tracing::warn!(error = %e, "couldn't load the reissued certificate");
+                    }
+                }
+                Ok(Err(e)) => tracing::warn!(error = %e, "couldn't cover the tailnet name in the certificate"),
+                Err(e) => tracing::warn!(error = %e, "certificate task failed"),
+            }
+            let public = format!("https://{}:{port}", tailnet.host());
+            *url.write() = Some(public.clone());
+            println!("nebula-remote on {public} (Tailscale)");
+            let served = axum_server::bind_rustls(SocketAddr::new(tailnet.ip, port), tls.clone())
+                .serve(app.clone().into_make_service())
+                .await;
+            *url.write() = None;
+            if let Err(e) = served {
+                tracing::warn!(error = %e, ip = %tailnet.ip, "couldn't serve on the tailnet address");
+            }
+        } else if !reported {
+            reported = true;
+            tracing::info!("Tailscale isn't up; serving on the LAN only (checking again every minute)");
+        }
+        tokio::time::sleep(TAILNET_CHECK).await;
+    }
+}
+
+fn print_pairing(auth: &Auth, host: &str, port: u16) -> Result<()> {
+    let code = auth.new_pairing_code(None)?;
+    let url = format!("https://{host}:{port}/pair#{code}");
+    let qr = QrCode::new(url.as_bytes())?
+        .render::<Dense1x2>()
+        .quiet_zone(true)
+        .build();
+    println!("\n{qr}\nPair a phone: scan the code, or open {url}");
+    println!("Pairing code {code} — works once, for 10 minutes.\n");
+    Ok(())
+}

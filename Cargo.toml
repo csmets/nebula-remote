@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["server"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+# Pinned to the installed nebula's tag; `make sync-nebula` moves it.
+nebula-core = { git = "https://github.com/AgentSystemLabs/nebula", tag = "v0.46.0" }
+tokio = { version = "1", features = ["process", "rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
+anyhow = "1"

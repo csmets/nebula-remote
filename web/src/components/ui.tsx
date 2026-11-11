@@ -1,0 +1,141 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { Link } from "react-router";
+import type { Agent, Status } from "../api";
+import { useLive } from "../tree";
+
+/** Nebula's own card colors: red asks, blue is an unread finish, amber is working. */
+export function statusLook(status: Status, unseen: boolean) {
+  switch (status) {
+    case "needs_feedback":
+      return { label: "Needs you", dot: "bg-red", edge: "border-l-red", text: "text-red" };
+    case "running":
+      return { label: "Working", dot: "bg-amber animate-pulse", edge: "border-l-amber", text: "text-amber" };
+    case "finished":
+      return unseen
+        ? { label: "Done", dot: "bg-blue", edge: "border-l-blue", text: "text-blue" }
+        : { label: "Idle", dot: "bg-muted/50", edge: "border-l-line", text: "text-muted" };
+    case "fresh":
+      return { label: "New", dot: "bg-muted/50", edge: "border-l-line", text: "text-muted" };
+    case "terminated":
+      return { label: "Exited", dot: "bg-muted/30", edge: "border-l-line", text: "text-muted" };
+    case "disconnected":
+      return { label: "Disconnected", dot: "bg-muted/30", edge: "border-l-line", text: "text-muted" };
+  }
+}
+
+export function StatusDot({ agent }: { agent: Pick<Agent, "status" | "unseen"> }) {
+  return <span className={`inline-block size-2.5 shrink-0 rounded-full ${statusLook(agent.status, agent.unseen).dot}`} />;
+}
+
+/** Re-renders every `ms`, for relative times. */
+export function useNow(ms = 30_000) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), ms);
+    return () => clearInterval(t);
+  }, [ms]);
+  return now;
+}
+
+export function Header({
+  title,
+  back,
+  right,
+  below,
+}: {
+  title: ReactNode;
+  back?: boolean;
+  right?: ReactNode;
+  below?: ReactNode;
+}) {
+  return (
+    <header className="sticky top-0 z-10 border-b border-line bg-bg/90 backdrop-blur">
+      <div className="flex h-14 items-center gap-2 px-4">
+        {back && (
+          <Link to="/" className="-ml-2 grid size-10 place-items-center rounded-full active:bg-surface-2" aria-label="Back">
+            <svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M15 18l-6-6 6-6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </Link>
+        )}
+        <div className="min-w-0 flex-1">{title}</div>
+        {right}
+      </div>
+      {below}
+      <ConnectionBar />
+    </header>
+  );
+}
+
+function ConnectionBar() {
+  const { tree, online } = useLive();
+  if (!online)
+    return <div className="bg-amber/15 px-4 py-1.5 text-xs text-amber">Reconnecting to your PC…</div>;
+  if (tree && !tree.connected)
+    return <div className="bg-red/15 px-4 py-1.5 text-xs text-red">nebula isn't running on your PC</div>;
+  return null;
+}
+
+export function Button({
+  children,
+  onClick,
+  kind = "primary",
+  disabled,
+  type = "button",
+}: {
+  children: ReactNode;
+  onClick?: () => void;
+  kind?: "primary" | "quiet";
+  disabled?: boolean;
+  type?: "button" | "submit";
+}) {
+  const look =
+    kind === "primary"
+      ? "bg-accent text-white dark:text-bg active:opacity-80"
+      : "bg-surface-2 text-text active:bg-line";
+  return (
+    <button
+      type={type}
+      onClick={onClick}
+      disabled={disabled}
+      className={`h-10 rounded-lg px-4 text-sm font-medium disabled:opacity-50 ${look}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
+  return <div className={`rounded-xl border border-line bg-surface p-4 ${className}`}>{children}</div>;
+}
+
+export function BellIcon({ off, className }: { off?: boolean; className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+      <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+      {off && <path d="M3 3l18 18" />}
+    </svg>
+  );
+}
+
+export function ProjectsLink() {
+  return (
+    <Link to="/projects" className="grid size-10 place-items-center rounded-full active:bg-surface-2" aria-label="Projects">
+      <svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="1.8">
+        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" strokeLinejoin="round" />
+      </svg>
+    </Link>
+  );
+}
+
+export function GearLink() {
+  return (
+    <Link to="/settings" className="-mr-2 grid size-10 place-items-center rounded-full active:bg-surface-2" aria-label="Settings">
+      <svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="1.8">
+        <circle cx="12" cy="12" r="3" />
+        <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
+      </svg>
+    </Link>
+  );
+}

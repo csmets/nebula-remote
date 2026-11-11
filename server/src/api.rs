@@ -1,0 +1,623 @@
+//! HTTP surface: the JSON API under `/api`, the live tree as server-sent
+//! events, and the built web app for everything else.
+
+use crate::auth::{Auth, Device, COOKIE};
+use crate::changes::{self, Scope};
+use crate::hub::Hub;
+use crate::notify::{Notifier, Payload, Subscription};
+use crate::prefs::Prefs;
+use crate::presence::Desk;
+use crate::screen::{self, Conflict, Dialog};
+use crate::transcript::Item;
+use axum::extract::ws::WebSocketUpgrade;
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Extension, Json, Router};
+use crate::launch;
+use nebula_core::{AgentId, AgentKind, ClientRequest, ProjectId, ServerEvent, WorktreeCheck, WorktreeId};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use std::convert::Infallible;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio_stream::wrappers::WatchStream;
+use tokio_stream::{Stream, StreamExt};
+use tower_http::services::{ServeDir, ServeFile};
+
+#[derive(Clone)]
+pub struct AppState {
+    pub hub: Arc<Hub>,
+    pub auth: Arc<Auth>,
+    pub notifier: Arc<Notifier>,
+    pub root_ca: Arc<Vec<u8>>,
+    /// Where repos that could become projects live, and new ones are made.
+    pub projects_dir: Arc<PathBuf>,
+    /// This server's address on the tailnet (`https://pc.tailnet.ts.net:8443`),
+    /// once Tailscale is up.
+    pub tailnet_url: Arc<RwLock<Option<String>>>,
+}
+
+pub fn router(state: AppState, web_dir: PathBuf) -> Router {
+    let private = Router::new()
+        .route("/me", get(me))
+        .route("/state", get(tree))
+        .route("/events", get(events))
+        .route("/agents/{id}/transcript", get(transcript))
+        .route("/agents/{id}/seen", post(seen))
+        .route("/agents/{id}/screen", get(screen_view))
+        .route("/agents/{id}/choose", post(choose))
+        .route("/agents/{id}/send", post(send))
+        .route("/agents/{id}/keys", post(keys))
+        .route("/agents/{id}/archive", post(archive))
+        .route("/agents/{id}/restart", post(restart))
+        .route("/agents/{id}/terminal", get(terminal))
+        .route("/launch", get(launch_options))
+        .route("/sessions", post(new_session))
+        .route("/projects", post(add_project))
+        .route("/projects/candidates", get(project_candidates))
+        .route("/worktrees", post(new_worktree))
+        .route("/worktrees/{id}/check", get(check_worktree))
+        .route("/worktrees/{id}/delete", post(delete_worktree))
+        .route("/worktrees/{id}/changes", get(worktree_changes))
+        .route("/worktrees/{id}/pr", get(worktree_pr))
+        .route("/prefs", get(get_prefs).post(set_prefs))
+        .route("/handoff", post(handoff))
+        .route("/push/subscribe", post(subscribe))
+        .route("/push/unsubscribe", post(unsubscribe))
+        .route("/push/test", post(test_push))
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_device));
+    let api = Router::new()
+        .route("/health", get(|| async { "ok" }))
+        .route("/pair", post(pair))
+        .route("/push/key", get(push_key))
+        .merge(private)
+        .fallback(|| async { StatusCode::NOT_FOUND });
+
+    let app = ServeDir::new(&web_dir).fallback(ServeFile::new(web_dir.join("index.html")));
+    Router::new()
+        .nest("/api", api)
+        .route("/ca.crt", get(ca_cert))
+        .fallback_service(app)
+        .layer(middleware::from_fn(same_origin_writes))
+        .layer(middleware::from_fn(cache_policy))
+        .with_state(state)
+}
+
+// -- middleware --
+
+async fn require_device(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
+    let device = cookie(req.headers(), COOKIE).and_then(|token| state.auth.device_for_token(&token));
+    match device {
+        Some(device) => {
+            req.extensions_mut().insert(device);
+            next.run(req).await
+        }
+        None => (StatusCode::UNAUTHORIZED, "not paired").into_response(),
+    }
+}
+
+/// Writes must come from a page on this origin (the cookie is SameSite
+/// Strict as well; this is the belt to its braces).
+async fn same_origin_writes(req: Request, next: Next) -> Response {
+    if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+        return next.run(req).await;
+    }
+    if !same_origin(req.uri(), req.headers()) {
+        return (StatusCode::FORBIDDEN, "cross-origin write refused").into_response();
+    }
+    next.run(req).await
+}
+
+fn same_origin(uri: &Uri, headers: &HeaderMap) -> bool {
+    // HTTP/2 carries the host as the URI's authority, HTTP/1.1 as a header.
+    let host = uri
+        .authority()
+        .map(|a| a.as_str())
+        .or_else(|| headers.get(header::HOST).and_then(|h| h.to_str().ok()));
+    let origin = headers.get(header::ORIGIN).and_then(|h| h.to_str().ok());
+    match (host, origin) {
+        (Some(host), Some(origin)) => origin.strip_prefix("https://") == Some(host),
+        _ => false,
+    }
+}
+
+/// Hashed build assets are immutable; everything else (the HTML shell, the
+/// service worker, the manifest) is revalidated so a rebuild shows at once.
+async fn cache_policy(req: Request, next: Next) -> Response {
+    let immutable = req.uri().path().starts_with("/assets/");
+    let mut res = next.run(req).await;
+    let value = if immutable { "public, max-age=31536000, immutable" } else { "no-cache" };
+    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
+    res
+}
+
+fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|pair| {
+            let (k, v) = pair.trim().split_once('=')?;
+            (k == name).then(|| v.to_string())
+        })
+}
+
+// -- handlers --
+
+type ApiResult<T> = Result<T, (StatusCode, String)>;
+
+fn bad(e: impl std::fmt::Display) -> (StatusCode, String) {
+    (StatusCode::BAD_REQUEST, e.to_string())
+}
+
+fn failed(e: impl std::fmt::Display) -> (StatusCode, String) {
+    (StatusCode::BAD_GATEWAY, e.to_string())
+}
+
+#[derive(Deserialize)]
+struct PairRequest {
+    code: String,
+    name: String,
+}
+
+async fn pair(State(state): State<AppState>, Json(body): Json<PairRequest>) -> ApiResult<Response> {
+    let (device, token, replaced) = state.auth.pair(&body.code, &body.name).map_err(bad)?;
+    tracing::info!(device = %device.id, name = %device.name, "paired a device");
+    if let Some(old) = replaced {
+        tracing::info!(device = %old.id, name = %old.name, "unpaired the device it replaces");
+        state.notifier.forget_device(&old.id).map_err(failed)?;
+    }
+    let cookie = format!("{COOKIE}={token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=315360000");
+    Ok(([(header::SET_COOKIE, cookie)], Json(DeviceView::from(&device))).into_response())
+}
+
+#[derive(Serialize)]
+struct DeviceView {
+    id: String,
+    name: String,
+}
+
+impl From<&Device> for DeviceView {
+    fn from(d: &Device) -> Self {
+        Self { id: d.id.clone(), name: d.name.clone() }
+    }
+}
+
+#[derive(Serialize)]
+struct Me {
+    #[serde(flatten)]
+    device: DeviceView,
+    tailnet_url: Option<String>,
+}
+
+async fn me(State(state): State<AppState>, Extension(device): Extension<Device>) -> Json<Me> {
+    Json(Me { device: DeviceView::from(&device), tailnet_url: state.tailnet_url.read().clone() })
+}
+
+/// Moves this device to the tailnet address: a pairing code that unpairs
+/// this device once the phone has paired there.
+async fn handoff(State(state): State<AppState>, Extension(device): Extension<Device>) -> ApiResult<Json<serde_json::Value>> {
+    let base = state.tailnet_url.read().clone().ok_or_else(|| bad("Tailscale isn't running on your PC"))?;
+    let code = state.auth.new_pairing_code(Some(&device.id)).map_err(failed)?;
+    Ok(Json(serde_json::json!({ "url": format!("{base}/pair#{code}") })))
+}
+
+#[derive(Serialize)]
+struct PrefsView {
+    #[serde(flatten)]
+    prefs: Prefs,
+    desk: Desk,
+}
+
+async fn get_prefs(State(state): State<AppState>) -> Json<PrefsView> {
+    Json(PrefsView { prefs: state.hub.prefs(), desk: state.hub.desk().await })
+}
+
+async fn set_prefs(State(state): State<AppState>, Json(prefs): Json<Prefs>) -> ApiResult<Json<PrefsView>> {
+    state.hub.set_prefs(prefs).map_err(bad)?;
+    Ok(get_prefs(State(state)).await)
+}
+
+async fn tree(State(state): State<AppState>) -> Json<crate::hub::View> {
+    Json(state.hub.view())
+}
+
+/// The whole tree on connect and again after every change. It is a few KB,
+/// and a phone that slept just takes the next one instead of replaying
+/// deltas.
+async fn events(State(state): State<AppState>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let hub = state.hub.clone();
+    let stream = WatchStream::new(hub.changes()).map(move |_| {
+        let json = serde_json::to_string(&hub.view()).unwrap_or_default();
+        Ok(Event::default().event("state").data(json))
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum TranscriptView {
+    Chat { items: Vec<Item>, truncated: bool },
+    Text { text: String },
+}
+
+async fn transcript(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<TranscriptView>> {
+    let id = AgentId::from(id);
+    let agent = state.hub.agent(&id).ok_or((StatusCode::NOT_FOUND, "no such session".into()))?;
+    if agent.kind == AgentKind::Claude {
+        if let Some(sid) = state.hub.fresh_session_id(&id).await {
+            let transcripts = state.hub.transcripts.clone();
+            let conversation = tokio::task::spawn_blocking(move || transcripts.read(&sid))
+                .await
+                .map_err(failed)?;
+            if let Some(c) = conversation {
+                return Ok(Json(TranscriptView::Chat { items: c.items, truncated: c.truncated }));
+            }
+        }
+    }
+    // Other harnesses, or a session that hasn't written a transcript yet:
+    // the daemon's own read of it (ANSI-stripped scrollback).
+    let req = ClientRequest::ReadSession { req_id: 1, target: id.to_string(), max_lines: 400 };
+    let text = crate::daemon::rpc(req, Some(1), |event| match event {
+        ServerEvent::SessionText { text, .. } => Some(text),
+        _ => None,
+    })
+    .await
+    .map_err(failed)?;
+    Ok(Json(TranscriptView::Text { text }))
+}
+
+async fn seen(Path(id): Path<String>) -> ApiResult<StatusCode> {
+    crate::daemon::send_only(ClientRequest::MarkAgentSeen { id: AgentId::from(id) })
+        .await
+        .map_err(failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// An action's failure: a refusal the phone can show (409), or a fault.
+fn action_failed(e: anyhow::Error) -> (StatusCode, String) {
+    match e.downcast_ref::<Conflict>() {
+        Some(conflict) => (StatusCode::CONFLICT, conflict.to_string()),
+        None => failed(e),
+    }
+}
+
+/// The agent behind a path id, when the tree knows it.
+fn known(state: &AppState, id: String) -> ApiResult<AgentId> {
+    let id = AgentId::from(id);
+    match state.hub.agent(&id) {
+        Some(_) => Ok(id),
+        None => Err((StatusCode::NOT_FOUND, "no such session".into())),
+    }
+}
+
+#[derive(Serialize)]
+struct ScreenView {
+    alive: bool,
+    lines: Vec<String>,
+    dialog: Option<Dialog>,
+}
+
+async fn screen_view(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<ScreenView>> {
+    let id = known(&state, id)?;
+    let view = match screen::read(&id).await.map_err(failed)? {
+        Some((lines, dialog)) => ScreenView { alive: true, lines, dialog },
+        None => ScreenView { alive: false, lines: Vec::new(), dialog: None },
+    };
+    Ok(Json(view))
+}
+
+#[derive(Deserialize)]
+struct Choose {
+    index: usize,
+    /// The label the phone showed for that option.
+    label: String,
+    text: Option<String>,
+}
+
+async fn choose(State(state): State<AppState>, Path(id): Path<String>, Json(body): Json<Choose>) -> ApiResult<StatusCode> {
+    let id = known(&state, id)?;
+    screen::choose(&id, body.index, &body.label, body.text.as_deref())
+        .await
+        .map_err(action_failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct Send {
+    text: String,
+    #[serde(default)]
+    dismiss: bool,
+}
+
+async fn send(State(state): State<AppState>, Path(id): Path<String>, Json(body): Json<Send>) -> ApiResult<StatusCode> {
+    let id = known(&state, id)?;
+    let text = body.text.trim_end();
+    if text.trim().is_empty() {
+        return Err(bad("empty message"));
+    }
+    screen::send_message(&id, text, body.dismiss).await.map_err(action_failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct Keys {
+    data: String,
+}
+
+async fn keys(State(state): State<AppState>, Path(id): Path<String>, Json(body): Json<Keys>) -> ApiResult<StatusCode> {
+    let id = known(&state, id)?;
+    screen::keys(&id, body.data.as_bytes()).await.map_err(failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn archive(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    let id = known(&state, id)?;
+    crate::daemon::acked(ClientRequest::ArchiveAgent { req_id: 1, id }, 1).await.map_err(failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn restart(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    let id = known(&state, id)?;
+    crate::daemon::acked(ClientRequest::RestartAgent { req_id: 1, id }, 1).await.map_err(failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct TerminalQuery {
+    #[serde(default)]
+    start: bool,
+    /// `COLSxROWS`: borrow the PTY at the phone's size.
+    fit: Option<String>,
+}
+
+async fn terminal(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<TerminalQuery>,
+    uri: Uri,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> ApiResult<Response> {
+    if !same_origin(&uri, &headers) {
+        return Err((StatusCode::FORBIDDEN, "cross-origin terminal refused".into()));
+    }
+    let id = known(&state, id)?;
+    let fit = match query.fit.as_deref() {
+        None => None,
+        Some(fit) => {
+            let parsed = fit
+                .split_once('x')
+                .and_then(|(c, r)| Some((c.parse::<u16>().ok()?, r.parse::<u16>().ok()?)))
+                .filter(|(c, r)| (20..=400).contains(c) && (8..=200).contains(r));
+            Some(parsed.ok_or_else(|| bad("fit must be COLSxROWS"))?)
+        }
+    };
+    let options = crate::terminal::Options { start: query.start, fit };
+    Ok(ws.on_upgrade(move |socket| crate::terminal::bridge(socket, id, options)))
+}
+
+async fn launch_options() -> Json<launch::Options> {
+    Json(launch::options())
+}
+
+async fn new_session(State(state): State<AppState>, Json(body): Json<launch::NewSession>) -> ApiResult<Json<launch::Started>> {
+    if !state.hub.has_project(&ProjectId::from(body.project_id.clone())) {
+        return Err((StatusCode::NOT_FOUND, "no such project".into()));
+    }
+    if let launch::Place::Worktree { id } = &body.place {
+        let worktree = state.hub.worktree(&WorktreeId::from(id.clone()));
+        if worktree.is_none_or(|w| w.project_id.as_str() != body.project_id) {
+            return Err((StatusCode::NOT_FOUND, "no such worktree in that project".into()));
+        }
+    }
+    let hub = state.hub.clone();
+    let started = launch::start(body, |w| hub.names_in(w)).await.map_err(action_failed)?;
+    tracing::info!(agent = %started.agent_id, "started a session");
+    Ok(Json(started))
+}
+
+#[derive(Deserialize)]
+struct NewWorktree {
+    project_id: String,
+    branch: String,
+    base: Option<String>,
+}
+
+async fn new_worktree(State(state): State<AppState>, Json(body): Json<NewWorktree>) -> ApiResult<Json<serde_json::Value>> {
+    let project = ProjectId::from(body.project_id);
+    if !state.hub.has_project(&project) {
+        return Err((StatusCode::NOT_FOUND, "no such project".into()));
+    }
+    let id = launch::create_worktree(&project, &body.branch, body.base.as_deref())
+        .await
+        .map_err(action_failed)?;
+    Ok(Json(serde_json::json!({ "worktree_id": id.to_string() })))
+}
+
+async fn check_worktree(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<WorktreeCheck>> {
+    let id = WorktreeId::from(id);
+    if state.hub.worktree(&id).is_none() {
+        return Err((StatusCode::NOT_FOUND, "no such worktree".into()));
+    }
+    Ok(Json(launch::check_worktree(&id).await.map_err(failed)?))
+}
+
+#[derive(Deserialize)]
+struct DeleteWorktree {
+    #[serde(default)]
+    force: bool,
+}
+
+async fn delete_worktree(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<DeleteWorktree>,
+) -> ApiResult<StatusCode> {
+    let id = WorktreeId::from(id);
+    match state.hub.worktree(&id) {
+        None => return Err((StatusCode::NOT_FOUND, "no such worktree".into())),
+        Some(w) if w.is_main => return Err(bad("the main checkout can't be deleted")),
+        Some(_) => {}
+    }
+    launch::delete_worktree(&id, body.force).await.map_err(action_failed)?;
+    tracing::info!(worktree = %id, force = body.force, "deleted a worktree");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct ChangesQuery {
+    scope: Scope,
+}
+
+/// A worktree's checkout, and its project's main one.
+fn checkouts(state: &AppState, id: String) -> ApiResult<(PathBuf, PathBuf)> {
+    let worktree = state.hub.worktree(&WorktreeId::from(id)).ok_or((StatusCode::NOT_FOUND, "no such worktree".into()))?;
+    let repo = state.hub.project_path(&worktree.project_id).unwrap_or_else(|| worktree.path.clone());
+    Ok((worktree.path, repo))
+}
+
+async fn worktree_changes(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<ChangesQuery>,
+) -> ApiResult<Json<changes::Changes>> {
+    let (worktree, repo) = checkouts(&state, id)?;
+    let base = launch::base_branch();
+    Ok(Json(changes::read(&worktree, &repo, query.scope, base.as_deref()).await.map_err(|e| failed(format!("{e:#}")))?))
+}
+
+#[derive(Serialize)]
+struct PrView {
+    pr: Option<changes::PullRequest>,
+    error: Option<String>,
+}
+
+async fn worktree_pr(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<PrView>> {
+    let (worktree, _) = checkouts(&state, id)?;
+    Ok(Json(match changes::pull_request(&worktree).await {
+        Ok(pr) => PrView { pr, error: None },
+        Err(e) => PrView { pr: None, error: Some(format!("{e:#}")) },
+    }))
+}
+
+#[derive(Serialize)]
+struct Candidates {
+    dir: String,
+    repos: Vec<Candidate>,
+}
+
+#[derive(Serialize)]
+struct Candidate {
+    name: String,
+    path: String,
+}
+
+async fn project_candidates(State(state): State<AppState>) -> Json<Candidates> {
+    let repos = launch::candidates(&state.projects_dir, &state.hub.project_paths())
+        .into_iter()
+        .map(|(name, path)| Candidate { name, path: path.display().to_string() })
+        .collect();
+    Json(Candidates { dir: state.projects_dir.display().to_string(), repos })
+}
+
+/// `path`: register one of the candidate checkouts. `name`: make a new
+/// empty project of that name in the projects folder.
+#[derive(Deserialize)]
+struct AddProject {
+    path: Option<String>,
+    name: Option<String>,
+}
+
+async fn add_project(State(state): State<AppState>, Json(body): Json<AddProject>) -> ApiResult<Json<serde_json::Value>> {
+    let (path, create) = match (body.path, body.name) {
+        (Some(path), None) => {
+            let path = PathBuf::from(path);
+            let listed = launch::candidates(&state.projects_dir, &state.hub.project_paths())
+                .into_iter()
+                .any(|(_, candidate)| candidate == path);
+            if !listed {
+                return Err(bad("that folder isn't one of the repos on offer"));
+            }
+            (path, false)
+        }
+        (None, Some(name)) => (launch::project_dir(&state.projects_dir, &name).map_err(action_failed)?, true),
+        _ => return Err(bad("send a path or a name")),
+    };
+    let id = launch::add_project(path.clone(), create).await.map_err(action_failed)?;
+    tracing::info!(project = %id, path = %path.display(), "added a project");
+    Ok(Json(serde_json::json!({ "project_id": id.to_string() })))
+}
+
+async fn push_key(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "public_key": state.notifier.public_key }))
+}
+
+#[derive(Deserialize)]
+struct PushSubscription {
+    endpoint: String,
+    keys: PushKeys,
+}
+
+#[derive(Deserialize)]
+struct PushKeys {
+    p256dh: String,
+    auth: String,
+}
+
+async fn subscribe(
+    State(state): State<AppState>,
+    Extension(device): Extension<Device>,
+    Json(body): Json<PushSubscription>,
+) -> ApiResult<StatusCode> {
+    if !body.endpoint.starts_with("https://") {
+        return Err(bad("push endpoint must be https"));
+    }
+    state
+        .notifier
+        .subscribe(Subscription {
+            device_id: device.id,
+            endpoint: body.endpoint,
+            p256dh: body.keys.p256dh,
+            auth: body.keys.auth,
+        })
+        .map_err(failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct Unsubscribe {
+    endpoint: String,
+}
+
+async fn unsubscribe(State(state): State<AppState>, Json(body): Json<Unsubscribe>) -> ApiResult<StatusCode> {
+    state.notifier.unsubscribe(&body.endpoint).map_err(failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn test_push(State(state): State<AppState>, Extension(device): Extension<Device>) -> StatusCode {
+    let payload = Payload {
+        title: "nebula-remote".into(),
+        body: "Notifications are working.".into(),
+        url: "/".into(),
+        tag: "test".into(),
+        urgent: false,
+    };
+    state.notifier.send(&payload, &[device.id.clone()], Some(&device.id)).await;
+    StatusCode::NO_CONTENT
+}
+
+async fn ca_cert(State(state): State<AppState>) -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "application/x-x509-ca-cert"),
+            (header::CONTENT_DISPOSITION, "attachment; filename=\"nebula-remote-ca.crt\""),
+        ],
+        state.root_ca.as_ref().clone(),
+    )
+}

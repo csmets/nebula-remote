@@ -1,0 +1,232 @@
+export type Status =
+  | "fresh"
+  | "running"
+  | "finished"
+  | "needs_feedback"
+  | "terminated"
+  | "disconnected";
+
+export interface Project {
+  id: string;
+  name: string;
+  path: string;
+  /** Its sessions never notify. */
+  muted: boolean;
+}
+
+/** Whether you're at your PC, as its keyboard, mouse and lock screen tell. */
+export type Desk = "here" | "away" | "unknown";
+
+export interface Prefs {
+  quiet_at_desk: boolean;
+  away_after_mins: number;
+  muted_projects: string[];
+}
+
+export interface PrefsView extends Prefs {
+  desk: Desk;
+}
+
+export interface Me {
+  id: string;
+  name: string;
+  /** This PC's Tailscale address, while Tailscale is up. */
+  tailnet_url: string | null;
+}
+
+export interface FileDiff {
+  path: string;
+  old_path: string | null;
+  status: "added" | "modified" | "deleted" | "renamed" | "untracked";
+  added: number;
+  removed: number;
+  binary: boolean;
+  /** Hunks, from the first `@@`. */
+  patch: string;
+  truncated: boolean;
+}
+
+export interface Changes {
+  /** What the files are compared with: HEAD, or the branch's base. */
+  base: string;
+  commits: { sha: string; subject: string; at: number }[];
+  files: FileDiff[];
+}
+
+export interface PullRequest {
+  number: number;
+  title: string;
+  url: string;
+  state: "open" | "draft" | "merged" | "closed";
+  base: string;
+  review: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
+  checks: { passed: number; failed: number; pending: number };
+}
+
+export interface Harness {
+  id: string;
+  label: string;
+  models: string[];
+  default_model: string | null;
+  efforts: string[];
+  default_effort: string | null;
+}
+
+export interface Preset {
+  name: string;
+  harness: string;
+  model: string | null;
+  effort: string | null;
+  skip_task: boolean;
+}
+
+export interface LaunchOptions {
+  harnesses: Harness[];
+  default_harness: string;
+  presets: Preset[];
+  base_branch: string | null;
+}
+
+export interface WorktreeCheck {
+  processes: { pid: number; name: string }[];
+  process_error: string | null;
+  changes: number;
+  newest_change_ms: number | null;
+  ahead: number;
+  base: string | null;
+  detached: boolean;
+  git_error: string | null;
+}
+
+export interface Worktree {
+  id: string;
+  project_id: string;
+  branch: string;
+  is_main: boolean;
+}
+
+export interface Agent {
+  id: string;
+  worktree_id: string;
+  name: string;
+  status: Status;
+  unseen: boolean;
+  status_changed_at: number;
+  kind: string;
+  model: string | null;
+  alive: boolean;
+  last_prompt: string | null;
+}
+
+export interface Tree {
+  connected: boolean;
+  projects: Project[];
+  worktrees: Worktree[];
+  agents: Agent[];
+}
+
+export type ToolState = "pending" | "ok" | "error";
+
+export interface Question {
+  question: string;
+  header: string;
+  multi_select: boolean;
+  options: { label: string; description: string }[];
+  /** What was picked or typed, once answered; several picks comma-joined. */
+  answer: string | null;
+}
+
+export type Item =
+  | { kind: "user"; text: string; at: string | null }
+  | { kind: "assistant"; text: string; at: string | null }
+  | { kind: "system"; text: string; at: string | null }
+  | { kind: "tool"; id: string; name: string; summary: string; state: ToolState; at: string | null }
+  | { kind: "question"; id: string; questions: Question[]; answered: boolean; at: string | null };
+
+export type Transcript =
+  | { kind: "chat"; items: Item[]; truncated: boolean }
+  | { kind: "text"; text: string };
+
+export interface DialogOption {
+  label: string;
+  detail: string;
+  free_text: boolean;
+}
+
+/** A select dialog open on the session's terminal: a permission prompt or a question. */
+export interface Dialog {
+  prompt: string[];
+  options: DialogOption[];
+  selected: number;
+}
+
+export interface Screen {
+  alive: boolean;
+  lines: string[];
+  dialog: Dialog | null;
+}
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export async function api<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
+  const res = await fetch(path, {
+    method: init?.method ?? (init?.body === undefined ? "GET" : "POST"),
+    headers: init?.body === undefined ? undefined : { "content-type": "application/json" },
+    body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+    credentials: "same-origin",
+  });
+  if (!res.ok) throw new ApiError(res.status, (await res.text()) || res.statusText);
+  const type = res.headers.get("content-type") ?? "";
+  return (type.includes("application/json") ? res.json() : undefined) as Promise<T>;
+}
+
+/** Where a session lives, for labels. */
+export function placeOf(tree: Tree, agent: Agent) {
+  const worktree = tree.worktrees.find((w) => w.id === agent.worktree_id);
+  const project = tree.projects.find((p) => p.id === worktree?.project_id);
+  return {
+    projectId: project?.id,
+    project: project?.name ?? "",
+    muted: project?.muted ?? false,
+    branch: worktree?.branch ?? "",
+    isMain: worktree?.is_main ?? false,
+  };
+}
+
+/** Projects, most recently active first. */
+export function projectsByActivity(tree: Tree) {
+  const last = new Map<string, number>();
+  for (const a of tree.agents) {
+    const project = tree.worktrees.find((w) => w.id === a.worktree_id)?.project_id;
+    if (project) last.set(project, Math.max(last.get(project) ?? 0, a.status_changed_at));
+  }
+  return [...tree.projects].sort((a, b) => (last.get(b.id) ?? 0) - (last.get(a.id) ?? 0) || a.name.localeCompare(b.name));
+}
+
+/** Mutes or unmutes a project's notifications. */
+export async function setProjectMuted(id: string, muted: boolean) {
+  const prefs = await api<PrefsView>("/api/prefs");
+  const others = prefs.muted_projects.filter((p) => p !== id);
+  return api<PrefsView>("/api/prefs", { body: { ...prefs, muted_projects: muted ? [...others, id] : others } });
+}
+
+export function errorText(e: unknown) {
+  return e instanceof Error ? e.message : String(e);
+}
+
+export function ago(ms: number, now = Date.now()) {
+  const s = Math.max(0, Math.round((now - ms) / 1000));
+  if (s < 45) return "now";
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `${h}h`;
+  return `${Math.round(h / 24)}d`;
+}

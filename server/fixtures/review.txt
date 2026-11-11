@@ -1,0 +1,17 @@
+❯ Use the AskUserQuestion tool to ask me two questions in one call: favourite color (Red or Blue)
+  and favourite pet (Cat or Dog). Do nothing else.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+←  ☒ Color  ☒ Pet  ✔ Submit  →
+
+Review your answers
+
+ ● What is your favourite color?
+   → Red
+ ● What is your favourite pet?
+   → Dog
+
+Ready to submit your answers?
+
+❯ 1. Submit answers
+  2. Cancel
