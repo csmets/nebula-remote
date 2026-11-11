@@ -15,6 +15,17 @@ sudo ufw allow from 192.168.1.0/24 to any port 8443 proto tcp   # LAN only
 make install-service    # builds, runs at login, puts `nebula-remote` on PATH
 ```
 
+nebula's daemon normally starts when you open `nebula`, so after a reboot the
+phone has nothing to show until you do. To start it at login instead, add this
+to `~/.config/hypr/autostart.lua` (omarchy):
+
+```lua
+o.launch_on_start("bash -lic 'exec nebula daemon'")
+```
+
+Going through a login shell gives the daemon the same PATH and ssh-agent as
+when a terminal starts it.
+
 On the phone (Chrome, same Wi-Fi):
 
 1. Open `https://192.168.1.117:8443`. Chrome warns about the certificate the
