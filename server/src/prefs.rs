@@ -19,11 +19,22 @@ pub struct Prefs {
     pub away_after_mins: u32,
     /// Projects whose sessions never notify.
     pub muted_projects: BTreeSet<String>,
+    /// Say out loud, while you're at the PC, when a session needs you or
+    /// finishes a turn you weren't watching.
+    pub speak_at_desk: bool,
+    /// Read the orchestrator's answer aloud when you spoke to it.
+    pub speak_replies: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { quiet_at_desk: true, away_after_mins: 2, muted_projects: BTreeSet::new() }
+        Self {
+            quiet_at_desk: true,
+            away_after_mins: 2,
+            muted_projects: BTreeSet::new(),
+            speak_at_desk: true,
+            speak_replies: true,
+        }
     }
 }
 

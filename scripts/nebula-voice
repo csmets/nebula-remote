@@ -1,0 +1,51 @@
+#!/bin/bash
+# Push-to-talk to nebula's orchestrator. Bind `nebula-voice start` to a key's
+# press and `nebula-voice stop` to its release. Voxtype records and
+# transcribes; the text goes to the orchestrator through nebula-remote, which
+# reads the orchestrator's answer aloud.
+
+export PATH="$HOME/.local/bin:$PATH"
+RUN=${XDG_RUNTIME_DIR:-/tmp}/nebula-voice
+mkdir -p "$RUN"
+heard=$RUN/heard.txt
+
+note() { notify-send -a Orchestrator -t "${2:-4000}" "Orchestrator" "$1"; }
+
+if ! command -v voxtype >/dev/null; then
+  note "Voxtype isn't installed. Run omarchy-install-dictation-voxtype." 8000
+  exit 1
+fi
+
+case ${1:-} in
+start)
+  nebula-say --stop # talking over it stops it
+  rm -f "$heard"
+  voxtype record start --file="$heard"
+  ;;
+stop)
+  voxtype record stop
+  # recording → transcribing → idle. Done when the text lands, or when the
+  # daemon has sat idle a moment with nothing to write (a silent tap).
+  idle=0
+  for _ in $(seq 1 150); do
+    sleep 0.2
+    [[ -s $heard ]] && break
+    case $(voxtype status 2>/dev/null) in
+    recording | transcribing) idle=0 ;;
+    *) ((++idle >= 4)) && break ;;
+    esac
+  done
+  text=$(tr '\n' ' ' <"$heard" 2>/dev/null)
+  [[ -z ${text//[[:space:]]/} ]] && exit 0
+  note "“${text# }”" 3000
+  if ! err=$(nebula-remote orchestrator say -- "$text" 2>&1); then
+    err=${err#Error: }
+    note "Couldn't send it: $err" 8000
+    nebula-say "${err%%$'\n'*}"
+  fi
+  ;;
+*)
+  echo "usage: nebula-voice start|stop" >&2
+  exit 1
+  ;;
+esac

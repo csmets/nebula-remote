@@ -1,0 +1,293 @@
+import { memo, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { ago, type Agent } from "../api";
+import type { Detail } from "./camera";
+import { CARD_HEAD, HEAD, PAD, ROW_H, type CardBox, type DistrictBox, type Point } from "./layout";
+import { heatOf, type Heat, type ProjectNode } from "./model";
+
+export type Selection =
+  | { kind: "agent"; id: string }
+  | { kind: "worktree"; id: string }
+  | { kind: "project"; id: string }
+  /** The new-session form, for a project or a checkout. */
+  | { kind: "new"; project?: string; worktree?: string }
+  | { kind: "add-project" }
+  | null;
+
+/** Where a new session should start. */
+export type Place = { project?: string; worktree?: string };
+
+export const HEAT_LOOK: Record<Heat, { dot: string; edge: string; glow: string; text: string; fill: string; label: string }> = {
+  needs: {
+    dot: "bg-red",
+    edge: "border-red/70",
+    glow: "shadow-[0_0_70px_-6px_var(--red)]",
+    text: "text-red",
+    fill: "bg-red/30",
+    label: "need you",
+  },
+  running: {
+    dot: "bg-amber",
+    edge: "border-amber/60",
+    glow: "shadow-[0_0_60px_-12px_var(--amber)]",
+    text: "text-amber",
+    fill: "bg-amber/25",
+    label: "working",
+  },
+  done: {
+    dot: "bg-blue",
+    edge: "border-blue/60",
+    glow: "shadow-[0_0_50px_-14px_var(--blue)]",
+    text: "text-blue",
+    fill: "bg-blue/25",
+    label: "done",
+  },
+  idle: { dot: "bg-muted/45", edge: "border-line", glow: "", text: "text-text", fill: "bg-surface-2", label: "idle" },
+};
+
+/** Idle this long, a session fades back. */
+const STALE_MS = 3 * 24 * 3600 * 1000;
+
+interface Props {
+  node: ProjectNode;
+  box: DistrictBox;
+  pos: Point;
+  detail: Detail;
+  selection: Selection;
+  now: number;
+  onSelect: (sel: Selection) => void;
+  onNew: (place: Place) => void;
+  onGrab: (e: ReactPointerEvent, projectId: string) => void;
+  onFocus: (projectId: string) => void;
+}
+
+/** One project's region on the map. */
+export const District = memo(function District({ node, box, pos, detail, selection, now, onSelect, onNew, onGrab, onFocus }: Props) {
+  const look = HEAT_LOOK[node.heat];
+  const far = detail === "far";
+  const picked = selection?.kind === "project" && selection.id === node.project.id;
+  return (
+    <div className="absolute" style={{ left: pos.x, top: pos.y, width: box.w, height: box.h }}>
+      {look.glow && (
+        <div className={`pointer-events-none absolute inset-0 rounded-[30px] ${look.glow} ${node.heat === "needs" ? "map-breathe" : ""}`} />
+      )}
+      <div className={`absolute inset-0 rounded-[30px] border-2 bg-surface/45 ${look.edge} ${picked ? "ring-4 ring-accent" : ""}`} />
+
+      <header
+        onPointerDown={(e) => onGrab(e, node.project.id)}
+        onClick={() => onSelect({ kind: "project", id: node.project.id })}
+        onDoubleClick={() => onFocus(node.project.id)}
+        className="group absolute inset-x-0 top-0 flex cursor-grab items-center gap-3 active:cursor-grabbing"
+        style={{ height: HEAD, paddingInline: PAD }}
+        title="Click for the project · drag to move · double-click to zoom in"
+      >
+        {!far && (
+          <>
+            <span className={`truncate text-[26px] font-semibold tracking-tight ${node.heat === "idle" ? "" : look.text}`}>
+              {node.project.name}
+            </span>
+            {node.project.muted && <span className="rounded-full bg-surface-2 px-2 py-0.5 text-xs text-muted">muted</span>}
+            <Counts node={node} className="ml-auto text-[15px]" />
+            <button
+              onPointerDown={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onNew({ project: node.project.id });
+              }}
+              title={`New session in ${node.project.name}`}
+              aria-label={`New session in ${node.project.name}`}
+              className={`${node.counts.needs + node.counts.running + node.counts.done ? "" : "ml-auto"} flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-line bg-surface px-3 text-sm font-medium text-muted opacity-0 shadow-sm group-hover:opacity-100 hover:text-text focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100`}
+            >
+              <PlusIcon className="size-4" /> Session
+            </button>
+          </>
+        )}
+      </header>
+
+      {node.worktrees.length > 0 &&
+        box.cards.map((card) =>
+          far ? (
+            <FarCard key={card.node.worktree.id} card={card} />
+          ) : (
+            <Card key={card.node.worktree.id} card={card} detail={detail} selection={selection} now={now} onSelect={onSelect} onNew={onNew} />
+          ),
+        )}
+
+      {far && <FarLabel node={node} width={box.w} />}
+    </div>
+  );
+});
+
+/** Zoomed out, the name and counts are drawn at a size that stays legible:
+ * they divide by the zoom (`--k`, set on the world), up to what fits across
+ * the region, so neighbours never run into each other. */
+function FarLabel({ node, width }: { node: ProjectNode; width: number }) {
+  const look = HEAT_LOOK[node.heat];
+  // Semibold sans runs about 0.6em a character.
+  const fits = (width - 48) / (0.6 * Math.max(4, node.project.name.length));
+  return (
+    <div className="pointer-events-none absolute inset-0 grid place-items-center overflow-hidden rounded-[30px]">
+      <div
+        className="flex max-w-full flex-col items-center rounded-2xl bg-bg/75 text-center shadow-lg backdrop-blur-sm"
+        style={{ padding: `min(calc(8px / var(--k)), ${fits * 0.4}px) min(calc(14px / var(--k)), ${fits * 0.6}px)`, gap: `min(calc(4px / var(--k)), ${fits * 0.2}px)` }}
+      >
+        <span
+          className={`max-w-full truncate font-semibold tracking-tight ${node.heat === "idle" ? "" : look.text}`}
+          style={{ fontSize: `min(calc(17px / var(--k)), ${fits}px)`, lineHeight: 1.15 }}
+        >
+          {node.project.name}
+        </span>
+        <Counts node={node} style={{ fontSize: `min(calc(12px / var(--k)), ${fits * 0.75}px)` }} />
+      </div>
+    </div>
+  );
+}
+
+function Counts({ node, className = "", style }: { node: ProjectNode; className?: string; style?: CSSProperties }) {
+  const shown = (["needs", "running", "done"] as const).filter((h) => node.counts[h] > 0);
+  if (shown.length === 0) return null;
+  return (
+    <span className={`flex items-center gap-[0.8em] font-medium ${className}`} style={style}>
+      {shown.map((h) => (
+        <span key={h} className={`flex items-center gap-[0.35em] ${HEAT_LOOK[h].text}`}>
+          <span className={`inline-block size-[0.6em] rounded-full ${HEAT_LOOK[h].dot}`} />
+          {node.counts[h]}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function FarCard({ card }: { card: CardBox }) {
+  return (
+    <div
+      className={`absolute rounded-2xl border-2 ${HEAT_LOOK[card.node.heat].fill} ${HEAT_LOOK[card.node.heat].edge}`}
+      style={{ left: card.x, top: card.y, width: card.w, height: card.h }}
+    />
+  );
+}
+
+function Card({
+  card,
+  detail,
+  selection,
+  now,
+  onSelect,
+  onNew,
+}: {
+  card: CardBox;
+  detail: Detail;
+  selection: Selection;
+  now: number;
+  onSelect: (sel: Selection) => void;
+  onNew: (place: Place) => void;
+}) {
+  const { worktree, agents, heat } = card.node;
+  const selected = selection?.kind === "worktree" && selection.id === worktree.id;
+  const near = detail === "near";
+  return (
+    <div
+      className={`absolute overflow-hidden rounded-2xl border bg-surface shadow-sm ${
+        selected ? "ring-3 ring-accent" : ""
+      } ${heat === "idle" ? "border-line" : HEAT_LOOK[heat].edge}`}
+      style={{ left: card.x, top: card.y, width: card.w, height: card.h }}
+    >
+      <div className="group flex items-center border-b border-line" style={{ height: CARD_HEAD }}>
+        <button
+          onClick={() => onSelect({ kind: "worktree", id: worktree.id })}
+          className="flex h-full min-w-0 flex-1 items-center gap-2 px-3 text-left hover:bg-surface-2"
+        >
+          <BranchIcon className={near ? "size-4 text-muted" : "size-5 text-muted"} />
+          <span className={`min-w-0 flex-1 truncate font-mono ${near ? "text-[13px]" : "text-[19px]"}`}>
+            {worktree.is_main ? "root" : worktree.branch}
+          </span>
+          {worktree.is_main && near && <span className="shrink-0 font-mono text-[11px] text-muted">{worktree.branch}</span>}
+        </button>
+        <button
+          onClick={() => onNew({ worktree: worktree.id })}
+          title={`New session in ${worktree.is_main ? "the root checkout" : worktree.branch}`}
+          aria-label={`New session in ${worktree.branch}`}
+          className={`mr-1.5 grid shrink-0 place-items-center rounded-lg text-muted opacity-0 group-hover:opacity-100 hover:bg-surface-2 hover:text-text focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100 ${
+            near ? "size-7" : "size-9"
+          }`}
+        >
+          <PlusIcon className={near ? "size-4" : "size-5"} />
+        </button>
+      </div>
+      {agents.map((a) => (
+        <Row key={a.id} agent={a} near={near} now={now} selected={selection?.kind === "agent" && selection.id === a.id} onSelect={onSelect} />
+      ))}
+      {agents.length === 0 && (
+        <button
+          onClick={() => onNew({ worktree: worktree.id })}
+          className={`group/empty flex w-full items-center gap-2 px-3 text-left text-muted hover:bg-surface-2 hover:text-text ${near ? "text-xs" : "text-base"}`}
+          style={{ height: ROW_H }}
+        >
+          No sessions
+          <span className="text-accent opacity-0 group-hover/empty:opacity-100 [@media(pointer:coarse)]:opacity-100">· start one</span>
+        </button>
+      )}
+    </div>
+  );
+}
+
+function Row({
+  agent,
+  near,
+  now,
+  selected,
+  onSelect,
+}: {
+  agent: Agent;
+  near: boolean;
+  now: number;
+  selected: boolean;
+  onSelect: (sel: Selection) => void;
+}) {
+  const heat = heatOf(agent);
+  const stale = heat === "idle" && now - agent.status_changed_at > STALE_MS;
+  return (
+    <button
+      onClick={() => onSelect({ kind: "agent", id: agent.id })}
+      className={`flex w-full items-center gap-2.5 px-3 text-left hover:bg-surface-2 ${selected ? "bg-accent/15" : ""} ${
+        stale ? "opacity-50" : ""
+      }`}
+      style={{ height: ROW_H }}
+    >
+      <Dot agent={agent} large={!near} />
+      <div className="min-w-0 flex-1">
+        <div className={`truncate font-medium ${near ? "text-[13.5px]" : "text-[19px]"} ${heat === "idle" ? "" : HEAT_LOOK[heat].text}`}>
+          {agent.name}
+        </div>
+        {near && <div className="truncate text-[11.5px] text-muted">{agent.last_prompt ?? agent.kind}</div>}
+      </div>
+      {near && <span className="shrink-0 text-[11px] text-muted">{ago(agent.status_changed_at, now)}</span>}
+    </button>
+  );
+}
+
+export function Dot({ agent, large }: { agent: Pick<Agent, "status" | "unseen" | "alive">; large?: boolean }) {
+  const heat = heatOf(agent);
+  const size = large ? "size-4" : "size-2.5";
+  if (heat === "idle" && !agent.alive) return <span className={`${size} shrink-0 rounded-full border-2 border-muted/45`} />;
+  return <span className={`${size} shrink-0 rounded-full ${HEAT_LOOK[heat].dot} ${heat === "running" ? "animate-pulse" : ""}`} />;
+}
+
+function PlusIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={`shrink-0 ${className}`} fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
+      <path d="M12 5v14M5 12h14" />
+    </svg>
+  );
+}
+
+function BranchIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={`shrink-0 ${className}`} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+      <circle cx="6" cy="5" r="2.2" />
+      <circle cx="6" cy="19" r="2.2" />
+      <circle cx="18" cy="8" r="2.2" />
+      <path d="M6 7.2v9.6M18 10.2c0 4-6 3.5-11 6.6" />
+    </svg>
+  );
+}

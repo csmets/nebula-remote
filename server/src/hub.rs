@@ -9,8 +9,9 @@ use crate::prefs::{Prefs, PrefsStore};
 use crate::presence::{Desk, Presence};
 use crate::screen::{self, Dialog};
 use crate::transcript::Transcripts;
+use crate::voice::Speaker;
 use nebula_core::{
-    Agent, AgentId, AgentStatus, ClientRequest, Entity, EntityId, Project, ProjectId,
+    Agent, AgentId, AgentRole, AgentStatus, ClientRequest, Entity, EntityId, Project, ProjectId,
     ServerEvent, Worktree, WorktreeId,
 };
 use parking_lot::{Mutex, RwLock};
@@ -79,6 +80,9 @@ pub struct Hub {
     prefs: PrefsStore,
     presence: Arc<Presence>,
     held: Mutex<HashMap<AgentId, Held>>,
+    speaker: Arc<Speaker>,
+    /// The orchestrator answer read aloud last, so it's never read twice.
+    last_reply: Mutex<Option<String>>,
 }
 
 impl Hub {
@@ -87,6 +91,7 @@ impl Hub {
         auth: Arc<Auth>,
         transcripts: Arc<Transcripts>,
         presence: Arc<Presence>,
+        speaker: Arc<Speaker>,
     ) -> Arc<Self> {
         Arc::new(Self {
             tree: RwLock::new(Tree::default()),
@@ -97,6 +102,8 @@ impl Hub {
             prefs: PrefsStore::load(),
             presence,
             held: Mutex::new(HashMap::new()),
+            speaker,
+            last_reply: Mutex::new(None),
         })
     }
 
@@ -305,7 +312,11 @@ impl Hub {
     /// Notifies about a session now, or holds it while you're at the PC (the
     /// desk shows it already), or drops it for a muted project.
     async fn notify(&self, id: &AgentId, waiting: bool, headline: Option<String>) {
-        match self.gate(id).await {
+        let gate = self.gate(id).await;
+        if !matches!(gate, Gate::Muted) {
+            self.speak(id, waiting).await;
+        }
+        match gate {
             Gate::Send => self.deliver(id, waiting, headline).await,
             Gate::Hold => {
                 tracing::info!(agent = %id, waiting, "you're at the PC; holding the notification");
@@ -313,6 +324,56 @@ impl Hub {
             }
             Gate::Muted => tracing::info!(agent = %id, "project is muted; not notifying"),
         }
+    }
+
+    /// Says it out loud as well, if you're at the PC to hear it: who needs
+    /// you, or finished a turn you weren't watching. The orchestrator's
+    /// finish is its answer to what you said, read out wherever you are.
+    async fn speak(&self, id: &AgentId, waiting: bool) {
+        let prefs = self.prefs.get();
+        let Some(agent) = self.agent(id).filter(|a| !a.archived) else { return };
+        let orchestrator = agent.role == AgentRole::Orchestrator;
+        if orchestrator && !waiting {
+            if prefs.speak_replies {
+                self.speak_reply(&agent.id).await;
+            }
+            return;
+        }
+        // A finish on screen in nebula has been seen already: not news.
+        if !prefs.speak_at_desk || (!waiting && !agent.unseen) {
+            return;
+        }
+        if self.presence.desk(prefs.away_after()).await != Desk::Here {
+            return;
+        }
+        let name = if orchestrator { "The orchestrator" } else { agent.name.as_str() };
+        self.speaker.alert(name, waiting);
+    }
+
+    /// Reads out the orchestrator's answer, when what it answered was
+    /// spoken, then marks it seen: you've heard it, so it's no news for the
+    /// phone later.
+    async fn speak_reply(&self, id: &AgentId) {
+        // Fresh: a `/clear` moves the orchestrator to a new transcript.
+        let Some(session_id) = self.fresh_session_id(id).await else { return };
+        let transcripts = self.transcripts.clone();
+        let reply = tokio::task::spawn_blocking(move || {
+            transcripts.read(&session_id).and_then(|c| crate::orchestrator::spoken_reply(&c.items))
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some(reply) = reply else { return };
+        {
+            let mut last = self.last_reply.lock();
+            if last.as_deref() == Some(reply.as_str()) {
+                return;
+            }
+            *last = Some(reply.clone());
+        }
+        tracing::info!(agent = %id, "reading the orchestrator's answer aloud");
+        self.speaker.reply(reply);
+        let _ = crate::daemon::send_only(ClientRequest::MarkAgentSeen { id: id.clone() }).await;
     }
 
     async fn gate(&self, id: &AgentId) -> Gate {

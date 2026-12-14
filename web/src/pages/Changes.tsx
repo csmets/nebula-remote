@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
-import { useParams } from "react-router";
+import { useNavigate, useParams } from "react-router";
 import { ago, api, errorText, type Changes, type FileDiff, type PullRequest } from "../api";
 import { Segmented } from "../components/form";
 import { SessionMenu, SessionTabs, SessionTitle } from "../components/session";
 import { Header, useNow } from "../components/ui";
+import { codeUrl } from "../code/url";
 import { useLive } from "../tree";
 
-type Scope = "branch" | "uncommitted";
+export type Scope = "branch" | "uncommitted";
 
 /** What the session's worktree has changed, and the pull request for its branch. */
 export function ChangesPage() {
   const { id = "" } = useParams();
   const { tree } = useLive();
+  const navigate = useNavigate();
   const agent = tree?.agents.find((a) => a.id === id);
   const worktree = tree?.worktrees.find((w) => w.id === agent?.worktree_id);
   const [scope, setScope] = useState<Scope | null>(null);
@@ -88,14 +90,16 @@ export function ChangesPage() {
           </div>
         )}
         {error && <p className="rounded-lg bg-red/10 p-3 text-sm text-red">{error}</p>}
-        {changes && <ChangeList changes={changes} scope={scope!} />}
+        {changes && worktree && (
+          <ChangeList changes={changes} scope={scope!} onOpenFile={(path, line) => navigate(codeUrl(worktree.id, { file: path, line, agent: id }))} />
+        )}
         {!changes && !error && <p className="py-8 text-center text-sm text-muted">Loading…</p>}
       </main>
     </>
   );
 }
 
-function PrCard({ worktreeId }: { worktreeId: string }) {
+export function PrCard({ worktreeId }: { worktreeId: string }) {
   const [view, setView] = useState<{ pr: PullRequest | null; error: string | null } | null>(null);
   useEffect(() => {
     api<{ pr: PullRequest | null; error: string | null }>(`/api/worktrees/${worktreeId}/pr`)
@@ -145,7 +149,10 @@ const REVIEW: Record<NonNullable<PullRequest["review"]>, [string, string]> = {
   REVIEW_REQUIRED: ["Review required", "text-muted"],
 };
 
-function ChangeList({ changes, scope }: { changes: Changes; scope: Scope }) {
+/** Opens a changed file in the editor on the PC, at a line when given. */
+export type OpenFile = (path: string, line?: number) => void;
+
+export function ChangeList({ changes, scope, onOpenFile }: { changes: Changes; scope: Scope; onOpenFile?: OpenFile }) {
   const now = useNow();
   const [open, setOpen] = useState<Set<string>>(new Set());
   // A new answer (another scope, a refresh) starts folded.
@@ -208,7 +215,7 @@ function ChangeList({ changes, scope }: { changes: Changes; scope: Scope }) {
         ) : (
           <div className="space-y-2">
             {changes.files.map((f) => (
-              <FileCard key={f.path} file={f} open={open.has(f.path)} onToggle={() => toggle(f.path)} />
+              <FileCard key={f.path} file={f} open={open.has(f.path)} onToggle={() => toggle(f.path)} onOpenFile={onOpenFile} />
             ))}
           </div>
         )}
@@ -225,33 +232,55 @@ const STATUS: Record<FileDiff["status"], [string, string]> = {
   deleted: ["D", "bg-red/15 text-red"],
 };
 
-function FileCard({ file, open, onToggle }: { file: FileDiff; open: boolean; onToggle: () => void }) {
+function FileCard({
+  file,
+  open,
+  onToggle,
+  onOpenFile,
+}: {
+  file: FileDiff;
+  open: boolean;
+  onToggle: () => void;
+  onOpenFile?: OpenFile;
+}) {
   const slash = file.path.lastIndexOf("/");
   const [letter, look] = STATUS[file.status];
+  const openable = Boolean(onOpenFile);
   return (
     <div className="overflow-hidden rounded-xl border border-line bg-surface">
-      <button onClick={onToggle} className="flex w-full items-center gap-2 px-3 py-2.5 text-left active:bg-surface-2">
-        <span className={`grid size-5 shrink-0 place-items-center rounded font-mono text-[11px] font-bold ${look}`} title={file.status}>
-          {letter}
-        </span>
-        <span className="min-w-0 flex-1 truncate text-sm" dir="rtl">
-          {/* rtl truncates from the left, keeping the file name in view. */}
-          <bdi>
-            {slash >= 0 && <span className="text-muted">{file.path.slice(0, slash + 1)}</span>}
-            <span className="font-medium">{file.path.slice(slash + 1)}</span>
-          </bdi>
-        </span>
-        <span className="shrink-0 font-mono text-xs">
-          {file.added > 0 && <span className="text-green">+{file.added}</span>}{" "}
-          {file.removed > 0 && <span className="text-red">−{file.removed}</span>}
-        </span>
-      </button>
-      {open && <FileBody file={file} />}
+      <div className="flex items-center">
+        <button onClick={onToggle} className="flex min-w-0 flex-1 items-center gap-2 px-3 py-2.5 text-left active:bg-surface-2">
+          <span className={`grid size-5 shrink-0 place-items-center rounded font-mono text-[11px] font-bold ${look}`} title={file.status}>
+            {letter}
+          </span>
+          <span className="min-w-0 flex-1 truncate text-sm" dir="rtl">
+            {/* rtl truncates from the left, keeping the file name in view. */}
+            <bdi>
+              {slash >= 0 && <span className="text-muted">{file.path.slice(0, slash + 1)}</span>}
+              <span className="font-medium">{file.path.slice(slash + 1)}</span>
+            </bdi>
+          </span>
+          <span className="shrink-0 font-mono text-xs">
+            {file.added > 0 && <span className="text-green">+{file.added}</span>}{" "}
+            {file.removed > 0 && <span className="text-red">−{file.removed}</span>}
+          </span>
+        </button>
+        {openable && (
+          <button
+            onClick={() => onOpenFile!(file.path)}
+            title="Read the whole file, and comment on it"
+            className="mr-1.5 shrink-0 rounded-md px-2 py-1 text-xs font-medium text-accent hover:bg-surface-2"
+          >
+            Open
+          </button>
+        )}
+      </div>
+      {open && <FileBody file={file} onOpenLine={openable && !file.binary ? (line) => onOpenFile!(file.path, line) : undefined} />}
     </div>
   );
 }
 
-function FileBody({ file }: { file: FileDiff }) {
+function FileBody({ file, onOpenLine }: { file: FileDiff; onOpenLine?: (line: number) => void }) {
   const note = (text: string) => <p className="border-t border-line px-3 py-3 text-sm text-muted">{text}</p>;
   return (
     <>
@@ -259,7 +288,7 @@ function FileBody({ file }: { file: FileDiff }) {
       {file.binary
         ? note("Binary file.")
         : file.patch
-          ? <Patch text={file.patch} />
+          ? <Patch text={file.patch} onOpenLine={onOpenLine} />
           : file.truncated
             ? note("Too big to show here.")
             : !file.old_path && note("No content changes.")}
@@ -268,9 +297,11 @@ function FileBody({ file }: { file: FileDiff }) {
   );
 }
 
-/** A unified diff's hunks, with the line number each line has in its file. */
-function Patch({ text }: { text: string }) {
-  const rows: { line: string; number: number | null; look: string }[] = [];
+/** A unified diff's hunks, with the line number each line has in its file.
+ * With `onOpenLine`, a click on a line opens the file there (a removed line:
+ * where it was). */
+function Patch({ text, onOpenLine }: { text: string; onOpenLine?: (line: number) => void }) {
+  const rows: { line: string; number: number | null; look: string; at?: number }[] = [];
   let oldLine = 0;
   let newLine = 0;
   for (const line of text.replace(/\n$/, "").split("\n")) {
@@ -278,22 +309,27 @@ function Patch({ text }: { text: string }) {
     if (hunk) {
       oldLine = Number(hunk[1]);
       newLine = Number(hunk[2]);
-      rows.push({ line, number: null, look: "bg-blue/10 text-blue" });
+      rows.push({ line, number: null, look: "bg-blue/10 text-blue", at: newLine });
     } else if (line.startsWith("+")) {
-      rows.push({ line, number: newLine++, look: "bg-green/12" });
+      rows.push({ line, number: newLine, look: "bg-green/12", at: newLine++ });
     } else if (line.startsWith("-")) {
-      rows.push({ line, number: oldLine++, look: "bg-red/12" });
+      rows.push({ line, number: oldLine++, look: "bg-red/12", at: Math.max(1, newLine) });
     } else if (line.startsWith("\\")) {
       rows.push({ line, number: null, look: "text-muted" });
     } else {
       oldLine++;
-      rows.push({ line, number: newLine++, look: "" });
+      rows.push({ line, number: newLine, look: "", at: newLine++ });
     }
   }
   return (
     <div className="border-t border-line font-mono text-[12px] leading-[1.5]">
       {rows.map((row, i) => (
-        <div key={i} className={`flex ${row.look}`}>
+        <div
+          key={i}
+          className={`flex ${row.look} ${onOpenLine && row.at ? "cursor-pointer hover:outline hover:outline-1 hover:-outline-offset-1 hover:outline-accent/60" : ""}`}
+          onClick={onOpenLine && row.at ? () => onOpenLine(row.at!) : undefined}
+          title={onOpenLine && row.at ? `Open at line ${row.at}` : undefined}
+        >
           <span className="w-10 shrink-0 pr-2 text-right text-muted/70 select-none">{row.number ?? ""}</span>
           <span className="min-w-0 flex-1 pr-3 break-all whitespace-pre-wrap">{row.line || " "}</span>
         </div>

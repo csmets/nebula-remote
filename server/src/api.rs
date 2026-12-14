@@ -10,7 +10,8 @@ use crate::presence::Desk;
 use crate::screen::{self, Conflict, Dialog};
 use crate::transcript::Item;
 use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::{Path, Query, Request, State};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -54,16 +55,29 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/agents/{id}/keys", post(keys))
         .route("/agents/{id}/archive", post(archive))
         .route("/agents/{id}/restart", post(restart))
+        .route("/agents/{id}/rename", post(rename_agent))
         .route("/agents/{id}/terminal", get(terminal))
         .route("/launch", get(launch_options))
         .route("/sessions", post(new_session))
         .route("/projects", post(add_project))
         .route("/projects/candidates", get(project_candidates))
+        .route("/projects/{id}/rename", post(rename_project))
+        .route("/projects/{id}/remove", post(remove_project))
         .route("/worktrees", post(new_worktree))
         .route("/worktrees/{id}/check", get(check_worktree))
         .route("/worktrees/{id}/delete", post(delete_worktree))
         .route("/worktrees/{id}/changes", get(worktree_changes))
         .route("/worktrees/{id}/pr", get(worktree_pr))
+        .route("/worktrees/{id}/open", post(open_worktree))
+        .route("/worktrees/{id}/files", get(worktree_files))
+        .route(
+            "/worktrees/{id}/file",
+            get(worktree_file)
+                .put(save_worktree_file)
+                .layer(DefaultBodyLimit::max(crate::files::MAX_FILE_BYTES + 64 * 1024)),
+        )
+        .route("/worktrees/{id}/review", get(worktree_review).put(save_worktree_review))
+        .route("/map/layout", get(map_layout).post(save_map_layout))
         .route("/prefs", get(get_prefs).post(set_prefs))
         .route("/handoff", post(handoff))
         .route("/push/subscribe", post(subscribe))
@@ -369,6 +383,56 @@ async fn restart(State(state): State<AppState>, Path(id): Path<String>) -> ApiRe
 }
 
 #[derive(Deserialize)]
+struct Rename {
+    name: String,
+}
+
+/// A name as typed: trimmed, on one line, of sane length.
+fn clean_name(name: &str) -> ApiResult<String> {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.chars().count() > 100 {
+        return Err(bad("that name is too long"));
+    }
+    Ok(name)
+}
+
+async fn rename_agent(State(state): State<AppState>, Path(id): Path<String>, Json(body): Json<Rename>) -> ApiResult<StatusCode> {
+    let id = known(&state, id)?;
+    let name = clean_name(&body.name)?;
+    if name.is_empty() {
+        return Err(bad("a session needs a name"));
+    }
+    crate::daemon::acked(ClientRequest::RenameAgent { req_id: 1, id, name }, 1).await.map_err(failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn known_project(state: &AppState, id: String) -> ApiResult<ProjectId> {
+    let id = ProjectId::from(id);
+    if !state.hub.has_project(&id) {
+        return Err((StatusCode::NOT_FOUND, "no such project".into()));
+    }
+    Ok(id)
+}
+
+/// Retitles a project; an empty name goes back to its folder's name. The
+/// folder itself is never touched.
+async fn rename_project(State(state): State<AppState>, Path(id): Path<String>, Json(body): Json<Rename>) -> ApiResult<StatusCode> {
+    let id = known_project(&state, id)?;
+    let name = clean_name(&body.name)?;
+    crate::daemon::acked(ClientRequest::RenameProject { req_id: 1, id, name }, 1).await.map_err(failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Forgets a project in nebula: its sessions stop and go, its folder and
+/// worktrees stay on disk.
+async fn remove_project(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    let id = known_project(&state, id)?;
+    crate::daemon::acked(ClientRequest::RemoveProject { req_id: 1, id: id.clone() }, 1).await.map_err(failed)?;
+    tracing::info!(project = %id, "removed a project from nebula");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
 struct TerminalQuery {
     #[serde(default)]
     start: bool,
@@ -490,6 +554,128 @@ async fn worktree_changes(
     let (worktree, repo) = checkouts(&state, id)?;
     let base = launch::base_branch();
     Ok(Json(changes::read(&worktree, &repo, query.scope, base.as_deref()).await.map_err(|e| failed(format!("{e:#}")))?))
+}
+
+#[derive(Deserialize)]
+struct Open {
+    /// A file in the worktree, relative to it; none opens the worktree.
+    path: Option<String>,
+    line: Option<u32>,
+}
+
+/// Opens the worktree, or a file in it, in the editor on the PC.
+async fn open_worktree(State(state): State<AppState>, Path(id): Path<String>, Json(body): Json<Open>) -> ApiResult<StatusCode> {
+    let (worktree, _) = checkouts(&state, id)?;
+    crate::map::open_in_editor(&worktree, body.path.as_deref(), body.line)
+        .await
+        .map_err(action_failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn worktree_files(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<crate::files::Listing>> {
+    let (worktree, _) = checkouts(&state, id)?;
+    Ok(Json(crate::files::list(&worktree).await.map_err(|e| failed(format!("{e:#}")))?))
+}
+
+#[derive(Deserialize)]
+struct FileQuery {
+    path: String,
+    /// A commit to read the file from; none reads it from disk.
+    rev: Option<String>,
+}
+
+fn file_failed(e: anyhow::Error) -> (StatusCode, String) {
+    match e.downcast_ref::<crate::files::Missing>() {
+        Some(missing) => (StatusCode::NOT_FOUND, missing.to_string()),
+        None => action_failed(e),
+    }
+}
+
+fn unquote(tag: &str) -> &str {
+    tag.trim().trim_start_matches("W/").trim_matches('"')
+}
+
+/// One file's bytes, tagged so a reload that finds it unchanged costs
+/// nothing. Never run as a page: an SVG opened on its own is sandboxed.
+async fn worktree_file(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<FileQuery>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    let (worktree, _) = checkouts(&state, id)?;
+    let blob = crate::files::read(&worktree, &query.path, query.rev.as_deref().filter(|r| !r.is_empty()))
+        .await
+        .map_err(file_failed)?;
+    let etag = HeaderValue::from_str(&format!("\"{}\"", blob.etag)).map_err(failed)?;
+    let unchanged = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| unquote(v) == blob.etag);
+    let mut res = if unchanged {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        ([(header::CONTENT_TYPE, crate::files::content_type(&query.path))], blob.bytes).into_response()
+    };
+    let h = res.headers_mut();
+    h.insert(header::ETAG, etag);
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"),
+    );
+    Ok(res)
+}
+
+/// Saves an edit made in the browser, if the file still holds what was
+/// opened (`If-Match`).
+async fn save_worktree_file(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<FileQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Json<serde_json::Value>> {
+    let (worktree, _) = checkouts(&state, id)?;
+    let if_match = headers
+        .get(header::IF_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .map(unquote)
+        .ok_or_else(|| bad("If-Match is required"))?;
+    let etag = crate::files::save(&worktree, &query.path, &body, if_match).await.map_err(file_failed)?;
+    Ok(Json(serde_json::json!({ "etag": etag })))
+}
+
+/// A worktree id the tree knows.
+fn known_worktree(state: &AppState, id: &str) -> ApiResult<()> {
+    match state.hub.worktree(&WorktreeId::from(id.to_string())) {
+        Some(_) => Ok(()),
+        None => Err((StatusCode::NOT_FOUND, "no such worktree".into())),
+    }
+}
+
+async fn worktree_review(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<serde_json::Value>> {
+    known_worktree(&state, &id)?;
+    Ok(Json(crate::files::review(&id).map_err(action_failed)?))
+}
+
+async fn save_worktree_review(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(review): Json<serde_json::Value>,
+) -> ApiResult<StatusCode> {
+    known_worktree(&state, &id)?;
+    crate::files::save_review(&id, &review).map_err(action_failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn map_layout() -> Json<serde_json::Value> {
+    Json(crate::map::layout())
+}
+
+async fn save_map_layout(Json(layout): Json<serde_json::Value>) -> ApiResult<StatusCode> {
+    crate::map::save_layout(&layout).map_err(action_failed)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Serialize)]

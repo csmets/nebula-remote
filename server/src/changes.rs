@@ -32,6 +32,9 @@ pub struct Changes {
     /// What the files are compared with: `HEAD`, or the base the branch
     /// left (`origin/main`).
     pub base: String,
+    /// The commit the files are compared with (empty: nothing to compare
+    /// with yet), to read a file's earlier version by.
+    pub from: String,
     /// The branch's commits the base lacks, newest first (branch scope).
     pub commits: Vec<Commit>,
     pub files: Vec<FileDiff>,
@@ -63,7 +66,7 @@ pub struct FileDiff {
 /// `git -C dir`, without the optional index lock: a refreshed stat cache
 /// written back under an agent's own `git commit` makes it fail (nebula
 /// runs its git the same way).
-async fn git(dir: &Path, args: &[&str]) -> Result<std::process::Output> {
+pub(crate) async fn git(dir: &Path, args: &[&str]) -> Result<std::process::Output> {
     let run = tokio::process::Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -119,7 +122,7 @@ pub async fn read(worktree: &Path, repo: &Path, scope: Scope, configured_base: O
     let (base, from, commits) = match scope {
         Scope::Uncommitted => {
             let from = match &head {
-                Some(_) => "HEAD".to_string(),
+                Some(sha) => sha.clone(),
                 // No commit yet: everything is new.
                 None => git_line(worktree, &["hash-object", "-t", "tree", "/dev/null"])
                     .await
@@ -159,7 +162,9 @@ pub async fn read(worktree: &Path, repo: &Path, scope: Scope, configured_base: O
             budget -= file.patch.len();
         }
     }
-    Ok(Changes { base, commits, files })
+    // The empty tree has no files to read back.
+    let from = if head.is_none() && matches!(scope, Scope::Uncommitted) { String::new() } else { from };
+    Ok(Changes { base, from, commits, files })
 }
 
 async fn commits(worktree: &Path, from: &str) -> Result<Vec<Commit>> {

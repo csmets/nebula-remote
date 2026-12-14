@@ -7,8 +7,10 @@ use nebula_remote::config;
 use nebula_remote::hub::Hub;
 use nebula_remote::config::Tailnet;
 use nebula_remote::notify::Notifier;
+use nebula_remote::orchestrator::{self, Setup};
 use nebula_remote::presence::Presence;
 use nebula_remote::transcript::Transcripts;
+use nebula_remote::voice::Speaker;
 use axum_server::tls_rustls::RustlsConfig;
 use qrcode::render::unicode::Dense1x2;
 use qrcode::QrCode;
@@ -41,6 +43,24 @@ enum Command {
     Revoke { id: String },
     /// Reissue the HTTPS certificate for this machine's current addresses.
     Cert(HostArgs),
+    /// nebula's orchestrator session, which coordinates every project.
+    #[command(subcommand)]
+    Orchestrator(OrchestratorCommand),
+}
+
+#[derive(Subcommand)]
+enum OrchestratorCommand {
+    /// Make the orchestrator session, once, in a folder of its own.
+    Setup {
+        /// Its folder (default: ~/projects/orchestrator).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// Send the orchestrator something you said; its answer is read aloud.
+    Say {
+        #[arg(required = true, trailing_var_arg = true)]
+        text: Vec<String>,
+    },
 }
 
 #[derive(clap::Args)]
@@ -108,6 +128,18 @@ async fn main() -> Result<()> {
             let hosts = cert_hosts(host(&args)?, config::tailnet().await.as_ref());
             cert::issue(&CertPaths::new(), &hosts)
         }
+        Command::Orchestrator(OrchestratorCommand::Setup { dir }) => {
+            let dir = dir.unwrap_or_else(orchestrator::default_dir);
+            match orchestrator::setup(&dir).await? {
+                Setup::Existing(agent) => println!("the orchestrator is already set up: {} ({})", agent.name, agent.id),
+                Setup::Created(id) => {
+                    println!("made the orchestrator ({id}) in {}", dir.display());
+                    println!("open it in nebula once: if Claude asks to trust the folder, say yes");
+                }
+            }
+            Ok(())
+        }
+        Command::Orchestrator(OrchestratorCommand::Say { text }) => orchestrator::say(&text.join(" ")).await,
     }
 }
 
@@ -144,7 +176,13 @@ async fn serve(args: ServeArgs) -> Result<()> {
 
     let auth = Arc::new(Auth::new());
     let notifier = Arc::new(Notifier::load()?);
-    let hub = Hub::new(notifier.clone(), auth.clone(), Arc::new(Transcripts::default()), Presence::start());
+    let hub = Hub::new(
+        notifier.clone(),
+        auth.clone(),
+        Arc::new(Transcripts::default()),
+        Presence::start(),
+        Speaker::start(),
+    );
     tokio::spawn(hub.clone().run());
     tokio::spawn(hub.clone().release_held());
 

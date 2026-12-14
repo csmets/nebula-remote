@@ -118,7 +118,7 @@ function MuteButton({ projectId, muted }: { projectId: string; muted: boolean })
   );
 }
 
-function NewWorktree({ projectId, onDone }: { projectId: string; onDone: () => void }) {
+export function NewWorktree({ projectId, onDone }: { projectId: string; onDone: (worktreeId?: string) => void }) {
   const [branch, setBranch] = useState("");
   const [base, setBase] = useState("");
   const [busy, setBusy] = useState(false);
@@ -128,8 +128,8 @@ function NewWorktree({ projectId, onDone }: { projectId: string; onDone: () => v
     setBusy(true);
     setError(null);
     try {
-      await api("/api/worktrees", { body: { project_id: projectId, branch, base: base || null } });
-      onDone();
+      const made = await api<{ worktree_id: string }>("/api/worktrees", { body: { project_id: projectId, branch, base: base || null } });
+      onDone(made?.worktree_id);
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -221,7 +221,7 @@ function WorktreeCard({ worktree, agents }: { worktree: Worktree; agents: Agent[
 }
 
 /** What deleting would lose, before it's lost. */
-function DeleteConfirm({
+export function DeleteConfirm({
   check,
   sessions,
   busy,
@@ -274,6 +274,18 @@ function DeleteConfirm({
 
 export function AddProject() {
   const navigate = useNavigate();
+  return (
+    <>
+      <Header back title={<span className="text-lg font-semibold">Add a project</span>} />
+      <main className="mx-auto max-w-2xl px-4 py-4 pb-10">
+        <AddProjectForm onAdded={(id) => navigate(`/p/${id}`, { replace: true })} />
+      </main>
+    </>
+  );
+}
+
+/** A new empty project, or a repo already on disk. */
+export function AddProjectForm({ onAdded }: { onAdded: (projectId: string) => void }) {
   const [candidates, setCandidates] = useState<{ dir: string; repos: { name: string; path: string }[] } | null>(null);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -290,7 +302,7 @@ export function AddProject() {
     setError(null);
     try {
       const { project_id } = await api<{ project_id: string }>("/api/projects", { body });
-      navigate(`/p/${project_id}`, { replace: true });
+      onAdded(project_id);
     } catch (e) {
       setError(errorText(e));
       setBusy(null);
@@ -299,8 +311,7 @@ export function AddProject() {
 
   return (
     <>
-      <Header back title={<span className="text-lg font-semibold">Add a project</span>} />
-      <main className="mx-auto max-w-2xl space-y-4 px-4 py-4 pb-10">
+      <div className="space-y-4">
         {error && <p className="rounded-lg bg-red/10 p-3 text-sm text-red">{error}</p>}
         <Card>
           <h2 className="font-medium">New empty project</h2>
@@ -346,7 +357,7 @@ export function AddProject() {
             {candidates && candidates.repos.length === 0 && <p className="py-2 text-sm text-muted">Every repo there is already a project.</p>}
           </div>
         </Card>
-      </main>
+      </div>
     </>
   );
 }

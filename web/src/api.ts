@@ -21,6 +21,8 @@ export interface Prefs {
   quiet_at_desk: boolean;
   away_after_mins: number;
   muted_projects: string[];
+  speak_at_desk: boolean;
+  speak_replies: boolean;
 }
 
 export interface PrefsView extends Prefs {
@@ -49,6 +51,8 @@ export interface FileDiff {
 export interface Changes {
   /** What the files are compared with: HEAD, or the branch's base. */
   base: string;
+  /** The commit compared with, to read a file's earlier version from; empty when there's none. */
+  from: string;
   commits: { sha: string; subject: string; at: number }[];
   files: FileDiff[];
 }

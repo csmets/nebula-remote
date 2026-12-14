@@ -19,7 +19,7 @@ use std::time::Duration;
 /// A worktree is cut after fetching origin and running the project's
 /// worktree hook, each bounded by nebula at 30 s.
 const WORKTREE_TIMEOUT: Duration = Duration::from_secs(90);
-const SPAWN_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const SPAWN_TIMEOUT: Duration = Duration::from_secs(30);
 /// A composed first prompt crosses argv twice; nebula caps it here too.
 const MAX_PROMPT_BYTES: usize = 16 * 1024;
 
@@ -279,7 +279,7 @@ pub async fn create_worktree(project: &ProjectId, branch: &str, base: Option<&st
 /// An entity request, answered by an `Ack` naming what it created. nebula's
 /// refusals (a branch that exists, a repo already added) come back as
 /// conflicts the phone can show.
-async fn created(req: ClientRequest, timeout: Duration) -> Result<EntityId> {
+pub(crate) async fn created(req: ClientRequest, timeout: Duration) -> Result<EntityId> {
     let ack = rpc_for(req, Some(1), timeout, |event| match event {
         ServerEvent::Ack { req_id: 1, created } => Some(created),
         _ => None,
