@@ -120,6 +120,23 @@ export interface Agent {
   model: string | null;
   alive: boolean;
   last_prompt: string | null;
+  /** An orchestrator coordinates other sessions; a worker does the work. */
+  role: "worker" | "orchestrator";
+}
+
+/** Projects treated as one, with an orchestrator of their own that plans a
+ * feature across them and coordinates the sessions building each part. */
+export interface Group {
+  id: string;
+  name: string;
+  /** Its projects, in the order they joined. */
+  projects: string[];
+  /** Its orchestrator session, while there is one. */
+  orchestrator: string | null;
+  /** The project that is the orchestrator's folder: drawn as part of the group. */
+  orchestrator_project: string | null;
+  /** The sessions its orchestrator coordinates, oldest first. */
+  workers: string[];
 }
 
 export interface Tree {
@@ -127,7 +144,11 @@ export interface Tree {
   projects: Project[];
   worktrees: Worktree[];
   agents: Agent[];
+  groups: Group[];
 }
+
+/** Starts a message nebula-remote typed into a group's orchestrator. */
+export const GROUP_TAG = "[group]";
 
 export type ToolState = "pending" | "ok" | "error";
 

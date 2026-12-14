@@ -78,6 +78,11 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         )
         .route("/worktrees/{id}/review", get(worktree_review).put(save_worktree_review))
         .route("/map/layout", get(map_layout).post(save_map_layout))
+        .route("/groups", post(new_group))
+        .route("/groups/{id}", post(edit_group))
+        .route("/groups/{id}/orchestrator", post(start_group_orchestrator))
+        .route("/groups/{id}/workers", post(group_worker))
+        .route("/groups/{id}/delete", post(delete_group))
         .route("/prefs", get(get_prefs).post(set_prefs))
         .route("/handoff", post(handoff))
         .route("/push/subscribe", post(subscribe))
@@ -675,6 +680,135 @@ async fn map_layout() -> Json<serde_json::Value> {
 
 async fn save_map_layout(Json(layout): Json<serde_json::Value>) -> ApiResult<StatusCode> {
     crate::map::save_layout(&layout).map_err(action_failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// -- groups --
+
+#[derive(Deserialize)]
+struct NewGroup {
+    name: String,
+    projects: Vec<String>,
+}
+
+/// Projects a group may hold: ones nebula has, and no orchestrator's folder.
+fn group_projects(state: &AppState, projects: Vec<String>) -> ApiResult<Vec<String>> {
+    for p in &projects {
+        let id = ProjectId::from(p.clone());
+        if !state.hub.has_project(&id) {
+            return Err((StatusCode::NOT_FOUND, "no such project".into()));
+        }
+        if state.hub.hosts_orchestrator(&id) {
+            return Err((StatusCode::CONFLICT, "an orchestrator's folder can't join a group".into()));
+        }
+    }
+    Ok(projects)
+}
+
+fn known_group(state: &AppState, id: &str) -> ApiResult<crate::groups::Group> {
+    state.hub.groups.get(id).ok_or((StatusCode::NOT_FOUND, "no such group".into()))
+}
+
+#[derive(Serialize)]
+struct GroupMade {
+    group_id: String,
+    /// Why its orchestrator didn't start, when it didn't.
+    error: Option<String>,
+}
+
+/// Makes a group, and starts its orchestrator.
+async fn new_group(State(state): State<AppState>, Json(body): Json<NewGroup>) -> ApiResult<Json<GroupMade>> {
+    let projects = group_projects(&state, body.projects)?;
+    let group = state.hub.groups.create(&body.name, projects).map_err(action_failed)?;
+    tracing::info!(group = %group.id, name = %group.name, "made a group");
+    state.hub.groups_changed();
+    let error = start_orchestrator(&state, &group.id).await.err().map(|(_, e)| e);
+    Ok(Json(GroupMade { group_id: group.id, error }))
+}
+
+async fn start_orchestrator(state: &AppState, id: &str) -> ApiResult<String> {
+    let group = known_group(state, id)?;
+    if let Some(agent) = state.hub.orchestrator_of(&group) {
+        return Ok(agent.id.to_string());
+    }
+    let members = state.hub.members(&group);
+    let agent = crate::groups::start_orchestrator(&state.hub.groups, id, &members)
+        .await
+        .map_err(|e| action_failed(e.context("starting the group's orchestrator")))?;
+    tracing::info!(group = %id, agent = %agent, "started a group's orchestrator");
+    state.hub.groups_changed();
+    Ok(agent.to_string())
+}
+
+async fn start_group_orchestrator(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<serde_json::Value>> {
+    let agent = start_orchestrator(&state, &id).await?;
+    Ok(Json(serde_json::json!({ "agent_id": agent })))
+}
+
+#[derive(Deserialize)]
+struct EditGroup {
+    name: Option<String>,
+    projects: Option<Vec<String>>,
+}
+
+/// Renames a group or sets its projects, and tells its orchestrator's
+/// folder (its read access and `group.md`).
+async fn edit_group(State(state): State<AppState>, Path(id): Path<String>, Json(body): Json<EditGroup>) -> ApiResult<StatusCode> {
+    let before = known_group(&state, &id)?;
+    let projects = body.projects.map(|p| group_projects(&state, p)).transpose()?;
+    let group = state.hub.groups.edit(&id, body.name.as_deref(), projects).map_err(action_failed)?;
+    state.hub.groups_changed();
+    if crate::groups::folder(&id).exists() {
+        crate::groups::write_folder(&group, &state.hub.members(&group)).map_err(failed)?;
+    }
+    if group.name != before.name {
+        if let Some(project) = state.hub.group_project(&id) {
+            let name = crate::groups::project_name(&group.name);
+            let _ = crate::daemon::acked(ClientRequest::RenameProject { req_id: 1, id: project, name }, 1).await;
+        }
+        if let Some(agent) = state.hub.orchestrator_of(&group) {
+            let name = crate::groups::orchestrator_name(&group.name);
+            let _ = crate::daemon::acked(ClientRequest::RenameAgent { req_id: 1, id: agent.id, name }, 1).await;
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct GroupWorker {
+    session: String,
+    /// Coordinate it (true) or stop (false).
+    track: bool,
+}
+
+/// From the map: hand a session to the group's orchestrator, or take it back.
+async fn group_worker(State(state): State<AppState>, Path(id): Path<String>, Json(body): Json<GroupWorker>) -> ApiResult<StatusCode> {
+    let group = known_group(&state, &id)?;
+    if body.track {
+        let agent = known(&state, body.session)?;
+        let project = state.hub.agent(&agent).and_then(|a| state.hub.worktree(&a.worktree_id)).map(|w| w.project_id);
+        if !project.is_some_and(|p| group.projects.iter().any(|g| g == p.as_str())) {
+            return Err(bad("that session isn't in one of the group's projects"));
+        }
+        crate::groups::track(&id, agent.as_str()).map_err(failed)?;
+    } else {
+        crate::groups::release(&id, &body.session).map_err(failed)?;
+    }
+    state.hub.groups_changed();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Ungroups the projects. The orchestrator's folder leaves nebula (its
+/// session stops); the projects and their sessions stay as they are.
+async fn delete_group(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    known_group(&state, &id)?;
+    if let Some(project) = state.hub.group_project(&id) {
+        crate::daemon::acked(ClientRequest::RemoveProject { req_id: 1, id: project }, 1).await.map_err(failed)?;
+    }
+    state.hub.groups.remove(&id).map_err(failed)?;
+    crate::groups::forget(&id);
+    tracing::info!(group = %id, "deleted a group");
+    state.hub.groups_changed();
     Ok(StatusCode::NO_CONTENT)
 }
 

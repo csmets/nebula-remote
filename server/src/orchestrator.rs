@@ -9,11 +9,12 @@
 //! paragraph of its answer is read aloud ([`spoken_reply`]).
 
 use crate::daemon;
+use crate::groups;
 use crate::launch::{self, created, SPAWN_TIMEOUT};
 use crate::screen;
 use crate::transcript::{clip, Item};
 use anyhow::{bail, Context, Result};
-use nebula_core::{Agent, AgentId, AgentKind, AgentRole, ClientRequest, EntityId, WorktreeId};
+use nebula_core::{Agent, AgentId, AgentKind, AgentRole, ClientRequest, EntityId, ProjectId, WorktreeId};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -25,12 +26,21 @@ const MAX_SPOKEN: usize = 400;
 const CLAUDE_MD: &str = include_str!("../../orchestrator/CLAUDE.md");
 const SETTINGS: &str = include_str!("../../orchestrator/settings.json");
 
-/// The orchestrator session, if there is one.
+/// The orchestrator session, if there is one. A group's orchestrator holds
+/// the same role in nebula, but it isn't this one.
 pub async fn find() -> Result<Option<Agent>> {
-    Ok(daemon::agents()
-        .await?
-        .into_iter()
-        .find(|a| a.role == AgentRole::Orchestrator && !a.archived))
+    let (_, worktrees, agents) = daemon::snapshot().await?;
+    let grouped = groups::orchestrator_ids();
+    let root = groups::root();
+    let in_group_folder = |a: &Agent| {
+        worktrees.iter().any(|w| w.id == a.worktree_id && w.path.starts_with(&root))
+    };
+    Ok(agents.into_iter().find(|a| {
+        a.role == AgentRole::Orchestrator
+            && !a.archived
+            && !grouped.contains(a.id.as_str())
+            && !in_group_folder(a)
+    }))
 }
 
 /// `~/projects/orchestrator`.
@@ -50,6 +60,13 @@ pub async fn setup(dir: &Path) -> Result<Setup> {
         return Ok(Setup::Existing(agent));
     }
     prepare_folder(dir)?;
+    let (_, id) = start_in(dir, "Orchestrator").await?;
+    Ok(Setup::Created(id))
+}
+
+/// Registers `dir` as a project, unless it is one, and starts an
+/// orchestrator session called `name` in its checkout.
+pub(crate) async fn start_in(dir: &Path, name: &str) -> Result<(ProjectId, AgentId)> {
     let dir = dir.canonicalize()?;
     let (projects, _, _) = daemon::snapshot().await?;
     let project = match projects.iter().find(|p| same_path(&p.repo_path, &dir)) {
@@ -60,7 +77,7 @@ pub async fn setup(dir: &Path) -> Result<Setup> {
     let req = ClientRequest::CreateAgent {
         req_id: 1,
         worktree,
-        name: "Orchestrator".into(),
+        name: name.into(),
         kind: AgentKind::Claude,
         custom_harness: None,
         model: None,
@@ -72,7 +89,7 @@ pub async fn setup(dir: &Path) -> Result<Setup> {
         role: AgentRole::Orchestrator,
     };
     match created(req, SPAWN_TIMEOUT).await? {
-        EntityId::Agent(id) => Ok(Setup::Created(id)),
+        EntityId::Agent(id) => Ok((project, id)),
         other => bail!("nebula created {other:?}, not a session"),
     }
 }
@@ -97,7 +114,7 @@ fn prepare_folder(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<()> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<()> {
     let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output()?;
     if !out.status.success() {
         bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
@@ -105,7 +122,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     a == b || a.canonicalize().is_ok_and(|a| a == b)
 }
 

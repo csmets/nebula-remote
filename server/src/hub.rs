@@ -4,11 +4,12 @@
 
 use crate::auth::Auth;
 use crate::daemon::Connection;
+use crate::groups::{self, Group, GroupStore, Note};
 use crate::notify::{worth_notifying, Notifier, Payload};
 use crate::prefs::{Prefs, PrefsStore};
 use crate::presence::{Desk, Presence};
 use crate::screen::{self, Dialog};
-use crate::transcript::Transcripts;
+use crate::transcript::{Item, Transcripts};
 use crate::voice::Speaker;
 use nebula_core::{
     Agent, AgentId, AgentRole, AgentStatus, ClientRequest, Entity, EntityId, Project, ProjectId,
@@ -30,6 +31,13 @@ const LAUNCH_DIALOG_SETTLE: Duration = Duration::from_secs(8);
 const LAUNCH_WATCH: Duration = Duration::from_secs(120);
 /// How often held notifications are checked against your being at the PC.
 const HELD_CHECK: Duration = Duration::from_secs(10);
+/// How often worker news is checked for an orchestrator free to read it.
+const NOTE_CHECK: Duration = Duration::from_secs(3);
+/// After telling an orchestrator, how long before telling it again: its
+/// status trails what was typed by a moment.
+const NOTE_GAP: Duration = Duration::from_secs(10);
+/// Tries at telling an orchestrator before its news is dropped.
+const NOTE_TRIES: u32 = 5;
 
 #[derive(Default)]
 struct Tree {
@@ -46,6 +54,10 @@ struct Tree {
 }
 
 impl Tree {
+    fn refs(&self) -> (Vec<&Project>, Vec<&Worktree>, Vec<&Agent>) {
+        (self.projects.values().collect(), self.worktrees.values().collect(), self.agents.values().collect())
+    }
+
     /// Drops a worktree and the sessions that lived in it.
     fn remove_worktree(&mut self, id: &WorktreeId) {
         self.worktrees.remove(id);
@@ -83,6 +95,17 @@ pub struct Hub {
     speaker: Arc<Speaker>,
     /// The orchestrator answer read aloud last, so it's never read twice.
     last_reply: Mutex<Option<String>>,
+    pub groups: Arc<GroupStore>,
+    /// Worker news waiting for its group's orchestrator, by group id.
+    notes: Mutex<HashMap<String, Pending>>,
+}
+
+/// News for one group's orchestrator.
+#[derive(Default)]
+struct Pending {
+    notes: Vec<Note>,
+    sent_at: Option<tokio::time::Instant>,
+    failures: u32,
 }
 
 impl Hub {
@@ -92,6 +115,7 @@ impl Hub {
         transcripts: Arc<Transcripts>,
         presence: Arc<Presence>,
         speaker: Arc<Speaker>,
+        groups: Arc<GroupStore>,
     ) -> Arc<Self> {
         Arc::new(Self {
             tree: RwLock::new(Tree::default()),
@@ -104,6 +128,8 @@ impl Hub {
             held: Mutex::new(HashMap::new()),
             speaker,
             last_reply: Mutex::new(None),
+            groups,
+            notes: Mutex::new(HashMap::new()),
         })
     }
 
@@ -306,12 +332,17 @@ impl Hub {
             return;
         }
         let waiting = status == AgentStatus::NeedsFeedback;
+        self.queue_note(&id, waiting).await;
         self.notify(&id, waiting, None).await;
     }
 
     /// Notifies about a session now, or holds it while you're at the PC (the
     /// desk shows it already), or drops it for a muted project.
     async fn notify(&self, id: &AgentId, waiting: bool, headline: Option<String>) {
+        if !waiting && self.mid_coordination(id).await {
+            tracing::info!(agent = %id, "a group orchestrator handled worker news; not notifying");
+            return;
+        }
         let gate = self.gate(id).await;
         if !matches!(gate, Gate::Muted) {
             self.speak(id, waiting).await;
@@ -346,7 +377,7 @@ impl Hub {
         if self.presence.desk(prefs.away_after()).await != Desk::Here {
             return;
         }
-        let name = if orchestrator { "The orchestrator" } else { agent.name.as_str() };
+        let name = if orchestrator && self.group_led_by(id).is_none() { "The orchestrator" } else { agent.name.as_str() };
         self.speaker.alert(name, waiting);
     }
 
@@ -446,22 +477,7 @@ impl Hub {
         }
         let headline = match headline {
             Some(line) => Some(line),
-            None => {
-                let session_id = match session_id {
-                    Some(sid) => Some(sid),
-                    None => self.fresh_session_id(id).await,
-                };
-                match session_id {
-                    Some(sid) => {
-                        let transcripts = self.transcripts.clone();
-                        tokio::task::spawn_blocking(move || transcripts.headline(&sid, waiting))
-                            .await
-                            .ok()
-                            .flatten()
-                    }
-                    None => None,
-                }
-            }
+            None => self.headline(id, session_id, waiting).await,
         };
         let lead = if waiting { "Needs you" } else { "Done" };
         let payload = Payload {
@@ -477,6 +493,179 @@ impl Hub {
         tracing::info!(agent = %id, waiting, "notifying");
         let paired: Vec<String> = self.auth.devices().into_iter().map(|d| d.id).collect();
         self.notifier.send(&payload, &paired, None).await;
+    }
+
+    /// A line from the session's transcript: what it's waiting on, or what
+    /// it said last.
+    async fn headline(&self, id: &AgentId, session_id: Option<String>, waiting: bool) -> Option<String> {
+        let sid = match session_id {
+            Some(sid) => sid,
+            None => self.fresh_session_id(id).await?,
+        };
+        let transcripts = self.transcripts.clone();
+        tokio::task::spawn_blocking(move || transcripts.headline(&sid, waiting)).await.ok().flatten()
+    }
+
+    // -- groups --
+
+    /// The group whose orchestrator this session is.
+    fn group_led_by(&self, id: &AgentId) -> Option<Group> {
+        let tree = self.tree.read();
+        let (projects, worktrees, agents) = tree.refs();
+        self.groups
+            .list()
+            .into_iter()
+            .find(|g| groups::find_orchestrator(g, &projects, &worktrees, &agents).is_some_and(|a| &a.id == id))
+    }
+
+    /// Tells the web app the groups changed.
+    pub fn groups_changed(&self) {
+        self.bump();
+    }
+
+    /// A group's projects as its orchestrator is told about them.
+    pub fn members(&self, group: &Group) -> Vec<groups::Member> {
+        let tree = self.tree.read();
+        let projects: Vec<Project> = tree.projects.values().cloned().collect();
+        let worktrees: Vec<Worktree> = tree.worktrees.values().cloned().collect();
+        groups::resolve_members(group, &projects, &worktrees)
+    }
+
+    /// The project that is a group's orchestrator folder.
+    pub fn group_project(&self, group: &str) -> Option<ProjectId> {
+        let tree = self.tree.read();
+        groups::folder_project(group, tree.projects.values()).map(|p| p.id.clone())
+    }
+
+    /// Whether an orchestrator lives in this project: one can't be a member
+    /// of a group.
+    pub fn hosts_orchestrator(&self, project: &ProjectId) -> bool {
+        let tree = self.tree.read();
+        tree.agents.values().any(|a| {
+            a.role == AgentRole::Orchestrator
+                && tree.worktrees.get(&a.worktree_id).is_some_and(|w| &w.project_id == project)
+        }) || tree.projects.get(project).is_some_and(|p| p.repo_path.starts_with(groups::root()))
+    }
+
+    /// A group's orchestrator, as the tree has it now.
+    pub fn orchestrator_of(&self, group: &Group) -> Option<Agent> {
+        let tree = self.tree.read();
+        let (projects, worktrees, agents) = tree.refs();
+        groups::find_orchestrator(group, &projects, &worktrees, &agents).cloned()
+    }
+
+    /// Queues a worker's news for its group's orchestrator.
+    async fn queue_note(&self, id: &AgentId, waiting: bool) {
+        let Some(group) = self.groups.list().into_iter().find(|g| groups::workers(&g.id).iter().any(|w| w == id.as_str()))
+        else {
+            return;
+        };
+        let place = {
+            let tree = self.tree.read();
+            tree.agents.get(id).filter(|a| !a.archived).map(|a| {
+                let worktree = tree.worktrees.get(&a.worktree_id);
+                let project = worktree.and_then(|w| tree.projects.get(&w.project_id)).map_or("", |p| p.name.as_str());
+                let branch = worktree.filter(|w| !w.is_main).map(|w| w.branch.clone());
+                (a.name.clone(), project.to_string(), branch, a.session_id.clone())
+            })
+        };
+        let Some((name, project, branch, session_id)) = place else { return };
+        let headline = self.headline(id, session_id, waiting).await;
+        tracing::info!(agent = %id, group = %group.id, waiting, "queued worker news for the group's orchestrator");
+        let mut notes = self.notes.lock();
+        let pending = notes.entry(group.id).or_default();
+        pending.notes.push(Note { agent: id.to_string(), name, project, branch, waiting, headline });
+        if pending.notes.len() > 50 {
+            pending.notes.remove(0);
+        }
+    }
+
+    /// Types queued worker news into each group's orchestrator, once it's
+    /// between turns: never over a turn in progress or a dialog.
+    pub async fn deliver_notes(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(NOTE_CHECK).await;
+            let ids: Vec<String> = self.notes.lock().keys().cloned().collect();
+            for group_id in ids {
+                let Some(group) = self.groups.get(&group_id) else {
+                    self.notes.lock().remove(&group_id);
+                    continue;
+                };
+                // No orchestrator now: the news waits for one to start.
+                let Some(orchestrator) = self.orchestrator_of(&group) else { continue };
+                let busy = matches!(orchestrator.status, AgentStatus::Running | AgentStatus::NeedsFeedback)
+                    || self.tree.read().blocked.contains(&orchestrator.id);
+                let notes = {
+                    let mut all = self.notes.lock();
+                    let Some(pending) = all.get_mut(&group_id) else { continue };
+                    let recent = pending.sent_at.is_some_and(|at| at.elapsed() < NOTE_GAP);
+                    if busy || recent || pending.notes.is_empty() {
+                        continue;
+                    }
+                    std::mem::take(&mut pending.notes)
+                };
+                let text = groups::note_message(&notes);
+                match screen::send_message(&orchestrator.id, &text, false).await {
+                    Ok(()) => {
+                        tracing::info!(group = %group_id, notes = notes.len(), "told the group's orchestrator");
+                        let mut all = self.notes.lock();
+                        if let Some(pending) = all.get_mut(&group_id) {
+                            pending.sent_at = Some(tokio::time::Instant::now());
+                            pending.failures = 0;
+                            if pending.notes.is_empty() {
+                                all.remove(&group_id);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let mut all = self.notes.lock();
+                        let pending = all.entry(group_id.clone()).or_default();
+                        pending.failures += 1;
+                        if pending.failures >= NOTE_TRIES {
+                            tracing::warn!(group = %group_id, error = %e, "couldn't tell the group's orchestrator; dropping its news");
+                            all.remove(&group_id);
+                        } else {
+                            tracing::info!(group = %group_id, error = %e, "couldn't tell the group's orchestrator yet");
+                            let newer = std::mem::take(&mut pending.notes);
+                            pending.notes = notes.into_iter().chain(newer).collect();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A group orchestrator's turn that only answered worker news, while
+    /// its workers are still at it: no news for the phone. Its turn once
+    /// they've all stopped is the wrap-up, and does notify.
+    async fn mid_coordination(&self, id: &AgentId) -> bool {
+        let Some(group) = self.group_led_by(id) else { return false };
+        let workers = groups::workers(&group.id);
+        let active = {
+            let tree = self.tree.read();
+            workers.iter().any(|w| {
+                tree.agents.get(&AgentId::from(w.clone())).is_some_and(|a| {
+                    !a.archived && matches!(a.status, AgentStatus::Running | AgentStatus::NeedsFeedback)
+                })
+            })
+        };
+        let queued = self.notes.lock().get(&group.id).is_some_and(|p| !p.notes.is_empty());
+        if !active && !queued {
+            return false;
+        }
+        let Some(sid) = self.fresh_session_id(id).await else { return false };
+        let transcripts = self.transcripts.clone();
+        let asked = tokio::task::spawn_blocking(move || {
+            let conversation = transcripts.read(&sid)?;
+            conversation.items.iter().rev().find_map(|i| match i {
+                Item::User { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+        })
+        .await
+        .ok()
+        .flatten();
+        asked.is_some_and(|text| text.trim_start().starts_with(groups::GROUP_TAG))
     }
 
     /// The agent's current Claude session id, read fresh from the daemon:
@@ -564,9 +753,31 @@ impl Hub {
                 model: a.model.clone(),
                 alive: a.alive,
                 last_prompt: a.recent_prompts.last().map(|p| p.text.clone()),
+                role: a.role.as_str(),
             })
             .collect();
-        View { connected: tree.connected, projects, worktrees, agents }
+        let (all_projects, all_worktrees, all_agents) = tree.refs();
+        let groups = self
+            .groups
+            .list()
+            .into_iter()
+            .map(|g| {
+                let orchestrator = groups::find_orchestrator(&g, &all_projects, &all_worktrees, &all_agents);
+                let folder = groups::folder_project(&g.id, all_projects.iter().copied());
+                GroupView {
+                    projects: g.projects.iter().filter(|p| tree.projects.contains_key(&ProjectId::from((*p).clone()))).cloned().collect(),
+                    orchestrator: orchestrator.map(|a| a.id.to_string()),
+                    orchestrator_project: folder.map(|p| p.id.to_string()),
+                    workers: groups::workers(&g.id)
+                        .into_iter()
+                        .filter(|w| tree.agents.get(&AgentId::from(w.clone())).is_some_and(|a| !a.archived))
+                        .collect(),
+                    id: g.id,
+                    name: g.name,
+                }
+            })
+            .collect();
+        View { connected: tree.connected, projects, worktrees, agents, groups }
     }
 }
 
@@ -576,6 +787,22 @@ pub struct View {
     projects: Vec<ProjectView>,
     worktrees: Vec<WorktreeView>,
     agents: Vec<AgentView>,
+    groups: Vec<GroupView>,
+}
+
+#[derive(Serialize)]
+struct GroupView {
+    id: String,
+    name: String,
+    /// Its projects that nebula still has.
+    projects: Vec<String>,
+    /// Its orchestrator session, while there is one.
+    orchestrator: Option<String>,
+    /// The project that is its orchestrator's folder: the map draws it as
+    /// part of the group, not a region of its own.
+    orchestrator_project: Option<String>,
+    /// The sessions it coordinates, oldest first.
+    workers: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -608,4 +835,5 @@ struct AgentView {
     model: Option<String>,
     alive: bool,
     last_prompt: Option<String>,
+    role: &'static str,
 }

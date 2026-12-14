@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { useParams } from "react-router";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ago, api, type Agent, type Item, type Question, type Screen, type Transcript } from "../api";
+import { ago, api, GROUP_TAG, type Agent, type Item, type Question, type Screen, type Transcript } from "../api";
 import { Composer } from "../components/Composer";
 import { DialogPanel } from "../components/DialogPanel";
 import { SessionMenu, SessionTabs, SessionTitle } from "../components/session";
@@ -190,7 +190,7 @@ export function Chat({ items, truncated, waiting }: { items: Item[]; truncated: 
         const last = i === blocks.length - 1;
         switch (block.kind) {
           case "user":
-            return <UserMessage key={i} text={block.text} />;
+            return block.text.trimStart().startsWith(GROUP_TAG) ? <WorkerNews key={i} text={block.text} /> : <UserMessage key={i} text={block.text} />;
           case "assistant":
             return (
               <div key={i} className="md text-[15px]">
@@ -211,6 +211,28 @@ export function Chat({ items, truncated, waiting }: { items: Item[]; truncated: 
             return <QuestionCard key={i} questions={block.questions} answered={block.answered} waiting={waiting && last} />;
         }
       })}
+    </div>
+  );
+}
+
+/** What nebula-remote told a group's orchestrator about its workers: not
+ * something you typed, so it reads as a note, not your bubble. */
+function WorkerNews({ text }: { text: string }) {
+  const lines = text
+    .trim()
+    .split("\n")
+    .slice(1)
+    .map((l) => l.replace(/^-\s*/, ""));
+  return (
+    <div className="rounded-xl border border-dashed border-line px-3.5 py-2.5 text-sm text-muted">
+      <div className="mb-1 text-xs font-semibold tracking-wide uppercase">Worker update</div>
+      <ul className="space-y-1">
+        {lines.map((l, i) => (
+          <li key={i} style={{ overflowWrap: "anywhere" }}>
+            {l}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

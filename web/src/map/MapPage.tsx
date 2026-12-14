@@ -16,10 +16,11 @@ import { useLive } from "../tree";
 import { detailAt, fit, useCamera, zoomAt, type Camera } from "./camera";
 import { Plus, type Made } from "./Actions";
 import { District, Dot, HEAT_LOOK, type Place, type Selection } from "./District";
+import { GroupFrame, GroupIcon } from "./GroupFrame";
 import { Inspector, PANEL_DEFAULT, panelWidthFor } from "./Inspector";
 import { Menu } from "./panel";
-import { bounds, layoutDistrict, placeMissing, type Positions, type Rect } from "./layout";
-import { attentionOrder, buildModel, heatOf, HEAT_RANK, type Heat } from "./model";
+import { bounds, GROUP_HEAD, groupFrame, layoutDistrict, packGroup, placeBeside, placeMissing, spreadGroup, type Positions, type Rect } from "./layout";
+import { attentionOrder, buildGroups, buildModel, groupOfOrchestrator, heatOf, HEAT_RANK, type Heat } from "./model";
 
 /** The inspector's margins, kept clear with it when framing things. */
 const PANEL_MARGIN = 24;
@@ -31,14 +32,25 @@ export function MapPage() {
   const now = useNow(60_000);
   const nodes = useMemo(() => (tree ? buildModel(tree) : []), [tree]);
   const boxes = useMemo(() => new Map(nodes.map((n) => [n.project.id, layoutDistrict(n)])), [nodes]);
+  const groups = useMemo(() => (tree ? buildGroups(tree, nodes) : []), [tree, nodes]);
+  const groupsRef = useRef(groups);
+  groupsRef.current = groups;
 
-  // Where each project sits: saved on the PC, so every screen agrees.
+  // Where each project sits: saved on the PC, so every screen agrees. With
+  // it, the projects each group was last laid out with.
   const [saved, setSaved] = useState<Positions | null>(null);
+  const [arranged, setArranged] = useState<Record<string, string[]> | null>(null);
   const [dirty, setDirty] = useState(0);
   useEffect(() => {
-    api<{ projects?: Positions }>("/api/map/layout").then(
-      (l) => setSaved(l.projects ?? {}),
-      () => setSaved({}),
+    api<{ projects?: Positions; groups?: Record<string, string[]> }>("/api/map/layout").then(
+      (l) => {
+        setSaved(l.projects ?? {});
+        setArranged(l.groups ?? {});
+      },
+      () => {
+        setSaved({});
+        setArranged({});
+      },
     );
   }, []);
   const positions = useMemo(() => (saved && tree ? placeMissing(nodes, boxes, saved) : null), [saved, tree, nodes, boxes]);
@@ -51,9 +63,57 @@ export function MapPage() {
       setDirty((d) => d + 1);
     }
   }, [positions, saved]);
+  // A new group's projects move next to each other, under everything else;
+  // a project that joins later goes beside them. When a member grows into
+  // another, the group spreads out again.
+  const sizes = useRef(new Map<string, string>());
+  useEffect(() => {
+    if (!positions || !arranged || !tree) return;
+    let next = positions;
+    let nextArranged = arranged;
+    let changed = false;
+    const grew = new Set<string>();
+    for (const [id, b] of boxes) {
+      const size = `${b.w}x${b.h}`;
+      if (sizes.current.get(id) !== size) grew.add(id);
+      sizes.current.set(id, size);
+    }
+    for (const g of groups) {
+      const members = g.members.map((m) => m.project.id);
+      if (members.some((id) => grew.has(id))) {
+        const spread = spreadGroup(members, boxes, next);
+        if (members.some((id) => spread[id] !== next[id])) {
+          next = spread;
+          changed = true;
+        }
+      }
+      const done = arranged[g.group.id];
+      if (!done) {
+        if (members.length === 0) continue;
+        const others = nodes.map((n) => n.project.id).filter((id) => !members.includes(id));
+        next = packGroup(members, boxes, next, others);
+      } else {
+        for (const id of members.filter((m) => !done.includes(m))) next = placeBeside(id, members, boxes, next);
+        if (done.length === members.length && members.every((m) => done.includes(m))) continue;
+      }
+      nextArranged = { ...nextArranged, [g.group.id]: members };
+      changed = true;
+    }
+    for (const id of Object.keys(nextArranged)) {
+      if (!tree.groups.some((g) => g.id === id)) {
+        nextArranged = Object.fromEntries(Object.entries(nextArranged).filter(([k]) => k !== id));
+        changed = true;
+      }
+    }
+    if (changed) {
+      setSaved(next);
+      setArranged(nextArranged);
+      setDirty((d) => d + 1);
+    }
+  }, [groups, positions, arranged, tree, nodes, boxes]);
   useEffect(() => {
     if (dirty === 0 || !saved) return;
-    const t = setTimeout(() => api("/api/map/layout", { body: { version: 1, projects: saved } }).catch(() => {}), 300);
+    const t = setTimeout(() => api("/api/map/layout", { body: { version: 1, projects: saved, groups: arranged ?? {} } }).catch(() => {}), 300);
     return () => clearTimeout(t);
   }, [dirty]);
 
@@ -112,6 +172,16 @@ export function MapPage() {
     },
     [nodes, boxes, positions],
   );
+  /** Each group's frame, around its projects. */
+  const frames = useMemo(() => {
+    const out = new Map<string, Rect>();
+    for (const g of groups) {
+      const frame = groupFrame(g.members.map((m) => districtRect(m.project.id)).filter((r): r is Rect => r !== null));
+      if (frame) out.set(g.group.id, frame);
+    }
+    return out;
+  }, [groups, districtRect]);
+
   /** The screen area left for the map, beside the inspector when it's open. */
   const view = useCallback(
     (withPanel: boolean): Rect => ({
@@ -126,14 +196,14 @@ export function MapPage() {
 
   const fitAll = useCallback(
     (animate = true) => {
-      const all = bounds(nodes.map((n) => districtRect(n.project.id)).filter((r): r is Rect => r !== null));
+      const all = bounds([...nodes.map((n) => districtRect(n.project.id)).filter((r): r is Rect => r !== null), ...frames.values()]);
       if (!all) return;
       const v = view(panelOpen);
       const target = fit(all, v, 1, 70);
       if (animate) flyTo(target, center(v));
       else setCam(target);
     },
-    [nodes, districtRect, view, panelOpen, flyTo, setCam],
+    [nodes, districtRect, frames, view, panelOpen, flyTo, setCam],
   );
   const focusRect = useCallback(
     (rect: Rect | null, withPanel: boolean, maxK: number) => {
@@ -143,14 +213,24 @@ export function MapPage() {
     },
     [view, flyTo],
   );
+  const focusGroup = useCallback(
+    (id: string) => {
+      setSelection({ kind: "group", id });
+      focusRect(frames.get(id) ?? null, true, 1);
+    },
+    [frames, focusRect],
+  );
   const focusAgent = useCallback(
     (id: string) => {
       const agent = tree?.agents.find((a) => a.id === id);
       if (!agent) return;
+      // A group's orchestrator is its group's header.
+      const group = tree && groupOfOrchestrator(tree, id);
+      if (group) return focusGroup(group.id);
       setSelection({ kind: "agent", id });
       focusRect(cardRect(agent.worktree_id), true, 1.1);
     },
-    [tree, cardRect, focusRect],
+    [tree, cardRect, focusRect, focusGroup],
   );
   const focusWorktree = useCallback(
     (id: string) => {
@@ -173,9 +253,10 @@ export function MapPage() {
       if (sel?.kind === "agent") focusAgent(sel.id);
       else if (sel?.kind === "worktree") focusWorktree(sel.id);
       else if (sel?.kind === "project") focusProject(sel.id);
+      else if (sel?.kind === "group") focusGroup(sel.id);
       else setSelection(sel);
     },
-    [focusAgent, focusWorktree, focusProject],
+    [focusAgent, focusWorktree, focusProject, focusGroup],
   );
 
   // Something made from the map: once nebula reports it, go to it.
@@ -188,10 +269,13 @@ export function MapPage() {
         ? tree.agents.some((a) => a.id === made.id)
         : made.kind === "worktree"
           ? tree.worktrees.some((w) => w.id === made.id) && cardRect(made.id) !== null
-          : tree.projects.some((p) => p.id === made.id) && districtRect(made.id) !== null;
+          : made.kind === "group"
+            ? tree.groups.some((g) => g.id === made.id) && frames.has(made.id)
+            : tree.projects.some((p) => p.id === made.id) && districtRect(made.id) !== null;
     if (there) {
       setMade(null);
       select({ kind: made.kind, id: made.id });
+      if (made.note) toast(made.note, true);
       return;
     }
     const t = setTimeout(() => {
@@ -199,7 +283,7 @@ export function MapPage() {
       toast("It was made, but nebula hasn't shown it yet", true);
     }, Math.max(0, made.at + 20_000 - Date.now()));
     return () => clearTimeout(t);
-  }, [made, tree, cardRect, districtRect, select, toast]);
+  }, [made, tree, cardRect, districtRect, frames, select, toast]);
 
   /** `n`: a new session where you're looking. */
   const newSession = useCallback(
@@ -234,7 +318,9 @@ export function MapPage() {
         toast(heat ? `Nothing ${HEAT_LOOK[heat].label}` : "Nothing needs you right now");
         return;
       }
-      const at = selection?.kind === "agent" ? list.findIndex((a) => a.id === selection.id) : -1;
+      const current =
+        selection?.kind === "agent" ? selection.id : selection?.kind === "group" ? tree.groups.find((g) => g.id === selection.id)?.orchestrator : null;
+      const at = current ? list.findIndex((a) => a.id === current) : -1;
       const next = at === -1 ? (step === 1 ? 0 : list.length - 1) : (at + step + list.length) % list.length;
       focusAgent(list[next].id);
     },
@@ -299,6 +385,47 @@ export function MapPage() {
     },
     [camRef],
   );
+
+  /** Dragging a group's header moves all of its projects. */
+  const onGrabGroup = useCallback(
+    (e: ReactPointerEvent, groupId: string) => {
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      const members = groupsRef.current.find((g) => g.group.id === groupId)?.members ?? [];
+      const start = members
+        .map((m) => [m.project.id, positionsRef.current?.[m.project.id]] as const)
+        .filter((entry): entry is readonly [string, { x: number; y: number }] => Boolean(entry[1]));
+      if (start.length === 0) return;
+      const sx = e.clientX;
+      const sy = e.clientY;
+      let moved = false;
+      const move = (ev: PointerEvent) => {
+        if (!moved && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 4) return;
+        moved = true;
+        const k = camRef.current.k;
+        const dx = (ev.clientX - sx) / k;
+        const dy = (ev.clientY - sy) / k;
+        setSaved((s) => ({
+          ...(s ?? {}),
+          ...Object.fromEntries(start.map(([id, p]) => [id, { x: Math.round(p.x + dx), y: Math.round(p.y + dy) }])),
+        }));
+      };
+      const up = () => {
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", up);
+        if (moved) {
+          swallowClick.current = true;
+          setDirty((d) => d + 1);
+        }
+      };
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", up);
+    },
+    [camRef],
+  );
+  const focusGroupRef = useRef(focusGroup);
+  focusGroupRef.current = focusGroup;
+  const onFocusGroup = useCallback((id: string) => focusGroupRef.current(id), []);
 
   // The wheel zooms around the pointer; a sideways scroll (a trackpad) pans.
   useEffect(() => {
@@ -378,6 +505,9 @@ export function MapPage() {
       // A region can be bigger than the screen: show its name.
       const d = districtRect(sel.id);
       rect = d && { ...d, w: Math.min(d.w, 600), h: 70 };
+    } else if (sel.kind === "group") {
+      const f = frames.get(sel.id);
+      rect = f ? { ...f, w: Math.min(f.w, 700), h: GROUP_HEAD } : null;
     } else if (sel.kind === "worktree" || sel.kind === "agent") {
       const worktreeId = sel.kind === "worktree" ? sel.id : tree.agents.find((a) => a.id === sel.id)?.worktree_id;
       rect = worktreeId ? cardRect(worktreeId) : null;
@@ -411,6 +541,7 @@ export function MapPage() {
     setSelection(sel);
     if (wide()) revealRef.current(sel);
   }, []);
+  const onSelectGroup = useCallback((id: string) => onSelect({ kind: "group", id }), [onSelect]);
 
   // -- drawing --
 
@@ -452,6 +583,23 @@ export function MapPage() {
         onDoubleClick={(e) => e.target === canvas.current && fitAll()}
       >
         <div className="absolute top-0 left-0" style={worldStyle}>
+          {groups.map((g) => {
+            const frame = frames.get(g.group.id);
+            return (
+              frame && (
+                <GroupFrame
+                  key={g.group.id}
+                  node={g}
+                  frame={frame}
+                  detail={detail}
+                  selected={selection?.kind === "group" && selection.id === g.group.id}
+                  onSelect={onSelectGroup}
+                  onGrab={onGrabGroup}
+                  onFocus={onFocusGroup}
+                />
+              )
+            );
+          })}
           {positions &&
             nodes.map((n) => (
               <District
@@ -477,6 +625,7 @@ export function MapPage() {
         onSearch={() => setSearching(true)}
         onNewSession={() => newSession()}
         onAddProject={() => setSelection({ kind: "add-project" })}
+        onNewGroup={() => setSelection({ kind: "new-group" })}
       />
 
       <div className="absolute bottom-3 left-3 flex items-center gap-1 rounded-xl border border-line bg-surface/90 p-1 shadow-lg backdrop-blur">
@@ -521,6 +670,7 @@ export function MapPage() {
             setSearching(false);
             if (pick.kind === "agent") focusAgent(pick.id);
             else if (pick.kind === "worktree") focusWorktree(pick.id);
+            else if (pick.kind === "group") focusGroup(pick.id);
             else focusDistrict(pick.id);
           }}
         />
@@ -557,12 +707,14 @@ function Hud({
   onSearch,
   onNewSession,
   onAddProject,
+  onNewGroup,
 }: {
   totals: Record<Heat, number>;
   onJump: (h: Heat) => void;
   onSearch: () => void;
   onNewSession: () => void;
   onAddProject: () => void;
+  onNewGroup: () => void;
 }) {
   const shown = (["needs", "running", "done"] as const).filter((h) => totals[h] > 0);
   return (
@@ -594,6 +746,7 @@ function Hud({
         items={[
           { label: "New session", hint: "Where you're looking, or pick a place", keys: "N", onClick: onNewSession },
           { label: "Add a project", hint: "A repo on disk, or a new empty one", onClick: onAddProject },
+          { label: "Group projects", hint: "Plan a feature across repos, with an orchestrator", onClick: onNewGroup },
         ]}
       />
       <button onClick={onSearch} title="Find (/)" className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-sm text-muted hover:bg-surface-2">
@@ -610,7 +763,7 @@ function Hud({
   );
 }
 
-type Pick = { kind: "agent" | "worktree" | "project"; id: string };
+type Pick = { kind: "agent" | "worktree" | "project" | "group"; id: string };
 
 interface SearchItem extends Pick {
   label: string;
@@ -639,8 +792,14 @@ function Search({ tree, onPick, onClose }: { tree: Tree; onPick: (p: Pick) => vo
       const project = projectName.get(w.project_id) ?? "";
       out.push({ kind: "worktree", id: w.id, label: w.branch, sub: `${project} · branch`, hay: `${w.branch} ${project}`.toLowerCase(), rank: 4 });
     }
+    const hidden = new Set(tree.groups.map((g) => g.orchestrator_project));
     for (const p of tree.projects) {
+      if (hidden.has(p.id)) continue;
       out.push({ kind: "project", id: p.id, label: p.name, sub: "project", hay: p.name.toLowerCase(), rank: 5 });
+    }
+    for (const g of tree.groups) {
+      const names = g.projects.map((id) => projectName.get(id) ?? "").filter(Boolean);
+      out.push({ kind: "group", id: g.id, label: g.name, sub: `group · ${names.join(" + ")}`, hay: `${g.name} ${names.join(" ")} group`.toLowerCase(), rank: 5 });
     }
     return out;
   }, [tree]);
@@ -674,7 +833,7 @@ function Search({ tree, onPick, onClose }: { tree: Tree; onPick: (p: Pick) => vo
               setAt((i) => Math.max(0, i - 1));
             } else if (e.key === "Enter" && results[at]) onPick(results[at]);
           }}
-          placeholder="Find a session, branch or project…"
+          placeholder="Find a session, branch, project or group…"
           className="w-full border-b border-line bg-transparent px-4 py-3.5 text-base outline-none placeholder:text-muted"
         />
         <ul className="max-h-[50vh] overflow-y-auto py-1">
@@ -688,6 +847,8 @@ function Search({ tree, onPick, onClose }: { tree: Tree; onPick: (p: Pick) => vo
               >
                 {r.agent ? (
                   <Dot agent={r.agent} />
+                ) : r.kind === "group" ? (
+                  <GroupIcon className="size-3 text-accent" />
                 ) : (
                   <span className="grid size-2.5 place-items-center text-[10px] text-muted">{r.kind === "project" ? "▣" : "⑂"}</span>
                 )}

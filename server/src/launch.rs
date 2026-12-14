@@ -18,7 +18,7 @@ use std::time::Duration;
 
 /// A worktree is cut after fetching origin and running the project's
 /// worktree hook, each bounded by nebula at 30 s.
-const WORKTREE_TIMEOUT: Duration = Duration::from_secs(90);
+pub(crate) const WORKTREE_TIMEOUT: Duration = Duration::from_secs(90);
 pub(crate) const SPAWN_TIMEOUT: Duration = Duration::from_secs(30);
 /// A composed first prompt crosses argv twice; nebula caps it here too.
 const MAX_PROMPT_BYTES: usize = 16 * 1024;
@@ -154,6 +154,18 @@ pub fn options() -> Options {
         presets,
         base_branch: (!base.is_empty()).then(|| base.to_string()),
     }
+}
+
+/// The harness, model and effort a session gets when nothing is picked:
+/// the quick-prompt harness and its settings, as the TUI's own default.
+pub fn default_harness() -> (AgentKind, Option<String>, Option<String>, Option<String>) {
+    let settings = Settings::load();
+    let id = options().default_harness;
+    let (kind, custom) = match AgentKind::parse(&id) {
+        Some(kind) => (kind, None),
+        None => (AgentKind::Custom, Some(id.clone())),
+    };
+    (kind, custom, settings.choice(&id, "model"), settings.choice(&id, "effort"))
 }
 
 /// nebula's worktree base branch setting, if set.

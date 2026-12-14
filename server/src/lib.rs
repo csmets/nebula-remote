@@ -7,6 +7,7 @@ pub mod daemon;
 pub mod hub;
 pub mod launch;
 pub mod files;
+pub mod groups;
 pub mod map;
 pub mod notify;
 pub mod orchestrator;
