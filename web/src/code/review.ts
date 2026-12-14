@@ -163,6 +163,7 @@ const LANG_TAG: Record<string, string> = {
   yaml: "yaml",
   css: "css",
   html: "html",
+  astro: "astro",
   sql: "sql",
   cs: "csharp",
   cpp: "cpp",
