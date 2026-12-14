@@ -9,6 +9,7 @@ import { Inbox } from "./pages/Inbox";
 import { NewSession } from "./pages/NewSession";
 import { AddProject, ProjectPage, Projects } from "./pages/Projects";
 import { Pair } from "./pages/Pair";
+import { PullRequestPage, PullRequests } from "./pages/PullRequests";
 import { Session } from "./pages/Session";
 import { Settings } from "./pages/Settings";
 import { refreshPush, serviceWorker } from "./push";
@@ -87,6 +88,8 @@ function App() {
         <Route path="/projects" element={<Projects />} />
         <Route path="/projects/add" element={<AddProject />} />
         <Route path="/p/:id" element={<ProjectPage />} />
+        <Route path="/prs" element={<PullRequests />} />
+        <Route path="/prs/:projectId/:number" element={<PullRequestPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </TreeProvider>

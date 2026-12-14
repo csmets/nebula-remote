@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
-import { api, errorText, projectsByActivity, type Harness, type LaunchOptions } from "../api";
+import { api, errorText, projectsByActivity } from "../api";
+import { AgentFields, useAgentChoice } from "../components/agent";
 import { field, Label, Segmented } from "../components/form";
 import { Header } from "../components/ui";
 import { useLive } from "../tree";
 
 type Where = "main" | "existing" | "new";
-const OTHER = "\u0000other";
 
 export function NewSession() {
   const navigate = useNavigate();
@@ -52,7 +52,8 @@ export function NewSessionForm({
       </Link>
     );
   const { tree } = useLive();
-  const [options, setOptions] = useState<LaunchOptions | null>(null);
+  const choice = useAgentChoice();
+  const { options, harness, preset: chosenPreset } = choice;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -63,25 +64,8 @@ export function NewSessionForm({
   const [worktreeId, setWorktreeId] = useState(startIn && !startIn.is_main ? startIn.id : "");
   const [branch, setBranch] = useState("");
   const [base, setBase] = useState("");
-  const [preset, setPreset] = useState("");
-  const [harnessId, setHarnessId] = useState("");
-  const [model, setModel] = useState("");
-  const [customModel, setCustomModel] = useState("");
-  const [effort, setEffort] = useState("");
   const [prompt, setPrompt] = useState("");
   const [name, setName] = useState("");
-
-  useEffect(() => {
-    api<LaunchOptions>("/api/launch").then(
-      (o) => {
-        setOptions(o);
-        pickHarness(o.harnesses.find((h) => h.id === o.default_harness) ?? o.harnesses[0]);
-      },
-      (e) => setError(errorText(e)),
-    );
-    // Runs once; pickHarness only sets state.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   // Opened before the live tree arrived: place it once it does.
   const placed = useRef(Boolean(startIn) || !initialWorktree);
@@ -103,23 +87,6 @@ export function NewSessionForm({
   const worktrees = tree?.worktrees.filter((w) => w.project_id === projectId) ?? [];
   const main = worktrees.find((w) => w.is_main);
   const others = worktrees.filter((w) => !w.is_main).sort((a, b) => a.branch.localeCompare(b.branch));
-  const harness = options?.harnesses.find((h) => h.id === harnessId);
-  const chosenPreset = options?.presets.find((p) => p.name === preset);
-
-  function pickHarness(h: Harness | undefined, m?: string | null, e?: string | null) {
-    if (!h) return;
-    setHarnessId(h.id);
-    const wanted = m ?? h.default_model ?? "";
-    setModel(wanted && !h.models.includes(wanted) ? OTHER : wanted);
-    setCustomModel(wanted && !h.models.includes(wanted) ? wanted : "");
-    setEffort(e ?? h.default_effort ?? "");
-  }
-
-  function applyPreset(name: string) {
-    setPreset(name);
-    const p = options?.presets.find((x) => x.name === name);
-    if (p) pickHarness(options?.harnesses.find((h) => h.id === p.harness), p.model, p.effort);
-  }
 
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -135,12 +102,9 @@ export function NewSessionForm({
         body: {
           project_id: projectId,
           place,
-          harness: harnessId,
-          model: (model === OTHER ? customModel : model) || null,
-          effort: effort || null,
+          ...choice.request,
           prompt,
           name,
-          preset: preset || null,
         },
       });
       onStarted(started.agent_id);
@@ -230,63 +194,7 @@ export function NewSessionForm({
           )}
         </div>
 
-        {options && options.presets.length > 0 && (
-          <Label title="Preset">
-            <select className={field} value={preset} onChange={(e) => applyPreset(e.target.value)}>
-              <option value="">None</option>
-              {options.presets.map((p) => (
-                <option key={p.name} value={p.name}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </Label>
-        )}
-
-        <div className="grid grid-cols-2 gap-3">
-          <Label title="Agent">
-            <select className={field} value={harnessId} onChange={(e) => pickHarness(options?.harnesses.find((h) => h.id === e.target.value))}>
-              {options?.harnesses.map((h) => (
-                <option key={h.id} value={h.id}>
-                  {h.label}
-                </option>
-              ))}
-            </select>
-          </Label>
-          <Label title="Model">
-            <select className={field} value={model} onChange={(e) => setModel(e.target.value)}>
-              <option value="">Default</option>
-              {harness?.models.map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-              <option value={OTHER}>Other…</option>
-            </select>
-          </Label>
-          {model === OTHER && (
-            <input
-              className={`${field} col-span-2 font-mono`}
-              value={customModel}
-              onChange={(e) => setCustomModel(e.target.value)}
-              placeholder="model id"
-              autoCapitalize="off"
-              autoCorrect="off"
-            />
-          )}
-          {harness && harness.efforts.length > 0 && (
-            <Label title="Effort">
-              <select className={field} value={effort} onChange={(e) => setEffort(e.target.value)}>
-                <option value="">Default</option>
-                {harness.efforts.map((x) => (
-                  <option key={x} value={x}>
-                    {x}
-                  </option>
-                ))}
-              </select>
-            </Label>
-          )}
-        </div>
+        <AgentFields choice={choice} />
 
         <Label title="Task" hint={chosenPreset?.skip_task ? "Optional with this preset." : "Leave empty to start an idle session."}>
           <textarea
@@ -308,7 +216,7 @@ export function NewSessionForm({
           <input className={field} value={name} onChange={(e) => setName(e.target.value)} placeholder="agent-1" />
         </Label>
 
-        {error && <p className="rounded-lg bg-red/10 p-3 text-sm text-red">{error}</p>}
+        {(error ?? choice.error) && <p className="rounded-lg bg-red/10 p-3 text-sm text-red">{error ?? choice.error}</p>}
         <button
           type="submit"
           disabled={!ready || busy !== null}

@@ -152,9 +152,17 @@ pub async fn read(worktree: &Path, repo: &Path, scope: Scope, configured_base: O
     .await?;
     let mut files = parse_patch(&tracked);
     files.extend(untracked(worktree).await?);
+    fit(&mut files);
+    // The empty tree has no files to read back.
+    let from = if head.is_none() && matches!(scope, Scope::Uncommitted) { String::new() } else { from };
+    Ok(Changes { base, from, commits, files })
+}
 
+/// Keeps one answer's patches under [`TOTAL_BYTES`]: files past it come
+/// without one.
+pub(crate) fn fit(files: &mut [FileDiff]) {
     let mut budget = TOTAL_BYTES;
-    for file in &mut files {
+    for file in files {
         if file.patch.len() > budget {
             file.patch.clear();
             file.truncated = true;
@@ -162,9 +170,6 @@ pub async fn read(worktree: &Path, repo: &Path, scope: Scope, configured_base: O
             budget -= file.patch.len();
         }
     }
-    // The empty tree has no files to read back.
-    let from = if head.is_none() && matches!(scope, Scope::Uncommitted) { String::new() } else { from };
-    Ok(Changes { base, from, commits, files })
 }
 
 async fn commits(worktree: &Path, from: &str) -> Result<Vec<Commit>> {

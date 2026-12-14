@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { useNavigate } from "react-router";
-import { ago, api, errorText, placeOf, type Agent, type Changes, type Transcript, type Tree, type Worktree } from "../api";
+import { ago, api, errorText, placeOf, type Agent, type Transcript, type Tree, type Worktree } from "../api";
 import { Composer } from "../components/Composer";
 import { DialogPanel } from "../components/DialogPanel";
 import { Segmented } from "../components/form";
 import { ResizeHandle } from "../components/resize";
 import { statusLook, useNow } from "../components/ui";
-import { ChangeList, PrCard, type Scope } from "../pages/Changes";
+import { ChangeList, PrCard, useWorktreeChanges, type Scope } from "../pages/Changes";
 import { Chat, useScreen } from "../pages/Session";
 import { codeUrl } from "../code/url";
 import { AddProjectPanel, NewSessionPanel, Plus, ProjectPanel, useAgentActions, useWorktreeDelete, type Made } from "./Actions";
@@ -281,21 +281,7 @@ function StatusLine({ agent }: { agent: Agent }) {
 function ChangesPane({ worktree, agentId, refresh }: { worktree: Worktree; agentId?: string; refresh: unknown }) {
   const navigate = useNavigate();
   const [scope, setScope] = useState<Scope>(worktree.is_main ? "uncommitted" : "branch");
-  const [changes, setChanges] = useState<Changes | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const load = useCallback(async () => {
-    setBusy(true);
-    try {
-      setChanges(await api<Changes>(`/api/worktrees/${worktree.id}/changes?scope=${scope}`));
-      setError(null);
-    } catch (e) {
-      setChanges(null);
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  }, [worktree.id, scope]);
+  const { changes, error, busy, load, onPr } = useWorktreeChanges(worktree.id, scope);
   useEffect(() => {
     load();
   }, [load, refresh]);
@@ -304,7 +290,7 @@ function ChangesPane({ worktree, agentId, refresh }: { worktree: Worktree; agent
 
   return (
     <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
-      {!worktree.is_main && <PrCard worktreeId={worktree.id} />}
+      {!worktree.is_main && <PrCard worktreeId={worktree.id} onPr={onPr} />}
       <div className="flex items-center gap-2">
         <div className="flex-1">
           <Segmented<Scope>
