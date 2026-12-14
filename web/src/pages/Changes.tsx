@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { ago, api, errorText, type Changes, type FileDiff, type PullRequest } from "../api";
 import { Segmented } from "../components/form";
@@ -17,29 +17,13 @@ export function ChangesPage() {
   const agent = tree?.agents.find((a) => a.id === id);
   const worktree = tree?.worktrees.find((w) => w.id === agent?.worktree_id);
   const [scope, setScope] = useState<Scope | null>(null);
-  const [changes, setChanges] = useState<Changes | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { changes, error, busy, load, onPr } = useWorktreeChanges(worktree?.id, scope);
 
   // A feature worktree is about its whole branch; the main checkout, about
   // what's not committed yet.
   useEffect(() => {
     if (worktree && scope === null) setScope(worktree.is_main ? "uncommitted" : "branch");
   }, [worktree, scope]);
-
-  const load = useCallback(async () => {
-    if (!worktree || !scope) return;
-    setBusy(true);
-    try {
-      setChanges(await api<Changes>(`/api/worktrees/${worktree.id}/changes?scope=${scope}`));
-      setError(null);
-    } catch (e) {
-      setChanges(null);
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  }, [worktree?.id, scope]);
 
   // Re-read when the session's turn ends: that's when there's something new.
   useEffect(() => {
@@ -64,7 +48,9 @@ export function ChangesPage() {
         below={<SessionTabs id={id} />}
       />
       <main className="mx-auto max-w-2xl space-y-4 px-4 pt-4 pb-10">
-        {worktree && !worktree.is_main && <PrCard worktreeId={worktree.id} />}
+        {worktree && !worktree.is_main && (
+          <PrCard worktreeId={worktree.id} onPr={onPr} />
+        )}
         {scope && (
           <div className="flex items-center gap-2">
             <div className="flex-1">
@@ -99,11 +85,54 @@ export function ChangesPage() {
   );
 }
 
-export function PrCard({ worktreeId }: { worktreeId: string }) {
+/** A worktree's changes in a scope. Once its pull request is known
+ * (`onPr`), the branch is measured against that pull request's base, as
+ * GitHub measures it, rather than nebula's. */
+export function useWorktreeChanges(worktreeId: string | undefined, scope: Scope | null) {
+  const [changes, setChanges] = useState<Changes | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [prBase, setPrBase] = useState<string | null>(null);
+  // The latest ask wins: the first answer can land after the one with the
+  // pull request's base.
+  const asked = useRef(0);
+
+  const load = useCallback(async () => {
+    if (!worktreeId || !scope) return;
+    const ask = ++asked.current;
+    setBusy(true);
+    const base = scope === "branch" && prBase ? `&base=${encodeURIComponent(prBase)}` : "";
+    try {
+      const answer = await api<Changes>(`/api/worktrees/${worktreeId}/changes?scope=${scope}${base}`);
+      if (ask !== asked.current) return;
+      setChanges(answer);
+      setError(null);
+    } catch (e) {
+      if (ask !== asked.current) return;
+      setChanges(null);
+      setError(errorText(e));
+    } finally {
+      if (ask === asked.current) setBusy(false);
+    }
+  }, [worktreeId, scope, prBase]);
+
+  const onPr = useCallback((pr: PullRequest | null) => {
+    setPrBase(pr && (pr.state === "open" || pr.state === "draft") ? pr.base : null);
+  }, []);
+
+  return { changes, error, busy, load, onPr };
+}
+
+export function PrCard({ worktreeId, onPr }: { worktreeId: string; onPr?: (pr: PullRequest | null) => void }) {
   const [view, setView] = useState<{ pr: PullRequest | null; error: string | null } | null>(null);
+  const report = useRef(onPr);
+  report.current = onPr;
   useEffect(() => {
     api<{ pr: PullRequest | null; error: string | null }>(`/api/worktrees/${worktreeId}/pr`)
-      .then(setView)
+      .then((v) => {
+        setView(v);
+        report.current?.(v.pr);
+      })
       .catch((e) => setView({ pr: null, error: errorText(e) }));
   }, [worktreeId]);
 

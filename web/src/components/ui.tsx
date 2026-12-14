@@ -44,7 +44,8 @@ export function Header({
   below,
 }: {
   title: ReactNode;
-  back?: boolean;
+  /** A back button: to the inbox, or to this path. */
+  back?: boolean | string;
   right?: ReactNode;
   below?: ReactNode;
 }) {
@@ -52,7 +53,7 @@ export function Header({
     <header className="sticky top-0 z-10 border-b border-line bg-bg/90 backdrop-blur">
       <div className="flex h-14 items-center gap-2 px-4">
         {back && (
-          <Link to="/" className="-ml-2 grid size-10 place-items-center rounded-full active:bg-surface-2" aria-label="Back">
+          <Link to={typeof back === "string" ? back : "/"} className="-ml-2 grid size-10 place-items-center rounded-full active:bg-surface-2" aria-label="Back">
             <svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="2">
               <path d="M15 18l-6-6 6-6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
@@ -126,6 +127,26 @@ export function ProjectsLink() {
         <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" strokeLinejoin="round" />
       </svg>
     </Link>
+  );
+}
+
+/** Open pull requests, to review. */
+export function PullRequestsLink({ projectId }: { projectId?: string }) {
+  return (
+    <Link to={projectId ? `/prs?project=${projectId}` : "/prs"} className="grid size-10 place-items-center rounded-full active:bg-surface-2" aria-label="Pull requests">
+      <PullRequestIcon className="size-5" />
+    </Link>
+  );
+}
+
+export function PullRequestIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="6" cy="6" r="2.5" />
+      <circle cx="6" cy="18" r="2.5" />
+      <circle cx="18" cy="18" r="2.5" />
+      <path d="M6 8.5v7M18 15.5V10a3 3 0 0 0-3-3h-4M13 4.5 10.5 7 13 9.5" />
+    </svg>
   );
 }
 

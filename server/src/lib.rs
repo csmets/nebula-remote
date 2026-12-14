@@ -13,6 +13,7 @@ pub mod notify;
 pub mod orchestrator;
 pub mod prefs;
 pub mod presence;
+pub mod prs;
 pub mod screen;
 pub mod terminal;
 pub mod transcript;

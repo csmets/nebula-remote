@@ -63,6 +63,10 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/projects/candidates", get(project_candidates))
         .route("/projects/{id}/rename", post(rename_project))
         .route("/projects/{id}/remove", post(remove_project))
+        .route("/projects/{id}/prs", get(project_prs))
+        .route("/projects/{id}/prs/{number}", get(project_pr))
+        .route("/projects/{id}/prs/{number}/diff", get(project_pr_diff))
+        .route("/projects/{id}/prs/{number}/session", post(new_pr_session))
         .route("/worktrees", post(new_worktree))
         .route("/worktrees/{id}/check", get(check_worktree))
         .route("/worktrees/{id}/delete", post(delete_worktree))
@@ -542,6 +546,9 @@ async fn delete_worktree(
 #[derive(Deserialize)]
 struct ChangesQuery {
     scope: Scope,
+    /// The branch to measure the branch against, in place of nebula's
+    /// base: a pull request's own.
+    base: Option<String>,
 }
 
 /// A worktree's checkout, and its project's main one.
@@ -557,7 +564,11 @@ async fn worktree_changes(
     Query(query): Query<ChangesQuery>,
 ) -> ApiResult<Json<changes::Changes>> {
     let (worktree, repo) = checkouts(&state, id)?;
-    let base = launch::base_branch();
+    let base = match query.base.filter(|b| !b.is_empty()) {
+        Some(b) if b.starts_with('-') || b.chars().any(char::is_whitespace) => return Err(bad("that's not a branch name")),
+        Some(b) => Some(b),
+        None => launch::base_branch(),
+    };
     Ok(Json(changes::read(&worktree, &repo, query.scope, base.as_deref()).await.map_err(|e| failed(format!("{e:#}")))?))
 }
 
@@ -824,6 +835,63 @@ async fn worktree_pr(State(state): State<AppState>, Path(id): Path<String>) -> A
         Ok(pr) => PrView { pr, error: None },
         Err(e) => PrView { pr: None, error: Some(format!("{e:#}")) },
     }))
+}
+
+/// A project's main checkout, where `gh` finds its GitHub repo.
+fn project_repo(state: &AppState, id: String) -> ApiResult<(ProjectId, PathBuf)> {
+    let id = known_project(state, id)?;
+    let repo = state.hub.project_path(&id).ok_or((StatusCode::NOT_FOUND, "no such project".into()))?;
+    Ok((id, repo))
+}
+
+fn github_failed(e: anyhow::Error) -> (StatusCode, String) {
+    match e.downcast_ref::<Conflict>() {
+        Some(conflict) => (StatusCode::CONFLICT, conflict.to_string()),
+        None => failed(format!("{e:#}")),
+    }
+}
+
+async fn project_prs(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<crate::prs::PrList>> {
+    let (_, repo) = project_repo(&state, id)?;
+    Ok(Json(crate::prs::list(&repo).await.map_err(github_failed)?))
+}
+
+async fn project_pr(State(state): State<AppState>, Path((id, number)): Path<(String, u64)>) -> ApiResult<Json<crate::prs::PrDetail>> {
+    let (_, repo) = project_repo(&state, id)?;
+    Ok(Json(crate::prs::detail(&repo, number).await.map_err(github_failed)?))
+}
+
+async fn project_pr_diff(
+    State(state): State<AppState>,
+    Path((id, number)): Path<(String, u64)>,
+) -> ApiResult<Json<Vec<changes::FileDiff>>> {
+    let (_, repo) = project_repo(&state, id)?;
+    Ok(Json(crate::prs::diff(&repo, number).await.map_err(github_failed)?))
+}
+
+/// A session reviewing a pull request, in the worktree nebula keeps on its
+/// branch. The URL and branch are GitHub's, never the phone's.
+async fn new_pr_session(
+    State(state): State<AppState>,
+    Path((id, number)): Path<(String, u64)>,
+    Json(body): Json<launch::PrSession>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let (project, repo) = project_repo(&state, id)?;
+    let target = crate::prs::target(&repo, number).await.map_err(github_failed)?;
+    let taken = state
+        .hub
+        .worktree_on(&project, &target.head)
+        .map(|w| state.hub.names_in(&w))
+        .unwrap_or_default();
+    let fetch = crate::prs::fetch_base(&repo, &target.base);
+    let start = launch::start_pr(project, target.url, target.head, body, &taken);
+    let (fetched, started) = tokio::join!(fetch, start);
+    if let Err(e) = fetched {
+        tracing::warn!(error = %format!("{e:#}"), base = %target.base, "couldn't fetch the pull request's base");
+    }
+    let agent = started.map_err(action_failed)?;
+    tracing::info!(agent = %agent, pr = number, "started a PR session");
+    Ok(Json(serde_json::json!({ "agent_id": agent })))
 }
 
 #[derive(Serialize)]

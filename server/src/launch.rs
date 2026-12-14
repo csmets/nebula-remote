@@ -203,23 +203,22 @@ pub struct Started {
     pub worktree_id: String,
 }
 
-/// Starts a session, cutting its worktree first when asked to. `taken` are
-/// the session names already in use, for the default `agent-N` name that
-/// lets the agent title itself.
-pub async fn start(request: NewSession, taken: impl Fn(&WorktreeId) -> Vec<String>) -> Result<Started> {
+/// The harness a launch runs (`custom_harness` set for a custom one), and
+/// its first prompt with the preset's prefix and postfix around the task.
+fn prepare(harness_id: &str, task: &str, preset: Option<&str>) -> Result<(AgentKind, Option<String>, Option<String>)> {
     let settings = Settings::load();
     let registry = harness::registry(&settings.harnesses, &settings.custom_harnesses);
-    let (kind, custom_harness) = match AgentKind::parse(&request.harness) {
+    let (kind, custom_harness) = match AgentKind::parse(harness_id) {
         Some(kind) => (kind, None),
-        None => (AgentKind::Custom, Some(request.harness.clone())),
+        None => (AgentKind::Custom, Some(harness_id.to_string())),
     };
     harness::resolve(&registry, kind, custom_harness.as_deref()).map_err(|e| Conflict(e))?;
 
-    let mut prompt = request.prompt.trim().to_string();
-    if let Some(name) = &request.preset {
+    let mut prompt = task.trim().to_string();
+    if let Some(name) = preset {
         let preset = presets()
             .into_iter()
-            .find(|p| &p.name == name)
+            .find(|p| p.name == name)
             .ok_or_else(|| Conflict(format!("no preset named {name:?}")))?;
         if prompt.is_empty() && !preset.skip_task {
             return Err(Conflict(format!("the {name:?} preset needs a task")).into());
@@ -233,32 +232,48 @@ pub async fn start(request: NewSession, taken: impl Fn(&WorktreeId) -> Vec<Strin
     if prompt.len() > MAX_PROMPT_BYTES {
         return Err(Conflict("the prompt is over 16 KB".into()).into());
     }
+    Ok((kind, custom_harness, (!prompt.is_empty()).then_some(prompt)))
+}
 
+/// The name asked for, or else the first free `agent-N` and leave to the
+/// agent to title itself (`auto_title`).
+fn session_name(asked: &str, taken: &[String]) -> (String, bool) {
+    let asked = asked.trim();
+    if asked.is_empty() {
+        let free = (1..).map(|n| format!("agent-{n}")).find(|n| !taken.contains(n)).unwrap();
+        (free, true)
+    } else {
+        (asked.chars().take(60).collect(), false)
+    }
+}
+
+fn chosen(value: Option<String>) -> Option<String> {
+    value.filter(|v| !v.trim().is_empty())
+}
+
+/// Starts a session, cutting its worktree first when asked to. `taken` are
+/// the session names already in use, for the default `agent-N` name that
+/// lets the agent title itself.
+pub async fn start(request: NewSession, taken: impl Fn(&WorktreeId) -> Vec<String>) -> Result<Started> {
+    let (kind, custom_harness, starting_prompt) = prepare(&request.harness, &request.prompt, request.preset.as_deref())?;
     let worktree = match request.place {
         Place::Worktree { id } => WorktreeId::from(id),
         Place::NewWorktree { branch, base } => {
             create_worktree(&ProjectId::from(request.project_id), &branch, base.as_deref()).await?
         }
     };
-    let name = request.name.trim();
-    let (name, auto_title) = if name.is_empty() {
-        let taken = taken(&worktree);
-        let free = (1..).map(|n| format!("agent-{n}")).find(|n| !taken.contains(n)).unwrap();
-        (free, true)
-    } else {
-        (name.chars().take(60).collect(), false)
-    };
+    let (name, auto_title) = session_name(&request.name, &taken(&worktree));
     let req = ClientRequest::CreateAgent {
         req_id: 1,
         worktree: worktree.clone(),
         name,
         kind,
         custom_harness,
-        model: request.model.filter(|m| !m.trim().is_empty()),
-        effort: request.effort.filter(|e| !e.trim().is_empty()),
+        model: chosen(request.model),
+        effort: chosen(request.effort),
         auto_title,
         cloud_prompt: None,
-        starting_prompt: (!prompt.is_empty()).then_some(prompt),
+        starting_prompt,
         issue_url: None,
         role: AgentRole::Worker,
     };
@@ -267,6 +282,47 @@ pub async fn start(request: NewSession, taken: impl Fn(&WorktreeId) -> Vec<Strin
         other => bail!("nebula created {other:?}, not a session"),
     };
     Ok(Started { agent_id: agent.to_string(), worktree_id: worktree.to_string() })
+}
+
+/// A session on a pull request: how to run it, and its first prompt.
+#[derive(Deserialize)]
+pub struct PrSession {
+    pub harness: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub name: String,
+    pub preset: Option<String>,
+}
+
+/// Starts a PR SESSION, as nebula's OPEN PRS group does: nebula finds the
+/// project's worktree on `head`, or cuts one (fetching the branch from
+/// origin, or a fork's from the pull request's ref), and keeps the agent
+/// to that pull request on every spawn. `taken` are the session names in
+/// that worktree, if it exists yet. Answers the new session's id.
+pub async fn start_pr(project: ProjectId, url: String, head: String, request: PrSession, taken: &[String]) -> Result<String> {
+    let (kind, custom_harness, starting_prompt) = prepare(&request.harness, &request.prompt, request.preset.as_deref())?;
+    let (name, auto_title) = session_name(&request.name, taken);
+    let req = ClientRequest::CreatePrAgent {
+        req_id: 1,
+        project,
+        name,
+        kind,
+        custom_harness,
+        model: chosen(request.model),
+        effort: chosen(request.effort),
+        auto_title,
+        pr_url: url,
+        head,
+        starting_prompt,
+    };
+    // A new worktree is fetched and its hook run before the Ack.
+    match created(req, WORKTREE_TIMEOUT).await? {
+        EntityId::Agent(id) => Ok(id.to_string()),
+        other => bail!("nebula created {other:?}, not a session"),
+    }
 }
 
 pub async fn create_worktree(project: &ProjectId, branch: &str, base: Option<&str>) -> Result<WorktreeId> {
@@ -404,6 +460,14 @@ mod tests {
         std::fs::create_dir_all(dir.join("taken")).unwrap();
         assert!(project_dir(&dir, "taken").is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unnamed_sessions_take_the_first_free_number() {
+        let taken = ["agent-1".to_string(), "agent-3".to_string()];
+        assert_eq!(session_name("  ", &taken), ("agent-2".to_string(), true));
+        assert_eq!(session_name("", &[]), ("agent-1".to_string(), true));
+        assert_eq!(session_name(" review ", &taken), ("review".to_string(), false));
     }
 
     #[test]

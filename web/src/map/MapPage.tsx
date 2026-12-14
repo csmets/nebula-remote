@@ -8,7 +8,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { api, type Tree } from "../api";
 import { useStoredWidth } from "../components/resize";
 import { useNow } from "../components/ui";
@@ -17,6 +17,7 @@ import { detailAt, fit, useCamera, zoomAt, type Camera } from "./camera";
 import { Plus, type Made } from "./Actions";
 import { District, Dot, HEAT_LOOK, type Place, type Selection } from "./District";
 import { GroupFrame, GroupIcon } from "./GroupFrame";
+import { FilterButton, isFiltering, passes, readLabels, useMapFilter, type Labels, type MapFilter } from "./Filter";
 import { Inspector, PANEL_DEFAULT, panelWidthFor } from "./Inspector";
 import { Menu } from "./panel";
 import { bounds, GROUP_HEAD, groupFrame, layoutDistrict, packGroup, placeBeside, placeMissing, spreadGroup, type Positions, type Rect } from "./layout";
@@ -41,15 +42,20 @@ export function MapPage() {
   const [saved, setSaved] = useState<Positions | null>(null);
   const [arranged, setArranged] = useState<Record<string, string[]> | null>(null);
   const [dirty, setDirty] = useState(0);
+  // Labels to filter by, kept beside the positions: null until loaded.
+  const [labels, setLabels] = useState<Labels | null>(null);
+  const [labelsDirty, setLabelsDirty] = useState(0);
   useEffect(() => {
-    api<{ projects?: Positions; groups?: Record<string, string[]> }>("/api/map/layout").then(
+    api<{ projects?: Positions; groups?: Record<string, string[]>; labels?: unknown }>("/api/map/layout").then(
       (l) => {
         setSaved(l.projects ?? {});
         setArranged(l.groups ?? {});
+        setLabels(readLabels(l.labels));
       },
       () => {
         setSaved({});
         setArranged({});
+        setLabels({});
       },
     );
   }, []);
@@ -117,6 +123,29 @@ export function MapPage() {
     return () => clearTimeout(t);
   }, [dirty]);
 
+  // The server keeps the keys a save leaves out, so this doesn't touch the positions.
+  useEffect(() => {
+    if (labelsDirty === 0 || !labels) return;
+    const t = setTimeout(() => api("/api/map/layout", { body: { version: 1, labels } }).catch(() => toast("Couldn't save the labels", true)), 300);
+    return () => clearTimeout(t);
+  }, [labelsDirty]);
+  const setProjectLabels = useCallback((projectId: string, list: string[]) => {
+    setLabels((all) => {
+      const next = { ...all };
+      if (list.length > 0) next[projectId] = list;
+      else delete next[projectId];
+      return next;
+    });
+    setLabelsDirty((d) => d + 1);
+  }, []);
+  /** Every label on a project still in nebula, with how many have it. */
+  const knownLabels = useMemo(() => {
+    const count = new Map<string, number>();
+    for (const n of nodes) for (const l of labels?.[n.project.id] ?? []) count.set(l, (count.get(l) ?? 0) + 1);
+    return [...count].sort(([a], [b]) => a.localeCompare(b));
+  }, [nodes, labels]);
+  const labelNames = useMemo(() => knownLabels.map(([l]) => l), [knownLabels]);
+
   const { cam, camRef, setCam, flyTo, restored } = useCamera();
   const detail = detailAt(cam.k);
   // Kept for the tab, so coming back from the code view finds it open.
@@ -135,6 +164,44 @@ export function MapPage() {
     }
   }, [selection]);
   const [searching, setSearching] = useState(false);
+
+  // -- which projects show --
+
+  const [filter, setFilterState] = useMapFilter();
+  const [refit, setRefit] = useState(0);
+  /** A new filter frames what it leaves on the map. */
+  const setFilter = useCallback(
+    (f: MapFilter) => {
+      setFilterState(f);
+      setRefit((r) => r + 1);
+    },
+    [setFilterState],
+  );
+  const passing = useMemo(
+    () => new Set(nodes.filter((n) => passes(n, labels?.[n.project.id], filter)).map((n) => n.project.id)),
+    [nodes, labels, filter],
+  );
+  // A group shows or hides as one: all its projects, when any of them passes.
+  const visible = useMemo(() => {
+    const out = new Set(passing);
+    for (const g of groups) {
+      const ids = g.members.map((m) => m.project.id);
+      if (ids.some((id) => passing.has(id))) for (const id of ids) out.add(id);
+    }
+    return out;
+  }, [passing, groups]);
+  // What's selected stays on the map, so nothing vanishes from under you:
+  // a project just made, or one picked in search, even if the filter hides it.
+  // A selected group keeps all its projects.
+  const pinned = useMemo(() => {
+    if (selection?.kind === "group") return new Set(groups.find((g) => g.group.id === selection.id)?.members.map((m) => m.project.id));
+    const id = projectOf(selection, tree);
+    return new Set(id ? [id] : []);
+  }, [selection, tree, groups]);
+  const shown = useMemo(() => nodes.filter((n) => visible.has(n.project.id) || pinned.has(n.project.id)), [nodes, visible, pinned]);
+  const shownWorktrees = useMemo(() => new Set(shown.flatMap((n) => n.worktrees.map((w) => w.worktree.id))), [shown]);
+  const hiddenNodes = useMemo(() => nodes.filter((n) => !visible.has(n.project.id)), [nodes, visible]);
+
   const panelOpen = selection !== null;
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
@@ -196,14 +263,17 @@ export function MapPage() {
 
   const fitAll = useCallback(
     (animate = true) => {
-      const all = bounds([...nodes.map((n) => districtRect(n.project.id)).filter((r): r is Rect => r !== null), ...frames.values()]);
+      const all = bounds([
+        ...shown.map((n) => districtRect(n.project.id)).filter((r): r is Rect => r !== null),
+        ...groups.filter((g) => g.members.some((m) => visible.has(m.project.id))).flatMap((g) => frames.get(g.group.id) ?? []),
+      ]);
       if (!all) return;
       const v = view(panelOpen);
       const target = fit(all, v, 1, 70);
       if (animate) flyTo(target, center(v));
       else setCam(target);
     },
-    [nodes, districtRect, frames, view, panelOpen, flyTo, setCam],
+    [shown, groups, visible, districtRect, frames, view, panelOpen, flyTo, setCam],
   );
   const focusRect = useCallback(
     (rect: Rect | null, withPanel: boolean, maxK: number) => {
@@ -303,19 +373,35 @@ export function MapPage() {
   // First visit on this screen: show everything.
   const framed = useRef(restored);
   useEffect(() => {
-    if (!framed.current && positions && nodes.length > 0) {
+    if (!framed.current && positions && shown.length > 0) {
       framed.current = true;
       fitAll(false);
     }
-  }, [positions, nodes.length, fitAll]);
+  }, [positions, shown.length, fitAll]);
+  useEffect(() => {
+    if (refit > 0) fitAll();
+  }, [refit]);
+
+  // `?agent=<id>`: open on that session (one just started elsewhere), once
+  // the tree has it.
+  const [params, setParams] = useSearchParams();
+  const arriving = params.get("agent");
+  useEffect(() => {
+    if (!arriving || !positions || !tree?.agents.some((a) => a.id === arriving)) return;
+    framed.current = true;
+    focusAgent(arriving);
+    setParams({}, { replace: true });
+  }, [arriving, positions, tree, focusAgent, setParams]);
 
   /** `.` and `,`: the next session that wants you, or of one heat. */
   const jump = useCallback(
     (step: 1 | -1, heat?: Heat) => {
       if (!tree) return;
-      const list = attentionOrder(tree).filter((a) => !heat || heatOf(a) === heat);
+      // Only what's on the map: the HUD counts the same.
+      const list = attentionOrder(tree).filter((a) => shownWorktrees.has(a.worktree_id) && (!heat || heatOf(a) === heat));
       if (list.length === 0) {
-        toast(heat ? `Nothing ${HEAT_LOOK[heat].label}` : "Nothing needs you right now");
+        const where = isFiltering(filter) ? " on the map" : "";
+        toast(heat ? `Nothing ${HEAT_LOOK[heat].label}${where}` : `Nothing needs you${where} right now`);
         return;
       }
       const current =
@@ -324,7 +410,7 @@ export function MapPage() {
       const next = at === -1 ? (step === 1 ? 0 : list.length - 1) : (at + step + list.length) % list.length;
       focusAgent(list[next].id);
     },
-    [tree, selection, focusAgent, toast],
+    [tree, shownWorktrees, filter, selection, focusAgent, toast],
   );
 
   // -- panning, zooming, moving projects --
@@ -478,6 +564,10 @@ export function MapPage() {
         case "0":
           fitAll();
           break;
+        case "h":
+          setFilter({ ...filter, hideEmpty: !filter.hideEmpty });
+          toast(filter.hideEmpty ? "Showing empty projects" : "Hiding projects with no sessions");
+          break;
         case "+":
         case "=":
           zoomBy(1.4);
@@ -493,7 +583,7 @@ export function MapPage() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [jump, fitAll, zoomBy, searching, newSession]);
+  }, [jump, fitAll, zoomBy, searching, newSession, filter, setFilter, toast]);
 
   /** Selecting on the map keeps the camera where it is, unless the thing
    * picked would sit under the inspector or off screen: then it slides
@@ -555,9 +645,9 @@ export function MapPage() {
 
   const totals = useMemo(() => {
     const t: Record<Heat, number> = { needs: 0, running: 0, done: 0, idle: 0 };
-    for (const n of nodes) for (const h of Object.keys(t) as Heat[]) t[h] += n.counts[h];
+    for (const n of shown) for (const h of Object.keys(t) as Heat[]) t[h] += n.counts[h];
     return t;
-  }, [nodes]);
+  }, [shown]);
 
   return (
     <div className="fixed inset-0 overflow-hidden bg-bg select-none">
@@ -585,8 +675,10 @@ export function MapPage() {
         <div className="absolute top-0 left-0" style={worldStyle}>
           {groups.map((g) => {
             const frame = frames.get(g.group.id);
+            const onMap = g.members.some((m) => shown.some((n) => n.project.id === m.project.id));
             return (
-              frame && (
+              frame &&
+              onMap && (
                 <GroupFrame
                   key={g.group.id}
                   node={g}
@@ -601,12 +693,14 @@ export function MapPage() {
             );
           })}
           {positions &&
-            nodes.map((n) => (
+            shown.map((n) => (
               <District
                 key={n.project.id}
                 node={n}
                 box={boxes.get(n.project.id)!}
                 pos={positions[n.project.id]}
+                labels={labels?.[n.project.id]}
+                ghost={!visible.has(n.project.id)}
                 detail={detail}
                 selection={selection}
                 now={now}
@@ -626,6 +720,16 @@ export function MapPage() {
         onNewSession={() => newSession()}
         onAddProject={() => setSelection({ kind: "add-project" })}
         onNewGroup={() => setSelection({ kind: "new-group" })}
+        filterButton={
+          <FilterButton
+            filter={filter}
+            onChange={setFilter}
+            known={knownLabels}
+            empty={nodes.filter((n) => n.worktrees.every((w) => w.agents.length === 0)).length}
+            hidden={hiddenNodes.length}
+            hiddenNeeds={hiddenNodes.reduce((sum, n) => sum + (pinned.has(n.project.id) ? 0 : n.counts.needs), 0)}
+          />
+        }
       />
 
       <div className="absolute bottom-3 left-3 flex items-center gap-1 rounded-xl border border-line bg-surface/90 p-1 shadow-lg backdrop-blur">
@@ -650,12 +754,27 @@ export function MapPage() {
         </div>
       )}
       {!tree && <p className="absolute inset-0 grid place-items-center text-sm text-muted">Loading the map…</p>}
+      {positions && nodes.length > 0 && shown.length === 0 && (
+        <div className="pointer-events-none absolute inset-0 grid place-items-center">
+          <div className="pointer-events-auto flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface/90 px-6 py-5 text-center shadow-lg backdrop-blur">
+            <p className="text-sm text-muted">
+              The filter hides all {nodes.length === 1 ? "the project" : `${nodes.length} projects`}.
+            </p>
+            <button onClick={() => setFilter({ hideEmpty: false, labels: [] })} className="h-8 rounded-lg bg-surface-2 px-3 text-sm font-medium hover:bg-line">
+              Show every project
+            </button>
+          </div>
+        </div>
+      )}
 
       {tree && selection && (
         <Inspector
           tree={tree}
           selection={selection}
           width={panelWidth}
+          labels={labels}
+          knownLabels={labelNames}
+          onLabels={setProjectLabels}
           onResize={onResize}
           onSelect={select}
           onCreated={onCreated}
@@ -671,7 +790,9 @@ export function MapPage() {
             if (pick.kind === "agent") focusAgent(pick.id);
             else if (pick.kind === "worktree") focusWorktree(pick.id);
             else if (pick.kind === "group") focusGroup(pick.id);
-            else focusDistrict(pick.id);
+            // One the filter hides shows while it's selected.
+            else if (visible.has(pick.id)) focusDistrict(pick.id);
+            else focusProject(pick.id);
           }}
         />
       )}
@@ -685,6 +806,24 @@ export function MapPage() {
       </div>
     </div>
   );
+}
+
+/** The project a selection is in. */
+function projectOf(sel: Selection, tree: Tree | null): string | undefined {
+  if (!sel || !tree) return undefined;
+  const ofWorktree = (id?: string) => tree.worktrees.find((w) => w.id === id)?.project_id;
+  switch (sel.kind) {
+    case "project":
+      return sel.id;
+    case "worktree":
+      return ofWorktree(sel.id);
+    case "agent":
+      return ofWorktree(tree.agents.find((a) => a.id === sel.id)?.worktree_id);
+    case "new":
+      return sel.project ?? ofWorktree(sel.worktree);
+    default:
+      return undefined;
+  }
 }
 
 function Kbd({ children }: { children: string }) {
@@ -708,6 +847,7 @@ function Hud({
   onNewSession,
   onAddProject,
   onNewGroup,
+  filterButton,
 }: {
   totals: Record<Heat, number>;
   onJump: (h: Heat) => void;
@@ -715,6 +855,7 @@ function Hud({
   onNewSession: () => void;
   onAddProject: () => void;
   onNewGroup: () => void;
+  filterButton: ReactNode;
 }) {
   const shown = (["needs", "running", "done"] as const).filter((h) => totals[h] > 0);
   return (
@@ -756,6 +897,10 @@ function Hud({
         </svg>
         <Kbd>/</Kbd>
       </button>
+      {filterButton}
+      <Link to="/prs?from=map" className="rounded-lg px-2 py-1 text-sm text-muted hover:bg-surface-2" title="Open pull requests, to review">
+        Pull requests
+      </Link>
       <Link to="/" className="rounded-lg px-2 py-1 text-sm text-muted hover:bg-surface-2" title="The phone view">
         Inbox
       </Link>

@@ -78,8 +78,9 @@ The server can drive agents that run shell commands, so:
 | 2. Answer | Reply box, quick answers, live terminal, archive / restart | ✅ — see Phase 2 findings |
 | 3. Start work | New session, new worktree, presets, add project | ✅ — see Phase 3 findings |
 | 4. Polish | "At desk" mute, per-project mute, diff / PR view, Tailscale | ✅ — see Phase 4 findings |
-| Next? | Voice replies (phone mic → text), read-aloud of answers | Not started |
+| 5. Review PRs | Open pull requests per project, a PR's diff, and PR sessions that review them | ✅ — see Phase 5 findings |
 | Groups | Projects grouped on the map, with an orchestrator that runs a feature across them | ✅ — see Groups findings |
+| Next? | Voice replies (phone mic → text), read-aloud of answers | Not started |
 
 ## Phase 0 findings
 
@@ -212,6 +213,36 @@ and a new one).
   A phone on both would get every notification twice. *Switch to Tailscale*
   mints a pairing code tied to the device asking. Pairing with it at the
   tailnet address unpairs the old device and drops its push subscriptions.
+
+## Phase 5 findings
+
+Verified against a real repo's 37 open pull requests, and by starting PR
+sessions in an isolated nebula daemon on a shared clone of it.
+
+- **nebula already has PR sessions.** `CreatePrAgent` (what the TUI's OPEN
+  PRS group sends) finds the project's worktree on the PR's head branch or
+  cuts one, fetching the branch, or a fork's from `refs/pull/N/head`. It
+  keeps the agent to that PR on every spawn through an appended system
+  prompt, and every session on the PR shares the worktree. The phone sends
+  the same request. The server asks GitHub for the URL and branch itself,
+  never trusting the phone's. A fork's branch is `<owner>/<head>`, as nebula
+  names it, so a fork's `main` never matches ours.
+- **The list is one GraphQL query** through `gh api graphql`, which fills
+  `{owner}`/`{repo}` in from the checkout, even inside a search string. It
+  takes ~2 s for 100 PRs. `latestReviews` on every row added 5 s;
+  `viewerLatestReview` gives your own review's state for nothing.
+  "Waiting on you" is two searches in the same query: `review-requested:@me`
+  includes your teams, and `user-review-requested:@me` is you by name.
+  GitHub drops a request once it's answered. The checks are the rollup's
+  one word, never the contexts, which time out on busy repos.
+- **A PR's diff before any checkout** is `gh pr diff`, split by the same
+  parser as the worktree view, so the phone shows it with the same list.
+- **A PR session's branch is measured against the PR's base**, not
+  nebula's. The Changes view passes it in once `gh pr view` has said, and
+  starting a PR session also fetches that base, so a stale `origin/main`
+  doesn't show main's own newer commits as the PR's. The line counts can
+  still differ a little from GitHub's: it uses another diff algorithm.
+
 
 ## Groups findings
 

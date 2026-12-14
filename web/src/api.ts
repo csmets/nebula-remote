@@ -67,6 +67,48 @@ export interface PullRequest {
   checks: { passed: number; failed: number; pending: number };
 }
 
+/** A pull request open on a project's GitHub repo. */
+export interface OpenPr {
+  number: number;
+  title: string;
+  url: string;
+  author: string;
+  state: PullRequest["state"];
+  /** The branch its worktree is checked out on (a fork's carries the fork's owner). */
+  head: string;
+  base: string;
+  /** RFC 3339. */
+  created_at: string;
+  updated_at: string;
+  additions: number;
+  deletions: number;
+  changed_files: number;
+  checks: "passing" | "failing" | "pending" | null;
+  review: PullRequest["review"];
+  /** Your review is still asked for: by name, or through a team you're in. */
+  requested: "you" | "team" | null;
+  /** Your latest review on it. */
+  reviewed: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" | "PENDING" | null;
+  /** You opened it. */
+  mine: boolean;
+}
+
+export interface PrList {
+  /** Your GitHub login. */
+  viewer: string;
+  /** Open in all; the list holds the most recently active 100. */
+  total: number;
+  prs: OpenPr[];
+}
+
+export interface PrDetail extends OpenPr {
+  /** Markdown. */
+  body: string;
+  /** Oldest first; `at` is RFC 3339. */
+  commits: { sha: string; subject: string; at: string }[];
+  commit_count: number;
+}
+
 export interface Harness {
   id: string;
   label: string;

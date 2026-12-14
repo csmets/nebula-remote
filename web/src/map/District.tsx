@@ -55,6 +55,9 @@ interface Props {
   node: ProjectNode;
   box: DistrictBox;
   pos: Point;
+  labels?: string[];
+  /** The filter leaves it off: it's only on the map while it's selected. */
+  ghost?: boolean;
   detail: Detail;
   selection: Selection;
   now: number;
@@ -65,12 +68,12 @@ interface Props {
 }
 
 /** One project's region on the map. */
-export const District = memo(function District({ node, box, pos, detail, selection, now, onSelect, onNew, onGrab, onFocus }: Props) {
+export const District = memo(function District({ node, box, pos, labels, ghost, detail, selection, now, onSelect, onNew, onGrab, onFocus }: Props) {
   const look = HEAT_LOOK[node.heat];
   const far = detail === "far";
   const picked = selection?.kind === "project" && selection.id === node.project.id;
   return (
-    <div className="absolute" style={{ left: pos.x, top: pos.y, width: box.w, height: box.h }}>
+    <div className={`absolute ${ghost ? "opacity-55" : ""}`} style={{ left: pos.x, top: pos.y, width: box.w, height: box.h }}>
       {look.glow && (
         <div className={`pointer-events-none absolute inset-0 rounded-[30px] ${look.glow} ${node.heat === "needs" ? "map-breathe" : ""}`} />
       )}
@@ -89,7 +92,13 @@ export const District = memo(function District({ node, box, pos, detail, selecti
             <span className={`truncate text-[26px] font-semibold tracking-tight ${node.heat === "idle" ? "" : look.text}`}>
               {node.project.name}
             </span>
+            {labels?.map((l) => (
+              <span key={l} className="max-w-32 shrink-0 truncate rounded-full border border-line bg-surface px-2 py-0.5 text-xs text-muted">
+                {l}
+              </span>
+            ))}
             {node.project.muted && <span className="rounded-full bg-surface-2 px-2 py-0.5 text-xs text-muted">muted</span>}
+            {ghost && <span className="shrink-0 rounded-full bg-surface-2 px-2 py-0.5 text-xs text-muted">filtered out</span>}
             <Counts node={node} className="ml-auto text-[15px]" />
             <button
               onPointerDown={(e) => e.stopPropagation()}
