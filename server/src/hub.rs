@@ -512,6 +512,12 @@ impl Hub {
         self.tree.read().projects.values().map(|p| p.repo_path.clone()).collect()
     }
 
+    /// The project's worktree checked out on `branch`, if any.
+    pub fn worktree_on(&self, project: &ProjectId, branch: &str) -> Option<WorktreeId> {
+        let tree = self.tree.read();
+        tree.worktrees.values().find(|w| &w.project_id == project && w.branch == branch).map(|w| w.id.clone())
+    }
+
     /// Session names in use in a worktree, archived ones included.
     pub fn names_in(&self, worktree: &WorktreeId) -> Vec<String> {
         let tree = self.tree.read();
