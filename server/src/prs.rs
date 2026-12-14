@@ -238,6 +238,106 @@ fn parse_detail(answer: &Value) -> Result<PrDetail> {
     })
 }
 
+/// An image a description shows, as the browser gets it.
+pub struct Image {
+    pub content_type: String,
+    pub bytes: Vec<u8>,
+}
+
+/// The most an image may weigh: a screenshot, not a download.
+const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+
+/// Where an image in a description lives on GitHub, as far as this module
+/// can fetch it.
+#[derive(Debug, PartialEq)]
+enum Source {
+    /// A file in a repo, by commit or branch: `github.com/o/r/blob/ref/path?raw=true`,
+    /// `github.com/o/r/raw/ref/path` or `raw.githubusercontent.com/o/r/ref/path`.
+    File { owner: String, repo: String, rev: String, path: String },
+    /// A picture dropped into GitHub's editor: `github.com/user-attachments/assets/<id>`,
+    /// or the older `github.com/o/r/assets/<user>/<id>`.
+    Attachment { id: String },
+}
+
+fn source(src: &str) -> Option<Source> {
+    let url = reqwest::Url::parse(src).ok()?;
+    if url.scheme() != "https" {
+        return None;
+    }
+    let parts: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
+    let file = |owner: &str, repo: &str, rev: &str, path: &[&str]| {
+        (!path.is_empty()).then(|| Source::File {
+            owner: owner.into(),
+            repo: repo.into(),
+            rev: rev.into(),
+            path: path.join("/"),
+        })
+    };
+    match (url.host_str()?, parts.as_slice()) {
+        ("github.com", ["user-attachments", "assets", id]) | ("github.com", [_, _, "assets", _, id]) => {
+            Some(Source::Attachment { id: id.to_string() })
+        }
+        ("github.com", [owner, repo, "blob" | "raw", rev, path @ ..]) => file(owner, repo, rev, path),
+        ("raw.githubusercontent.com", [owner, repo, rev, path @ ..]) => file(owner, repo, rev, path),
+        _ => None,
+    }
+}
+
+/// An image in pull request `number`'s description, fetched with this PC's
+/// GitHub login. On a private repo GitHub serves them only to someone signed
+/// in, which the phone's browser isn't.
+pub async fn image(repo: &Path, number: u64, src: &str) -> Result<Image> {
+    let image = match source(src).ok_or_else(|| Conflict("That isn't an image on GitHub.".into()))? {
+        Source::File { owner, repo: name, rev, path } => {
+            let endpoint = format!("repos/{owner}/{name}/contents/{path}?ref={rev}");
+            let bytes = gh(repo, &["api", "-H", "Accept: application/vnd.github.raw", &endpoint]).await?;
+            Image { content_type: crate::files::content_type(&path).to_string(), bytes }
+        }
+        Source::Attachment { id } => {
+            // GitHub gives a signed address for each, good for a few
+            // minutes, only in the description it renders itself.
+            let query = "query($owner: String!, $repo: String!, $number: Int!) { \
+                repository(owner: $owner, name: $repo) { pullRequest(number: $number) { bodyHTML } } }";
+            let answer = graphql(repo, query, &[("number", number.to_string())]).await?;
+            let html = answer.pointer("/data/repository/pullRequest/bodyHTML").and_then(Value::as_str).unwrap_or_default();
+            download(&signed(html, &id).unwrap_or_else(|| src.to_string())).await?
+        }
+    };
+    if !image.content_type.starts_with("image/") {
+        bail!("That isn't an image.");
+    }
+    if image.bytes.len() > MAX_IMAGE_BYTES {
+        bail!("That image is too big to show here.");
+    }
+    Ok(image)
+}
+
+/// The signed address GitHub's rendered description gives attachment `id`.
+fn signed(html: &str, id: &str) -> Option<String> {
+    html.split("src=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .map(|url| url.replace("&amp;", "&"))
+        .find(|url| url.starts_with("https://private-user-images.githubusercontent.com/") && url.contains(id))
+}
+
+async fn download(url: &str) -> Result<Image> {
+    static HTTP: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+        reqwest::Client::builder().timeout(GH_TIMEOUT).build().expect("an HTTP client")
+    });
+    let res = HTTP.get(url).send().await.context("fetching the image")?.error_for_status().context("fetching the image")?;
+    let content_type = res
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    if res.content_length().is_some_and(|n| n > MAX_IMAGE_BYTES as u64) {
+        bail!("That image is too big to show here.");
+    }
+    Ok(Image { content_type, bytes: res.bytes().await.context("fetching the image")?.to_vec() })
+}
+
 /// The pull request's changes as one patch, split into files the way the
 /// worktree view splits `git diff`.
 pub async fn diff(repo: &Path, number: u64) -> Result<Vec<FileDiff>> {
@@ -341,6 +441,31 @@ fn checkout_branch(v: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn knows_where_an_image_lives() {
+        let file = |rev: &str, path: &str| {
+            Some(Source::File { owner: "o".into(), repo: "r".into(), rev: rev.into(), path: path.into() })
+        };
+        assert_eq!(source("https://github.com/o/r/blob/9eaac11/shots/a.jpg?raw=true"), file("9eaac11", "shots/a.jpg"));
+        assert_eq!(source("https://github.com/o/r/raw/main/a%20b.png"), file("main", "a%20b.png"));
+        assert_eq!(source("https://raw.githubusercontent.com/o/r/main/a.png"), file("main", "a.png"));
+        let attachment = Some(Source::Attachment { id: "f380ffb4-d1ab".into() });
+        assert_eq!(source("https://github.com/user-attachments/assets/f380ffb4-d1ab"), attachment);
+        assert_eq!(source("https://github.com/o/r/assets/12871235/f380ffb4-d1ab"), attachment);
+        for other in ["https://example.com/a.png", "http://github.com/o/r/blob/main/a.png", "https://github.com/o/r/blob/main", "not a url"] {
+            assert_eq!(source(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn finds_an_attachments_signed_address() {
+        let html = r#"<a href="https://private-user-images.githubusercontent.com/1/2-aaaa.png?jwt=x"><img alt="A" src="https://private-user-images.githubusercontent.com/1/2-aaaa.png?jwt=x&amp;y=1" style="max-width: 100%;"></a>
+            <img src="https://private-user-images.githubusercontent.com/1/3-bbbb.png?jwt=z">"#;
+        assert_eq!(signed(html, "bbbb").as_deref(), Some("https://private-user-images.githubusercontent.com/1/3-bbbb.png?jwt=z"));
+        assert_eq!(signed(html, "aaaa").as_deref(), Some("https://private-user-images.githubusercontent.com/1/2-aaaa.png?jwt=x&y=1"));
+        assert_eq!(signed(html, "cccc"), None);
+    }
 
     #[test]
     fn reads_the_list() {
