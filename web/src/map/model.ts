@@ -1,4 +1,4 @@
-import type { Agent, Project, Tree, Worktree } from "../api";
+import type { Agent, Group, Project, Tree, Worktree } from "../api";
 
 /** How much a session wants you: nebula's red, amber and blue, else nothing. */
 export type Heat = "needs" | "running" | "done" | "idle";
@@ -37,13 +37,15 @@ export interface ProjectNode {
  * everything keeps its place on the map. Ids are ULIDs: sorting them sorts
  * by creation. */
 export function buildModel(tree: Tree): ProjectNode[] {
+  // A group's orchestrator folder is drawn as the group's header instead.
+  const hidden = new Set(tree.groups.map((g) => g.orchestrator_project).filter(Boolean));
   const byWorktree = new Map<string, Agent[]>();
   for (const a of tree.agents) {
     const list = byWorktree.get(a.worktree_id) ?? [];
     list.push(a);
     byWorktree.set(a.worktree_id, list);
   }
-  return tree.projects.map((project) => {
+  return tree.projects.filter((p) => !hidden.has(p.id)).map((project) => {
     const worktrees = tree.worktrees
       .filter((w) => w.project_id === project.id)
       .map((worktree) => {
@@ -71,4 +73,36 @@ export function attentionOrder(tree: Tree): Agent[] {
   return tree.agents
     .filter((a) => heatOf(a) !== "idle")
     .sort((a, b) => HEAT_RANK[heatOf(a)] - HEAT_RANK[heatOf(b)] || b.status_changed_at - a.status_changed_at);
+}
+
+export interface GroupNode {
+  group: Group;
+  /** Its projects on the map, in the group's order. */
+  members: ProjectNode[];
+  orchestrator: Agent | null;
+  /** The sessions its orchestrator coordinates. */
+  workers: Agent[];
+  /** How its workers are doing, as one dot. */
+  heat: Heat;
+}
+
+export function buildGroups(tree: Tree, nodes: ProjectNode[]): GroupNode[] {
+  const byId = new Map(nodes.map((n) => [n.project.id, n]));
+  const agents = new Map(tree.agents.map((a) => [a.id, a]));
+  return tree.groups.map((group) => {
+    const workers = group.workers.map((id) => agents.get(id)).filter((a): a is Agent => Boolean(a));
+    return {
+      group,
+      members: group.projects.map((id) => byId.get(id)).filter((n): n is ProjectNode => Boolean(n)),
+      orchestrator: (group.orchestrator && agents.get(group.orchestrator)) || null,
+      workers,
+      heat: hottest(workers.map(heatOf)),
+    };
+  });
+}
+
+/** The group a session belongs to on the map: as its orchestrator, which
+ * has no card of its own. */
+export function groupOfOrchestrator(tree: Tree, agentId: string): Group | undefined {
+  return tree.groups.find((g) => g.orchestrator === agentId);
 }

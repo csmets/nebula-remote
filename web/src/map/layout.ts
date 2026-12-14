@@ -97,3 +97,68 @@ export function bounds(rects: Rect[]): Rect | null {
   const bottom = Math.max(...rects.map((r) => r.y + r.h));
   return { x, y, w: right - x, h: bottom - y };
 }
+
+/** A group's frame: room around its projects, and its header band above. */
+export const GROUP_PAD = 36;
+export const GROUP_HEAD = 92;
+
+export function groupFrame(members: Rect[]): Rect | null {
+  const b = bounds(members);
+  if (!b) return null;
+  return { x: b.x - GROUP_PAD, y: b.y - GROUP_PAD - GROUP_HEAD, w: b.w + GROUP_PAD * 2, h: b.h + GROUP_PAD * 2 + GROUP_HEAD };
+}
+
+/** Lays a new group's projects side by side, under everything else on the
+ * map, so its frame holds them and nothing else. */
+export function packGroup(members: string[], boxes: Map<string, DistrictBox>, positions: Positions, others: string[]): Positions {
+  const out: Positions = { ...positions };
+  const placed = members.filter((id) => boxes.has(id));
+  if (placed.length === 0) return out;
+  const rest = bounds(
+    others.filter((id) => out[id] && boxes.has(id)).map((id) => ({ ...out[id], w: boxes.get(id)!.w, h: boxes.get(id)!.h })),
+  );
+  const first = out[placed[0]];
+  let x = rest ? rest.x : (first?.x ?? 0);
+  const y = rest ? rest.y + rest.h + SPACING * 2 + GROUP_HEAD + GROUP_PAD : (first?.y ?? 0);
+  for (const id of placed) {
+    out[id] = { x, y };
+    x += boxes.get(id)!.w + SPACING;
+  }
+  return out;
+}
+
+/** A project that joined a group later: to the right of the others. */
+export function placeBeside(id: string, members: string[], boxes: Map<string, DistrictBox>, positions: Positions): Positions {
+  const box = bounds(
+    members.filter((m) => m !== id && positions[m] && boxes.has(m)).map((m) => ({ ...positions[m], w: boxes.get(m)!.w, h: boxes.get(m)!.h })),
+  );
+  if (!box) return positions;
+  return { ...positions, [id]: { x: box.x + box.w + SPACING, y: box.y } };
+}
+
+/** After a group's projects change size (a worktree opens, so a project
+ * grows a column), moves members that now overlap: each one, left to
+ * right, steps away from the one it hits until it clears the ones before
+ * it, right if it sits more beside that one than below it, else down.
+ * Members that don't overlap stay put. */
+export function spreadGroup(members: string[], boxes: Map<string, DistrictBox>, positions: Positions): Positions {
+  const rect = (id: string, at: Point) => ({ ...at, w: boxes.get(id)!.w, h: boxes.get(id)!.h });
+  const ids = members.filter((id) => positions[id] && boxes.has(id));
+  ids.sort((a, b) => positions[a].x - positions[b].x || positions[a].y - positions[b].y);
+  const out: Positions = { ...positions };
+  const done: Rect[] = [];
+  for (const id of ids) {
+    let r = rect(id, out[id]);
+    for (let hit = done.find((d) => near(d, r)); hit; hit = done.find((d) => near(d, r))) {
+      r = r.x - hit.x >= r.y - hit.y ? { ...r, x: hit.x + hit.w + SPACING } : { ...r, y: hit.y + hit.h + SPACING };
+    }
+    if (r.x !== out[id].x || r.y !== out[id].y) out[id] = { x: r.x, y: r.y };
+    done.push(r);
+  }
+  return out;
+}
+
+/** Overlapping, or closer than a card gap. */
+function near(a: Rect, b: Rect) {
+  return a.x < b.x + b.w + GAP && b.x < a.x + a.w + GAP && a.y < b.y + b.h + GAP && b.y < a.y + a.h + GAP;
+}

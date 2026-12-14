@@ -49,6 +49,37 @@ the desk in the meantime is never sent. Change the delay, or turn this off, in
 **Settings**. Mute a noisy project from its page (the bell) or in
 **Settings → Muted projects**.
 
+## Groups
+
+Some features span several repos: an API and its web app, a library and the
+services that use it. On the map, **New → Group projects** puts those
+projects in one frame, with an orchestrator session of their own. A project
+can be in one group; the repos stay where they are on disk.
+
+Tell the group's orchestrator (the group's panel, by typing or by voice)
+what to build. It reads every project in the group, writes the contract
+between them (endpoints, payloads, shared types), shows you a task per
+project, and once you say go, starts a worker in each on the same branch
+name. Whenever a worker finishes a turn or needs you, nebula-remote tells
+the orchestrator, so it can relay changes between the workers and hold one
+back until the other is ready. It reports when every part is done. Its turns
+that only handle worker news don't notify the phone while the workers are
+still going; its wrap-up does.
+
+The orchestrator runs in `~/.local/share/nebula-remote/groups/<id>/`, a
+folder nebula-remote writes and nebula shows as the project "*Name* (group)".
+It uses these, from its own session:
+
+| | |
+|---|---|
+| `nebula-remote group show` | The group's projects, and its workers with their status |
+| `nebula-remote group spawn --project <p> --branch <b> <task>` | Start a worker in one of the group's projects |
+| `nebula-remote group adopt <session>` / `release <session>` | Coordinate a session started by hand, or stop |
+
+Drag a group by its header to move all of its projects. Its panel's
+**Projects** tab adds and removes projects, and hands any session in them to
+the orchestrator (**Coordinate**) or takes it back (**Release**).
+
 ## Away from home (Tailscale)
 
 Notifications reach the phone anywhere already, through Google's push
@@ -77,6 +108,7 @@ old icon. It works at home too, as long as Tailscale is on.
 | `nebula-remote pair` | Code + QR to pair a phone (at the Tailscale address when it's up) |
 | `nebula-remote devices` | List paired devices |
 | `nebula-remote revoke <id>` | Unpair one (and drop its notifications) |
+| `nebula-remote group …` | Run by a group's orchestrator (see [Groups](#groups)) |
 | `nebula-remote cert` | Reissue the HTTPS certificate (done automatically when an address changes) |
 | `journalctl --user -u nebula-remote -f` | Server log |
 | `make sync-nebula` | After `nebula upgrade`: rebuild against the new protocol |
@@ -84,5 +116,6 @@ old icon. It works at home too, as long as Tailscale is on.
 | `make uninstall-service` | Stop and remove the service |
 
 Data lives in `~/.local/share/nebula-remote/` (TLS cert, VAPID key, paired
-device token hashes, push subscriptions, notification settings). The local CA is mkcert's, in
+device token hashes, push subscriptions, notification settings, the map's
+layout, groups and their orchestrators' folders). The local CA is mkcert's, in
 `~/.local/share/mkcert/`. Its private key never leaves the PC.

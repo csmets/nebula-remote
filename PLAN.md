@@ -79,6 +79,7 @@ The server can drive agents that run shell commands, so:
 | 3. Start work | New session, new worktree, presets, add project | ✅ — see Phase 3 findings |
 | 4. Polish | "At desk" mute, per-project mute, diff / PR view, Tailscale | ✅ — see Phase 4 findings |
 | 5. Review PRs | Open pull requests per project, a PR's diff, and PR sessions that review them | ✅ — see Phase 5 findings |
+| Groups | Projects grouped on the map, with an orchestrator that runs a feature across them | ✅ — see Groups findings |
 | Next? | Voice replies (phone mic → text), read-aloud of answers | Not started |
 
 ## Phase 0 findings
@@ -242,3 +243,53 @@ sessions in an isolated nebula daemon on a shared clone of it.
   doesn't show main's own newer commits as the PR's. The line counts can
   still differ a little from GitHub's: it uses another diff algorithm.
 
+
+## Groups findings
+
+- **More than one orchestrator is fine.** nebula 0.46's daemon checks only
+  that a caller's row has the orchestrator role; nothing makes it unique.
+  So each group's orchestrator is an ordinary orchestrator session, in a
+  folder of its own (`<data>/groups/<id>`, a git repo whose `.gitignore` is
+  `*`). `orchestrator::find` (voice, `orchestrator setup`) skips the ones in
+  group folders. The daemon would let a group's orchestrator act on any
+  project: the group's limits come from its guidance and from
+  `nebula-remote group spawn`, which refuses projects outside the group.
+- **The folder is generated.** `CLAUDE.md` (from `orchestrator/GROUP.md`)
+  imports `group.md`, the member list rewritten on every group change.
+  `.claude/settings.json` lists the member checkouts as
+  `additionalDirectories`, so the orchestrator reads both repos to write
+  the contract without a prompt for each file. A running session reads the
+  new list when told to (`group.md` says so), and its permissions on a
+  restart.
+- **Workers are tracked by nebula-remote, not nebula.** nebula records no
+  parent for a spawned session. `group spawn` sends `OrchestratorSpawn`
+  with the orchestrator as caller and writes one file per worker
+  (`<data>/group-workers/<group>/<session>`): parallel spawns never race a
+  shared file, and the server stays the only writer of `groups.json`.
+- **Worker news is typed in between turns.** A worker's finish or wait
+  (the same trigger as a phone notification, after the same 3 s settle)
+  queues a note for its group. Every 3 s, notes go to an orchestrator that
+  isn't running, waiting or stopped at a dialog, at most every 10 s, one
+  line per worker (the latest), tagged `[group]`. The chat shows them as
+  worker updates, not your messages.
+- **Quiet while coordinating.** An orchestrator turn that answered a
+  `[group]` note doesn't push "Done" while any worker is still running or
+  waiting, or more news is queued; the one after they've all stopped does.
+- **The map** draws a group as a dashed frame around its projects, with a
+  header (name, orchestrator state, worker dots) that selects and drags the
+  whole group. The orchestrator's folder project has no region of its own.
+  A new group's projects are laid side by side under everything else, once;
+  a project that joins later goes to the right of them. Which projects each
+  group was laid out with is kept in `map.json` beside the positions. When a
+  member grows (its first worker's worktree adds a column) the members it
+  now overlaps step right, or down if they sat below it (`spreadGroup`);
+  that runs on size changes only, so it never fights a drag.
+- **The orchestrator runs this server's binary.** Its shell's PATH comes
+  from the user's profile, so the `nebula-remote` it finds first can be an
+  older install than the build serving (a branch build in testing). So
+  `group.md` names the server's own binary (`current_exe`), and the folder's
+  allow list has a rule for that path too.
+- **Startup dialogs skip the orchestrator.** A worker stopped at Claude's
+  folder-trust prompt reaches the user (map, phone) but isn't queued as
+  worker news: the orchestrator mustn't answer it, and its turn would only
+  repeat what the user already sees.

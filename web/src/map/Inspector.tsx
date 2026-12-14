@@ -11,6 +11,7 @@ import { Chat, useScreen } from "../pages/Session";
 import { codeUrl } from "../code/url";
 import { AddProjectPanel, NewSessionPanel, Plus, ProjectPanel, useAgentActions, useWorktreeDelete, type Made } from "./Actions";
 import { Dot, HEAT_LOOK, type Selection } from "./District";
+import { GroupPanel, NewGroupPanel } from "./GroupPanel";
 import type { Labels } from "./Filter";
 import { heatOf } from "./model";
 import { Crumb, Crumbs, Menu, PanelHeader, Tabs } from "./panel";
@@ -49,6 +50,7 @@ export function Inspector({
 }) {
   const agent = selection.kind === "agent" ? tree.agents.find((a) => a.id === selection.id) : undefined;
   const project = selection.kind === "project" ? tree.projects.find((p) => p.id === selection.id) : undefined;
+  const group = selection.kind === "group" ? tree.groups.find((g) => g.id === selection.id) : undefined;
   const worktree =
     selection.kind === "worktree"
       ? tree.worktrees.find((w) => w.id === selection.id)
@@ -94,6 +96,10 @@ export function Inspector({
         />
       ) : selection.kind === "add-project" ? (
         <AddProjectPanel onCreated={onCreated} onClose={onClose} />
+      ) : selection.kind === "group" && group ? (
+        <GroupPanel key={group.id} tree={tree} group={group} onSelect={onSelect} onClose={onClose} />
+      ) : selection.kind === "new-group" ? (
+        <NewGroupPanel tree={tree} projects={selection.projects} onCreated={onCreated} onClose={onClose} />
       ) : (
         <>
           <PanelHeader title="Gone" subtitle="It was archived or removed." onClose={onClose} />

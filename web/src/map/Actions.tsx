@@ -6,8 +6,9 @@ import { Dot, type Selection } from "./District";
 import { LabelEditor } from "./Filter";
 import { Confirm, Crumb, Crumbs, Menu, PanelHeader, RenameField } from "./panel";
 
-/** Something just made from the map, to fly to once nebula reports it. */
-export type Made = { kind: "agent" | "worktree" | "project"; id: string };
+/** Something just made from the map, to fly to once nebula reports it,
+ * with a problem to show when it only partly worked. */
+export type Made = { kind: "agent" | "worktree" | "project" | "group"; id: string; note?: string };
 
 const primary = "flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 text-sm font-medium text-white hover:opacity-90 dark:text-bg";
 const secondary = "flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-surface-2 px-3 text-sm font-medium hover:bg-line";
@@ -124,6 +125,7 @@ export function ProjectPanel({
     .sort((a, b) => Number(b.is_main) - Number(a.is_main) || a.branch.localeCompare(b.branch));
   const agentsIn = (id: string) => tree.agents.filter((a) => a.worktree_id === id).sort((a, b) => a.id.localeCompare(b.id));
   const sessions = tree.agents.filter((a) => worktrees.some((w) => w.id === a.worktree_id)).length;
+  const group = tree.groups.find((g) => g.projects.includes(project.id));
 
   return (
     <>
@@ -148,6 +150,9 @@ export function ProjectPanel({
             items={[
               { label: "New session", keys: "N", onClick: () => onSelect({ kind: "new", project: project.id }) },
               { label: "New branch", hint: "A worktree of its own", onClick: () => setBranching(true) },
+              group
+                ? { label: `Open the group “${group.name}”`, hint: "Its orchestrator and workers", onClick: () => onSelect({ kind: "group", id: group.id }) }
+                : { label: "Group with other projects…", hint: "Plan a feature across them, with an orchestrator", onClick: () => onSelect({ kind: "new-group", projects: [project.id] }) },
               { label: "Rename…", hint: "Only nebula's label: the folder keeps its name", onClick: () => setRenaming(true) },
               {
                 label: project.muted ? "Unmute notifications" : "Mute notifications",

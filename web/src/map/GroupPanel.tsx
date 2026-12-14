@@ -1,0 +1,452 @@
+import { useEffect, useMemo, useState } from "react";
+import { ago, api, errorText, type Agent, type Group, type Project, type Tree } from "../api";
+import { field, Label } from "../components/form";
+import { useNow } from "../components/ui";
+import { Plus, type Made } from "./Actions";
+import { Dot, HEAT_LOOK, type Selection } from "./District";
+import { GroupIcon, orchestratorState } from "./GroupFrame";
+import { ChatPane } from "./Inspector";
+import { heatOf } from "./model";
+import { Confirm, Crumb, Menu, PanelHeader, RenameField, Tabs } from "./panel";
+
+const primary =
+  "flex h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-accent px-3 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50 dark:text-bg";
+
+/** Projects that can't be in a group: an orchestrator's own folder. */
+function orchestratorProjects(tree: Tree) {
+  const out = new Set<string>();
+  for (const g of tree.groups) if (g.orchestrator_project) out.add(g.orchestrator_project);
+  for (const a of tree.agents) {
+    if (a.role !== "orchestrator") continue;
+    const w = tree.worktrees.find((x) => x.id === a.worktree_id);
+    if (w) out.add(w.project_id);
+  }
+  return out;
+}
+
+/** Where a project already is, if it's in a group. */
+function groupOf(tree: Tree, projectId: string): Group | undefined {
+  return tree.groups.find((g) => g.projects.includes(projectId));
+}
+
+/** Projects that could join a group, sorted by name. */
+function candidates(tree: Tree) {
+  const hidden = orchestratorProjects(tree);
+  return tree.projects.filter((p) => !hidden.has(p.id)).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Making a group: a name and the projects a feature spans. */
+export function NewGroupPanel({
+  tree,
+  projects: initial = [],
+  onCreated,
+  onClose,
+}: {
+  tree: Tree;
+  projects?: string[];
+  onCreated: (made: Made) => void;
+  onClose: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [picked, setPicked] = useState<string[]>(initial);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const options = useMemo(() => candidates(tree), [tree]);
+
+  const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  const create = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const made = await api<{ group_id: string; error: string | null }>("/api/groups", { body: { name, projects: picked } });
+      onCreated({ kind: "group", id: made.group_id, note: made.error ?? undefined });
+    } catch (e) {
+      setError(errorText(e));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <PanelHeader
+        lead={
+          <span className="grid size-7 place-items-center rounded-lg bg-accent/15 text-accent">
+            <GroupIcon />
+          </span>
+        }
+        title="New group"
+        subtitle="Projects a feature spans, with an orchestrator of their own"
+        onClose={onClose}
+      />
+      <form
+        className="flex-1 space-y-5 overflow-y-auto px-4 py-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!busy && name.trim() && picked.length > 0) create();
+        }}
+      >
+        <Label title="Name">
+          <input
+            autoFocus
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Checkout, Billing, Mobile…"
+            className={field}
+            maxLength={60}
+            autoComplete="off"
+            data-1p-ignore
+            data-lpignore="true"
+          />
+        </Label>
+        <div className="space-y-1.5">
+          <span className="text-xs font-semibold tracking-wide text-muted uppercase">Projects</span>
+          <ul className="divide-y divide-line overflow-hidden rounded-lg border border-line">
+            {options.map((p) => {
+              const taken = groupOf(tree, p.id);
+              return (
+                <li key={p.id}>
+                  <label className={`flex items-center gap-3 px-3 py-2.5 ${taken ? "opacity-50" : "cursor-pointer hover:bg-surface-2"}`}>
+                    <input type="checkbox" disabled={Boolean(taken)} checked={picked.includes(p.id)} onChange={() => toggle(p.id)} className="size-4 accent-(--accent)" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-medium">{p.name}</span>
+                      <span className="block truncate font-mono text-xs text-muted">{p.path}</span>
+                    </span>
+                    {taken && <span className="shrink-0 text-xs text-muted">in {taken.name}</span>}
+                  </label>
+                </li>
+              );
+            })}
+            {options.length === 0 && <li className="px-3 py-2.5 text-sm text-muted">No projects yet.</li>}
+          </ul>
+          <span className="block text-xs text-muted">
+            Each project stays where it is on disk. The group gets its own orchestrator, which can read every project you pick and starts a worker in each to build its part.
+          </span>
+        </div>
+        {error && <p className="rounded-lg bg-red/10 p-3 text-sm text-red">{error}</p>}
+        <button type="submit" disabled={busy || !name.trim() || picked.length === 0} className={primary}>
+          {busy ? "Making the group and starting its orchestrator…" : picked.length < 2 ? "Make the group" : `Group ${picked.length} projects`}
+        </button>
+      </form>
+    </>
+  );
+}
+
+/** A group up close: its orchestrator to talk to, and the projects and
+ * workers it coordinates. */
+export function GroupPanel({
+  tree,
+  group,
+  onSelect,
+  onClose,
+}: {
+  tree: Tree;
+  group: Group;
+  onSelect: (sel: Selection) => void;
+  onClose: () => void;
+}) {
+  const [tab, setTab] = useState<"orchestrator" | "projects">("orchestrator");
+  const [renaming, setRenaming] = useState(false);
+  const [asking, setAsking] = useState<"delete" | "restart" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const orchestrator = tree.agents.find((a) => a.id === group.orchestrator) ?? null;
+  const members = group.projects.map((id) => tree.projects.find((p) => p.id === id)).filter((p): p is Project => Boolean(p));
+  const state = orchestratorState(orchestrator);
+
+  // Looking at its answer reads it, as it would in nebula.
+  useEffect(() => {
+    if (tab === "orchestrator" && orchestrator?.unseen) api(`/api/agents/${orchestrator.id}/seen`, { method: "POST" }).catch(() => {});
+  }, [tab, orchestrator?.unseen, orchestrator?.id]);
+
+  return (
+    <>
+      <PanelHeader
+        lead={
+          <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-accent/15 text-accent">
+            <GroupIcon />
+          </span>
+        }
+        title={
+          renaming ? (
+            <RenameField initial={group.name} onSave={(name) => api(`/api/groups/${group.id}`, { body: { name } })} onDone={() => setRenaming(false)} />
+          ) : (
+            group.name
+          )
+        }
+        subtitle={
+          renaming ? undefined : (
+            <span>
+              {members.map((p) => p.name).join(" + ") || "no projects"} · <span className={state.className}>orchestrator {state.text}</span>
+            </span>
+          )
+        }
+        actions={
+          <Menu
+            label="Group actions"
+            items={[
+              { label: "Rename…", onClick: () => setRenaming(true) },
+              { label: "Projects and workers", hint: "Add or remove projects", onClick: () => setTab("projects") },
+              orchestrator && {
+                label: "Restart orchestrator…",
+                hint: "Its CLI is killed and resumed",
+                onClick: () => setAsking("restart"),
+              },
+              { label: "Delete group…", hint: "The projects and their sessions stay", danger: true, onClick: () => setAsking("delete") },
+            ]}
+          />
+        }
+        onClose={onClose}
+      />
+      {asking === "delete" && (
+        <Confirm
+          title={`Delete the group “${group.name}”?`}
+          detail="Its orchestrator stops and leaves nebula. The projects, their worktrees and their sessions stay as they are."
+          yes="Delete group"
+          onYes={async () => {
+            await api(`/api/groups/${group.id}/delete`, { method: "POST" });
+            onClose();
+          }}
+          onCancel={() => setAsking(null)}
+        />
+      )}
+      {asking === "restart" && orchestrator && (
+        <Confirm
+          danger={false}
+          title="Restart the orchestrator?"
+          detail="Its CLI is killed and started again, resuming the same conversation. It picks up group changes on a fresh start."
+          yes="Restart"
+          onYes={async () => {
+            await api(`/api/agents/${orchestrator.id}/restart`, { method: "POST" });
+            setAsking(null);
+          }}
+          onCancel={() => setAsking(null)}
+        />
+      )}
+      {error && (
+        <button onClick={() => setError(null)} className="border-b border-red/30 bg-red/10 px-4 py-2 text-left text-sm text-red">
+          {error}
+        </button>
+      )}
+      <Tabs
+        value={tab}
+        options={[
+          ["orchestrator", "Orchestrator"],
+          ["projects", `Projects · ${group.workers.length} worker${group.workers.length === 1 ? "" : "s"}`],
+        ]}
+        onChange={setTab}
+      />
+      {tab === "orchestrator" ? (
+        orchestrator ? (
+          <>
+            {!orchestrator.last_prompt && <FirstTime members={members} />}
+            <ChatPane key={orchestrator.id} agent={orchestrator} />
+          </>
+        ) : (
+          <StartOrchestrator group={group} />
+        )
+      ) : (
+        <ProjectsTab tree={tree} group={group} members={members} onSelect={onSelect} onError={setError} />
+      )}
+    </>
+  );
+}
+
+/** Before the first message: what the orchestrator is for. */
+function FirstTime({ members }: { members: Project[] }) {
+  const names = members.map((p) => p.name);
+  const spans = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : (names[0] ?? "its projects");
+  return (
+    <div className="space-y-1.5 border-b border-line bg-accent/[0.06] px-4 py-3 text-sm">
+      <div className="font-medium">Describe a feature that spans {spans}.</div>
+      <ol className="list-decimal space-y-0.5 pl-5 text-muted">
+        <li>It reads the code in each project and writes the contract between them.</li>
+        <li>It shows you a task per project, and waits for your go.</li>
+        <li>It starts a worker in each, on one branch name, and hears when each finishes.</li>
+        <li>It relays changes between them, and reports when it's all done.</li>
+      </ol>
+      <div className="text-xs text-muted">If Claude first asks to trust its folder, answer below.</div>
+    </div>
+  );
+}
+
+function StartOrchestrator({ group }: { group: Group }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const start = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/api/groups/${group.id}/orchestrator`, { method: "POST" });
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
+      <GroupIcon className="size-10 text-muted" />
+      <p className="text-sm text-muted">
+        The group has no orchestrator running. Start one to plan a feature across its projects and coordinate the sessions that build it.
+      </p>
+      {error && <p className="text-sm text-red">{error}</p>}
+      <button onClick={start} disabled={busy} className={`${primary} max-w-60`}>
+        {busy ? "Starting…" : "Start the orchestrator"}
+      </button>
+    </div>
+  );
+}
+
+function ProjectsTab({
+  tree,
+  group,
+  members,
+  onSelect,
+  onError,
+}: {
+  tree: Tree;
+  group: Group;
+  members: Project[];
+  onSelect: (sel: Selection) => void;
+  onError: (e: string | null) => void;
+}) {
+  const now = useNow();
+  const [adding, setAdding] = useState("");
+  const workers = new Set(group.workers);
+  const sessionsIn = (projectId: string) => {
+    const worktrees = new Map(tree.worktrees.filter((w) => w.project_id === projectId).map((w) => [w.id, w]));
+    return tree.agents
+      .filter((a) => worktrees.has(a.worktree_id))
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((a) => ({ agent: a, worktree: worktrees.get(a.worktree_id)! }));
+  };
+  const addable = candidates(tree).filter((p) => !groupOf(tree, p.id));
+
+  const setProjects = (projects: string[]) => {
+    onError(null);
+    api(`/api/groups/${group.id}`, { body: { projects } }).catch((e) => onError(errorText(e)));
+  };
+  const setWorker = (session: string, track: boolean) => {
+    onError(null);
+    api(`/api/groups/${group.id}/workers`, { body: { session, track } }).catch((e) => onError(errorText(e)));
+  };
+
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      {members.map((p) => {
+        const sessions = sessionsIn(p.id);
+        const mine = sessions.filter((s) => workers.has(s.agent.id));
+        const others = sessions.filter((s) => !workers.has(s.agent.id));
+        return (
+          <section key={p.id} className="border-b border-line">
+            <div className="flex items-center gap-2 px-4 pt-3 pb-1.5">
+              <Crumb onClick={() => onSelect({ kind: "project", id: p.id })}>
+                <span className="font-semibold">{p.name}</span>
+              </Crumb>
+              <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted">{p.path}</span>
+              {members.length > 1 && (
+                <button
+                  onClick={() => setProjects(group.projects.filter((id) => id !== p.id))}
+                  className="shrink-0 rounded-md px-2 py-1 text-xs text-muted hover:bg-surface-2 hover:text-red"
+                  title="Take this project out of the group; it stays in nebula"
+                >
+                  Remove
+                </button>
+              )}
+            </div>
+            <ul className="pb-2">
+              {mine.map(({ agent, worktree }) => (
+                <SessionRow
+                  key={agent.id}
+                  agent={agent}
+                  branch={worktree.is_main ? "root" : worktree.branch}
+                  now={now}
+                  onOpen={() => onSelect({ kind: "agent", id: agent.id })}
+                  action={{ label: "Release", title: "The orchestrator stops hearing about it", onClick: () => setWorker(agent.id, false) }}
+                />
+              ))}
+              {mine.length === 0 && <li className="px-4 py-1.5 text-sm text-muted">No workers here yet.</li>}
+              {others.length > 0 && (
+                <li className="px-4 pt-2 pb-0.5 text-[11px] font-semibold tracking-wide text-muted uppercase">Other sessions</li>
+              )}
+              {others.map(({ agent, worktree }) => (
+                <SessionRow
+                  key={agent.id}
+                  agent={agent}
+                  branch={worktree.is_main ? "root" : worktree.branch}
+                  now={now}
+                  muted
+                  onOpen={() => onSelect({ kind: "agent", id: agent.id })}
+                  action={{ label: "Coordinate", title: "Hand it to the orchestrator: it hears when this finishes", onClick: () => setWorker(agent.id, true) }}
+                />
+              ))}
+            </ul>
+          </section>
+        );
+      })}
+      <div className="space-y-2 px-4 py-4">
+        <span className="text-xs font-semibold tracking-wide text-muted uppercase">Add a project</span>
+        <div className="flex gap-2">
+          <select value={adding} onChange={(e) => setAdding(e.target.value)} className={field} disabled={addable.length === 0}>
+            <option value="">{addable.length ? "Pick a project…" : "Every project is in a group"}</option>
+            {addable.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          <button
+            disabled={!adding}
+            onClick={() => {
+              setProjects([...group.projects, adding]);
+              setAdding("");
+            }}
+            className="flex h-11 shrink-0 items-center gap-1.5 rounded-lg bg-surface-2 px-3 text-sm font-medium hover:bg-line disabled:opacity-50"
+          >
+            <Plus className="size-3.5" /> Add
+          </button>
+        </div>
+        <p className="text-xs text-muted">The orchestrator can read a project as soon as it joins. Restart the orchestrator if it was mid-task.</p>
+      </div>
+    </div>
+  );
+}
+
+function SessionRow({
+  agent,
+  branch,
+  now,
+  muted,
+  onOpen,
+  action,
+}: {
+  agent: Agent;
+  branch: string;
+  now: number;
+  muted?: boolean;
+  onOpen: () => void;
+  action: { label: string; title: string; onClick: () => void };
+}) {
+  const heat = heatOf(agent);
+  return (
+    <li className={`group flex items-center ${muted ? "opacity-70" : ""}`}>
+      <button onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-3 py-2 pr-2 pl-4 text-left hover:bg-surface-2">
+        <Dot agent={agent} />
+        <span className="min-w-0 flex-1">
+          <span className={`block truncate text-sm font-medium ${heat === "idle" ? "" : HEAT_LOOK[heat].text}`}>{agent.name}</span>
+          <span className="block truncate text-xs text-muted">
+            <span className="font-mono">{branch}</span>
+            {agent.last_prompt && ` · ${agent.last_prompt}`}
+          </span>
+        </span>
+        <span className="shrink-0 text-xs text-muted">{ago(agent.status_changed_at, now)}</span>
+      </button>
+      <button
+        onClick={action.onClick}
+        title={action.title}
+        className="mr-2 shrink-0 rounded-md px-2 py-1 text-xs text-muted opacity-0 group-hover:opacity-100 hover:bg-surface-2 hover:text-text focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100"
+      >
+        {action.label}
+      </button>
+    </li>
+  );
+}

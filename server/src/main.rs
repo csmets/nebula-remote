@@ -4,6 +4,7 @@ use nebula_remote::api::{self, AppState};
 use nebula_remote::auth::Auth;
 use nebula_remote::cert::{self, CertPaths};
 use nebula_remote::config;
+use nebula_remote::groups::{self, GroupStore};
 use nebula_remote::hub::Hub;
 use nebula_remote::config::Tailnet;
 use nebula_remote::notify::Notifier;
@@ -46,6 +47,49 @@ enum Command {
     /// nebula's orchestrator session, which coordinates every project.
     #[command(subcommand)]
     Orchestrator(OrchestratorCommand),
+    /// A group of projects, for its orchestrator session to run: start a
+    /// worker in one of them, and hear when it finishes. Groups themselves
+    /// are made on the map.
+    Group(GroupArgs),
+}
+
+#[derive(clap::Args)]
+struct GroupArgs {
+    /// The group's id or name (default: the group whose orchestrator runs this).
+    #[arg(long, global = true)]
+    group: Option<String>,
+    #[command(subcommand)]
+    command: GroupCommand,
+}
+
+#[derive(Subcommand)]
+enum GroupCommand {
+    /// The group's projects, and its workers with their status.
+    Show {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Start a worker on a task in one of the group's projects.
+    Spawn {
+        /// The project's name or id.
+        #[arg(long)]
+        project: String,
+        /// Work on this branch, in its worktree (cut when there's none);
+        /// without it, in the root checkout. Use one branch name for a
+        /// feature across every project.
+        #[arg(long)]
+        branch: Option<String>,
+        /// The session's name (default: it titles itself).
+        #[arg(long)]
+        name: Option<String>,
+        /// The task; several words need no quotes.
+        #[arg(required = true, trailing_var_arg = true)]
+        task: Vec<String>,
+    },
+    /// Coordinate a session that was started some other way.
+    Adopt { session: String },
+    /// Stop hearing about a worker.
+    Release { session: String },
 }
 
 #[derive(Subcommand)]
@@ -140,6 +184,17 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Command::Orchestrator(OrchestratorCommand::Say { text }) => orchestrator::say(&text.join(" ")).await,
+        Command::Group(args) => {
+            let group = groups::resolve(args.group.as_deref())?;
+            match args.command {
+                GroupCommand::Show { json } => groups::show(&group, json).await,
+                GroupCommand::Spawn { project, branch, name, task } => {
+                    groups::spawn(&group, &project, branch.as_deref(), name.as_deref(), &task.join(" ")).await
+                }
+                GroupCommand::Adopt { session } => groups::adopt(&group, &session).await,
+                GroupCommand::Release { session } => groups::release_cli(&group, &session),
+            }
+        }
     }
 }
 
@@ -182,9 +237,11 @@ async fn serve(args: ServeArgs) -> Result<()> {
         Arc::new(Transcripts::default()),
         Presence::start(),
         Speaker::start(),
+        Arc::new(GroupStore::load()),
     );
     tokio::spawn(hub.clone().run());
     tokio::spawn(hub.clone().release_held());
+    tokio::spawn(hub.clone().deliver_notes());
 
     let state = AppState {
         hub,

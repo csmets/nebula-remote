@@ -11,6 +11,10 @@ export type Selection =
   /** The new-session form, for a project or a checkout. */
   | { kind: "new"; project?: string; worktree?: string }
   | { kind: "add-project" }
+  /** A group: its orchestrator, projects and workers. */
+  | { kind: "group"; id: string }
+  /** The new-group form, with projects already picked. */
+  | { kind: "new-group"; projects?: string[] }
   | null;
 
 /** Where a new session should start. */
