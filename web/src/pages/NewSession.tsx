@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { api, errorText, projectsByActivity, type Harness, type LaunchOptions } from "../api";
 import { field, Label, Segmented } from "../components/form";
@@ -9,17 +9,58 @@ type Where = "main" | "existing" | "new";
 const OTHER = "\u0000other";
 
 export function NewSession() {
-  const { tree } = useLive();
   const navigate = useNavigate();
   const [params] = useSearchParams();
+  return (
+    <>
+      <Header back title={<span className="text-lg font-semibold">New session</span>} />
+      <div className="mx-auto max-w-2xl px-4 py-4 pb-10">
+        <NewSessionForm
+          initialProject={params.get("project") ?? undefined}
+          initialWorktree={params.get("worktree") ?? undefined}
+          onStarted={(id) => navigate(`/s/${id}`, { replace: true })}
+        />
+      </div>
+    </>
+  );
+}
+
+/** Where and how to start a session, and its task. Used by the page above
+ * and by the map's side panel. */
+export function NewSessionForm({
+  initialProject,
+  initialWorktree,
+  onStarted,
+  onAddProject,
+  autoFocus,
+}: {
+  initialProject?: string;
+  initialWorktree?: string;
+  onStarted: (agentId: string) => void;
+  /** Adding a project in place, rather than on its own page. */
+  onAddProject?: () => void;
+  autoFocus?: boolean;
+}) {
+  const addProject = (text: string) =>
+    onAddProject ? (
+      <button type="button" onClick={onAddProject} className="text-accent underline">
+        {text}
+      </button>
+    ) : (
+      <Link to="/projects/add" className="text-accent underline">
+        {text}
+      </Link>
+    );
+  const { tree } = useLive();
   const [options, setOptions] = useState<LaunchOptions | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   const projects = useMemo(() => (tree ? projectsByActivity(tree) : []), [tree]);
-  const [projectId, setProjectId] = useState(params.get("project") ?? "");
-  const [where, setWhere] = useState<Where>(params.get("worktree") ? "existing" : "main");
-  const [worktreeId, setWorktreeId] = useState(params.get("worktree") ?? "");
+  const startIn = tree?.worktrees.find((w) => w.id === initialWorktree);
+  const [projectId, setProjectId] = useState(initialProject ?? startIn?.project_id ?? "");
+  const [where, setWhere] = useState<Where>(startIn ? (startIn.is_main ? "main" : "existing") : "main");
+  const [worktreeId, setWorktreeId] = useState(startIn && !startIn.is_main ? startIn.id : "");
   const [branch, setBranch] = useState("");
   const [base, setBase] = useState("");
   const [preset, setPreset] = useState("");
@@ -41,6 +82,18 @@ export function NewSession() {
     // Runs once; pickHarness only sets state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Opened before the live tree arrived: place it once it does.
+  const placed = useRef(Boolean(startIn) || !initialWorktree);
+  useEffect(() => {
+    if (placed.current || !tree) return;
+    placed.current = true;
+    const w = tree.worktrees.find((x) => x.id === initialWorktree);
+    if (!w) return;
+    setProjectId(w.project_id);
+    setWhere(w.is_main ? "main" : "existing");
+    setWorktreeId(w.is_main ? "" : w.id);
+  }, [tree, initialWorktree]);
 
   // Default to the most recently active project.
   useEffect(() => {
@@ -68,8 +121,9 @@ export function NewSession() {
     if (p) pickHarness(options?.harnesses.find((h) => h.id === p.harness), p.model, p.effort);
   }
 
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
+  const submit = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (!ready || busy !== null) return;
     setError(null);
     const place =
       where === "new"
@@ -89,7 +143,7 @@ export function NewSession() {
           preset: preset || null,
         },
       });
-      navigate(`/s/${started.agent_id}`, { replace: true });
+      onStarted(started.agent_id);
     } catch (err) {
       setError(errorText(err));
       setBusy(null);
@@ -104,18 +158,13 @@ export function NewSession() {
 
   return (
     <>
-      <Header back title={<span className="text-lg font-semibold">New session</span>} />
-      <form onSubmit={submit} className="mx-auto max-w-2xl space-y-5 px-4 py-4 pb-10">
+      <form onSubmit={submit} className="space-y-5">
         {tree && projects.length === 0 && (
           <p className="text-sm text-muted">
-            No projects yet.{" "}
-            <Link to="/projects/add" className="text-accent underline">
-              Add one
-            </Link>
-            .
+            No projects yet. {addProject("Add one")}.
           </p>
         )}
-        <Label title="Project" hint={<Link to="/projects/add" className="text-accent">Add a project…</Link>}>
+        <Label title="Project" hint={addProject("Add a project…")}>
           <select
             className={field}
             value={projectId}
@@ -244,7 +293,14 @@ export function NewSession() {
             className="min-h-36 w-full rounded-lg border border-line bg-surface px-3 py-2.5 text-[15px] outline-none focus:border-accent"
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder="What should it work on?"
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault();
+                submit();
+              }
+            }}
+            autoFocus={autoFocus}
+            placeholder="What should it work on? (Ctrl+Enter to start)"
           />
         </Label>
 

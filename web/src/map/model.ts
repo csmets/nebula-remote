@@ -1,0 +1,74 @@
+import type { Agent, Project, Tree, Worktree } from "../api";
+
+/** How much a session wants you: nebula's red, amber and blue, else nothing. */
+export type Heat = "needs" | "running" | "done" | "idle";
+
+export const HEAT_RANK: Record<Heat, number> = { needs: 0, running: 1, done: 2, idle: 3 };
+
+export function heatOf(a: Pick<Agent, "status" | "unseen">): Heat {
+  if (a.status === "needs_feedback") return "needs";
+  if (a.status === "running") return "running";
+  if (a.status === "finished" && a.unseen) return "done";
+  return "idle";
+}
+
+function hottest(heats: Heat[]): Heat {
+  return heats.reduce<Heat>((best, h) => (HEAT_RANK[h] < HEAT_RANK[best] ? h : best), "idle");
+}
+
+export interface WorktreeNode {
+  worktree: Worktree;
+  /** In the order they were made, so rows don't shuffle as statuses change. */
+  agents: Agent[];
+  heat: Heat;
+}
+
+export interface ProjectNode {
+  project: Project;
+  /** The root checkout first, then the rest in the order they were made. */
+  worktrees: WorktreeNode[];
+  counts: Record<Heat, number>;
+  heat: Heat;
+  /** The latest status change of any of its sessions. */
+  last: number;
+}
+
+/** The tree as the map draws it. Orders stay put while statuses change, so
+ * everything keeps its place on the map. Ids are ULIDs: sorting them sorts
+ * by creation. */
+export function buildModel(tree: Tree): ProjectNode[] {
+  const byWorktree = new Map<string, Agent[]>();
+  for (const a of tree.agents) {
+    const list = byWorktree.get(a.worktree_id) ?? [];
+    list.push(a);
+    byWorktree.set(a.worktree_id, list);
+  }
+  return tree.projects.map((project) => {
+    const worktrees = tree.worktrees
+      .filter((w) => w.project_id === project.id)
+      .map((worktree) => {
+        const agents = (byWorktree.get(worktree.id) ?? []).sort((a, b) => a.id.localeCompare(b.id));
+        return { worktree, agents, heat: hottest(agents.map(heatOf)) };
+      })
+      // A side worktree with no sessions left is nothing to look at.
+      .filter((n) => n.worktree.is_main || n.agents.length > 0)
+      .sort((a, b) => Number(b.worktree.is_main) - Number(a.worktree.is_main) || a.worktree.id.localeCompare(b.worktree.id));
+    const agents = worktrees.flatMap((w) => w.agents);
+    const counts: Record<Heat, number> = { needs: 0, running: 0, done: 0, idle: 0 };
+    for (const a of agents) counts[heatOf(a)]++;
+    return {
+      project,
+      worktrees,
+      counts,
+      heat: hottest(agents.map(heatOf)),
+      last: agents.reduce((m, a) => Math.max(m, a.status_changed_at), 0),
+    };
+  });
+}
+
+/** Sessions in the order `.` walks them: waiting on you, working, unread finishes. */
+export function attentionOrder(tree: Tree): Agent[] {
+  return tree.agents
+    .filter((a) => heatOf(a) !== "idle")
+    .sort((a, b) => HEAT_RANK[heatOf(a)] - HEAT_RANK[heatOf(b)] || b.status_changed_at - a.status_changed_at);
+}

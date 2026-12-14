@@ -1,0 +1,388 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useNavigate } from "react-router";
+import { ago, api, errorText, placeOf, type Agent, type Changes, type Transcript, type Tree, type Worktree } from "../api";
+import { Composer } from "../components/Composer";
+import { DialogPanel } from "../components/DialogPanel";
+import { Segmented } from "../components/form";
+import { ResizeHandle } from "../components/resize";
+import { statusLook, useNow } from "../components/ui";
+import { ChangeList, PrCard, type Scope } from "../pages/Changes";
+import { Chat, useScreen } from "../pages/Session";
+import { codeUrl } from "../code/url";
+import { AddProjectPanel, NewSessionPanel, Plus, ProjectPanel, useAgentActions, useWorktreeDelete, type Made } from "./Actions";
+import { Dot, HEAT_LOOK, type Selection } from "./District";
+import { heatOf } from "./model";
+import { Crumb, Crumbs, Menu, PanelHeader, Tabs } from "./panel";
+
+export const PANEL_DEFAULT = 480;
+const PANEL_MIN = 360;
+/** However wide the panel gets, this much of the map stays in view. */
+const MAP_MIN = 320;
+/** The panel's width as drawn, on a screen this wide. */
+export const panelWidthFor = (w: number) => Math.round(Math.max(PANEL_MIN, Math.min(w, window.innerWidth - MAP_MIN)));
+
+/** The side panel: what's selected on the map, up close. */
+export function Inspector({
+  tree,
+  selection,
+  width,
+  onResize,
+  onSelect,
+  onCreated,
+  onClose,
+}: {
+  tree: Tree;
+  selection: NonNullable<Selection>;
+  width: number;
+  onResize: (width: number, done: boolean) => void;
+  onSelect: (sel: Selection) => void;
+  onCreated: (made: Made) => void;
+  onClose: () => void;
+}) {
+  const agent = selection.kind === "agent" ? tree.agents.find((a) => a.id === selection.id) : undefined;
+  const project = selection.kind === "project" ? tree.projects.find((p) => p.id === selection.id) : undefined;
+  const worktree =
+    selection.kind === "worktree"
+      ? tree.worktrees.find((w) => w.id === selection.id)
+      : tree.worktrees.find((w) => w.id === agent?.worktree_id);
+
+  return (
+    <aside
+      className="fixed inset-0 z-30 flex flex-col overflow-hidden border-line bg-surface/95 shadow-2xl backdrop-blur md:inset-auto md:top-3 md:right-3 md:bottom-3 md:w-(--panel-w) md:rounded-2xl md:border"
+      style={{ "--panel-w": `max(${PANEL_MIN}px, min(${width}px, calc(100vw - ${MAP_MIN}px)))` } as CSSProperties}
+    >
+      <ResizeHandle
+        edge="left"
+        width={panelWidthFor(width)}
+        clamp={panelWidthFor}
+        initial={PANEL_DEFAULT}
+        onResize={onResize}
+        className="hidden md:block"
+      />
+      {selection.kind === "agent" && agent && worktree ? (
+        <AgentPanel key={agent.id} tree={tree} agent={agent} worktree={worktree} onSelect={onSelect} onClose={onClose} />
+      ) : selection.kind === "worktree" && worktree ? (
+        <WorktreePanel key={worktree.id} tree={tree} worktree={worktree} onSelect={onSelect} onClose={onClose} />
+      ) : selection.kind === "project" && project ? (
+        <ProjectPanel key={project.id} tree={tree} projectId={project.id} onSelect={onSelect} onCreated={onCreated} onClose={onClose} />
+      ) : selection.kind === "new" ? (
+        <NewSessionPanel
+          tree={tree}
+          project={selection.project}
+          worktree={selection.worktree}
+          onSelect={onSelect}
+          onCreated={onCreated}
+          onClose={onClose}
+        />
+      ) : selection.kind === "add-project" ? (
+        <AddProjectPanel onCreated={onCreated} onClose={onClose} />
+      ) : (
+        <>
+          <PanelHeader title="Gone" subtitle="It was archived or removed." onClose={onClose} />
+        </>
+      )}
+    </aside>
+  );
+}
+
+/** Into the code view: the worktree's files and changes, to read and review. */
+function CodeButton({ worktreeId, agentId }: { worktreeId: string; agentId?: string }) {
+  const navigate = useNavigate();
+  return (
+    <button
+      onClick={() => navigate(codeUrl(worktreeId, { agent: agentId }))}
+      className="flex shrink-0 items-center gap-1.5 rounded-lg bg-surface-2 px-2.5 py-1.5 text-xs font-medium hover:bg-line"
+      title="Read the code, comment on it, and send a review"
+    >
+      <svg viewBox="0 0 24 24" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M16 18l6-6-6-6M8 6l-6 6 6 6" />
+      </svg>
+      Code
+    </button>
+  );
+}
+
+function AgentPanel({
+  tree,
+  agent,
+  worktree,
+  onSelect,
+  onClose,
+}: {
+  tree: Tree;
+  agent: Agent;
+  worktree: Worktree;
+  onSelect: (sel: Selection) => void;
+  onClose: () => void;
+}) {
+  const { project, projectId, branch, isMain } = placeOf(tree, agent);
+  const [tab, setTab] = useState<"chat" | "changes">("chat");
+  const actions = useAgentActions(agent, () => onSelect({ kind: "worktree", id: worktree.id }));
+
+  // Looking at it reads it, as it would in nebula.
+  useEffect(() => {
+    if (agent.unseen) api(`/api/agents/${agent.id}/seen`, { method: "POST" }).catch(() => {});
+  }, [agent.unseen, agent.id]);
+
+  return (
+    <>
+      <PanelHeader
+        lead={<Dot agent={agent} />}
+        title={actions.title ?? agent.name}
+        subtitle={
+          actions.renaming ? undefined : (
+            <Crumbs>
+              {projectId ? <Crumb onClick={() => onSelect({ kind: "project", id: projectId })}>{project}</Crumb> : <span>{project}</span>}
+              <span>·</span>
+              <Crumb mono={!isMain} onClick={() => onSelect({ kind: "worktree", id: worktree.id })}>
+                {isMain ? "root" : branch}
+              </Crumb>
+            </Crumbs>
+          )
+        }
+        actions={
+          <>
+            <CodeButton worktreeId={worktree.id} agentId={agent.id} />
+            <Menu
+              label="Session actions"
+              items={[
+                ...actions.items,
+                { label: "New session beside it", hint: "In the same checkout", onClick: () => onSelect({ kind: "new", worktree: worktree.id }) },
+              ]}
+            />
+          </>
+        }
+        onClose={onClose}
+      />
+      {actions.strip}
+      <Tabs
+        value={tab}
+        options={[
+          ["chat", "Chat"],
+          ["changes", "Changes"],
+        ]}
+        onChange={setTab}
+      />
+      {tab === "chat" ? <ChatPane agent={agent} /> : <ChangesPane worktree={worktree} agentId={agent.id} refresh={agent.status} />}
+    </>
+  );
+}
+
+/** The conversation, kept current like the session page keeps it, with the
+ * reply box (or the open dialog) under it. */
+export function ChatPane({ agent }: { agent: Agent }) {
+  const id = agent.id;
+  const [transcript, setTranscript] = useState<Transcript | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try {
+      setTranscript(await api<Transcript>(`/api/agents/${id}/transcript`));
+      setError(null);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  }, [id]);
+  const active = agent.status === "running" || agent.status === "needs_feedback";
+  useEffect(() => {
+    load();
+    const again = setTimeout(load, 1500);
+    return () => clearTimeout(again);
+  }, [load, agent.status, agent.status_changed_at]);
+  useEffect(() => {
+    if (!active) return;
+    const t = setInterval(() => document.visibilityState === "visible" && load(), 4000);
+    return () => clearInterval(t);
+  }, [active, load]);
+
+  const waiting = agent.status === "needs_feedback";
+  const [screen, refreshScreen] = useScreen(id, waiting ? "fast" : active && agent.alive ? "slow" : null);
+  const dialog = screen?.dialog ?? null;
+  const [replying, setReplying] = useState(false);
+  useEffect(() => setReplying(false), [dialog === null]);
+  const afterAction = () => {
+    refreshScreen();
+    setTimeout(load, 1200);
+  };
+
+  // Lands at the newest message and follows new ones, unless scrolled up.
+  const scroller = useRef<HTMLDivElement>(null);
+  const atBottom = useRef(true);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el && atBottom.current) el.scrollTop = el.scrollHeight;
+  }, [transcript]);
+
+  return (
+    <>
+      <div
+        ref={scroller}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          atBottom.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 120;
+        }}
+        className="min-h-0 flex-1 overflow-y-auto px-4 py-4"
+      >
+        {error && <p className="mb-4 rounded-lg bg-red/10 p-3 text-sm text-red">{error}</p>}
+        {transcript?.kind === "chat" && <Chat items={transcript.items} truncated={transcript.truncated} waiting={waiting} />}
+        {transcript?.kind === "text" && (
+          <pre className="overflow-x-auto font-mono text-xs leading-relaxed whitespace-pre-wrap">{transcript.text}</pre>
+        )}
+        {!transcript && !error && <p className="py-8 text-center text-sm text-muted">Loading…</p>}
+      </div>
+      <footer className="space-y-2 border-t border-line px-4 pt-2 pb-3">
+        <StatusLine agent={agent} />
+        {dialog && !replying ? (
+          <DialogPanel agentId={id} dialog={dialog} onDone={afterAction} onReply={() => setReplying(true)} />
+        ) : (
+          <Composer agent={agent} dismiss={Boolean(dialog)} onSent={afterAction} onCancel={dialog ? () => setReplying(false) : undefined} />
+        )}
+      </footer>
+    </>
+  );
+}
+
+function StatusLine({ agent }: { agent: Agent }) {
+  const now = useNow(15_000);
+  const look = statusLook(agent.status, agent.unseen);
+  const text =
+    agent.status === "needs_feedback"
+      ? "Waiting for you"
+      : agent.status === "running"
+        ? "Working…"
+        : `${look.label} · ${ago(agent.status_changed_at, now)}${agent.alive ? "" : " · not running"}`;
+  return (
+    <div className={`flex items-center gap-2 text-xs ${look.text}`}>
+      <Dot agent={agent} />
+      {text}
+    </div>
+  );
+}
+
+/** The worktree's diff and pull request; a click on a file or a line opens
+ * it in the code view. */
+function ChangesPane({ worktree, agentId, refresh }: { worktree: Worktree; agentId?: string; refresh: unknown }) {
+  const navigate = useNavigate();
+  const [scope, setScope] = useState<Scope>(worktree.is_main ? "uncommitted" : "branch");
+  const [changes, setChanges] = useState<Changes | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async () => {
+    setBusy(true);
+    try {
+      setChanges(await api<Changes>(`/api/worktrees/${worktree.id}/changes?scope=${scope}`));
+      setError(null);
+    } catch (e) {
+      setChanges(null);
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }, [worktree.id, scope]);
+  useEffect(() => {
+    load();
+  }, [load, refresh]);
+
+  const open = (path: string, line?: number) => navigate(codeUrl(worktree.id, { file: path, line, agent: agentId }));
+
+  return (
+    <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
+      {!worktree.is_main && <PrCard worktreeId={worktree.id} />}
+      <div className="flex items-center gap-2">
+        <div className="flex-1">
+          <Segmented<Scope>
+            value={scope}
+            options={[
+              ["branch", "Whole branch"],
+              ["uncommitted", "Uncommitted"],
+            ]}
+            onChange={setScope}
+          />
+        </div>
+        <button
+          onClick={load}
+          disabled={busy}
+          aria-label="Refresh"
+          className="grid size-10 place-items-center rounded-lg bg-surface-2 hover:bg-line disabled:opacity-50"
+        >
+          <svg viewBox="0 0 24 24" className={`size-4 ${busy ? "animate-spin" : ""}`} fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+      </div>
+      {error && <p className="rounded-lg bg-red/10 p-3 text-sm text-red">{error}</p>}
+      {changes && <ChangeList changes={changes} scope={scope} onOpenFile={open} />}
+      {!changes && !error && <p className="py-8 text-center text-sm text-muted">Loading…</p>}
+      {changes && changes.files.length > 0 && <p className="text-center text-xs text-muted">Click a line to open the file there, to read it whole and comment.</p>}
+    </div>
+  );
+}
+
+function WorktreePanel({
+  tree,
+  worktree,
+  onSelect,
+  onClose,
+}: {
+  tree: Tree;
+  worktree: Worktree;
+  onSelect: (sel: Selection) => void;
+  onClose: () => void;
+}) {
+  const now = useNow();
+  const project = tree.projects.find((p) => p.id === worktree.project_id);
+  const agents = tree.agents.filter((a) => a.worktree_id === worktree.id).sort((a, b) => a.id.localeCompare(b.id));
+  const remove = useWorktreeDelete(worktree, agents.length, () => onSelect({ kind: "project", id: worktree.project_id }));
+  const newHere = () => onSelect({ kind: "new", worktree: worktree.id });
+  return (
+    <>
+      <PanelHeader
+        title={<span className="font-mono">{worktree.is_main ? "root" : worktree.branch}</span>}
+        subtitle={
+          <>
+            <Crumb onClick={() => onSelect({ kind: "project", id: worktree.project_id })}>{project?.name ?? ""}</Crumb>
+            {worktree.is_main && <span className="font-mono"> · {worktree.branch}</span>}
+          </>
+        }
+        actions={
+          <>
+            <CodeButton worktreeId={worktree.id} />
+            <Menu
+              label="Branch actions"
+              items={[
+                { label: "New session here", keys: "N", onClick: newHere },
+                !worktree.is_main && {
+                  label: "Delete worktree…",
+                  hint: "Checks for unsaved work first",
+                  danger: true,
+                  onClick: remove.start,
+                },
+              ]}
+            />
+          </>
+        }
+        onClose={onClose}
+      />
+      {remove.strip}
+      <div className="max-h-[45%] shrink-0 divide-y divide-line overflow-y-auto border-b border-line">
+        {agents.map((a) => {
+          const heat = heatOf(a);
+          return (
+            <button key={a.id} onClick={() => onSelect({ kind: "agent", id: a.id })} className="flex w-full items-center gap-3 px-4 py-2.5 text-left hover:bg-surface-2">
+              <Dot agent={a} />
+              <div className="min-w-0 flex-1">
+                <div className={`truncate text-sm font-medium ${heat === "idle" ? "" : HEAT_LOOK[heat].text}`}>{a.name}</div>
+                {a.last_prompt && <div className="truncate text-xs text-muted">{a.last_prompt}</div>}
+              </div>
+              <span className="shrink-0 text-xs text-muted">{ago(a.status_changed_at, now)}</span>
+            </button>
+          );
+        })}
+        <button onClick={newHere} className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm font-medium text-accent hover:bg-surface-2">
+          <Plus className="size-3.5" />
+          {agents.length ? "New session here" : "No sessions yet: start one"}
+        </button>
+      </div>
+      <ChangesPane worktree={worktree} refresh={agents.map((a) => a.status).join()} />
+    </>
+  );
+}

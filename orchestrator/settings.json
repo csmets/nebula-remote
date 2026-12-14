@@ -1,0 +1,19 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(nebula orchestrator list:*)",
+      "Bash(nebula orchestrator read:*)",
+      "Bash(nebula orchestrator send:*)",
+      "Bash(nebula orchestrator spawn:*)",
+      "Bash(nebula orchestrator review:*)",
+      "Bash(nebula sessions:*)",
+      "Bash(nebula read:*)",
+      "Bash(nebula ask:*)",
+      "Bash(gh pr view:*)",
+      "Bash(gh pr list:*)",
+      "Bash(gh pr checks:*)",
+      "Bash(gh issue view:*)",
+      "Bash(gh issue list:*)"
+    ]
+  }
+}

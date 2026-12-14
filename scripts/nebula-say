@@ -1,0 +1,39 @@
+#!/bin/bash
+# Say something aloud with Piper, one message at a time: a second call waits
+# for the first to finish instead of talking over it.
+#
+#   nebula-say "Wrath Set Piece is done."
+#   echo "text" | nebula-say
+#   nebula-say --stop      stop what's being said, and drop anything queued
+
+PIPER=${NEBULA_SAY_PIPER:-$HOME/.local/share/piper-tts/venv/bin/piper}
+VOICE=${NEBULA_SAY_VOICE:-$HOME/.local/share/piper-tts/voices/en_US-lessac-medium.onnx}
+SPEED=${NEBULA_SAY_SPEED:-1.0} # lower is faster (e.g. 0.85)
+RUN=${XDG_RUNTIME_DIR:-/tmp}/nebula-say
+mkdir -p "$RUN"
+
+if [[ ${1:-} == --stop ]]; then
+  date +%s%N >"$RUN/stopped"
+  [[ -f $RUN/pid ]] && kill -- -"$(<"$RUN/pid")" 2>/dev/null
+  exit 0
+fi
+
+if (($#)); then text="$*"; else text=$(cat); fi
+# Markdown noise reads out as symbols.
+text=$(sed -E '/^\s*```/d; s/\[([^]]*)\]\([^)]*\)/\1/g; s/[`*#>|]+//g; s/_/ /g; s/^\s*[-+]\s+//' <<<"$text")
+[[ -z ${text//[[:space:]]/} ]] && exit 0
+[[ -x $PIPER && -f $VOICE ]] || { echo "nebula-say: Piper or its voice is missing ($PIPER, $VOICE)" >&2; exit 1; }
+
+queued=$(date +%s%N)
+exec 9>"$RUN/lock"
+flock 9
+# Stopped while this waited its turn.
+[[ -f $RUN/stopped ]] && (($(<"$RUN/stopped") > queued)) && exit 0
+
+export PIPER VOICE SPEED
+setsid bash -c '"$PIPER" -m "$VOICE" --length-scale "$SPEED" --output-raw 2>/dev/null |
+  paplay --raw --rate=22050 --channels=1 --format=s16le' <<<"$text" &
+pid=$!
+echo "$pid" >"$RUN/pid"
+wait "$pid"
+rm -f "$RUN/pid"

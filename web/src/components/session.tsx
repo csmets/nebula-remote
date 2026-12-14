@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { NavLink, useNavigate } from "react-router";
+import { Link, NavLink, useNavigate } from "react-router";
 import { api, errorText, placeOf, type Agent } from "../api";
+import { codeUrl } from "../code/url";
 import { useLive } from "../tree";
 import { StatusDot } from "./ui";
 
@@ -22,6 +23,7 @@ export function SessionTitle({ agent }: { agent: Agent }) {
 }
 
 export function SessionTabs({ id }: { id: string }) {
+  const worktreeId = useLive().tree?.agents.find((a) => a.id === id)?.worktree_id;
   const tab = ({ isActive }: { isActive: boolean }) =>
     `flex-1 py-2 text-center text-sm font-medium border-b-2 ${isActive ? "border-accent text-text" : "border-transparent text-muted"}`;
   return (
@@ -35,6 +37,11 @@ export function SessionTabs({ id }: { id: string }) {
       <NavLink to={`/s/${id}/terminal`} className={tab} replace>
         Terminal
       </NavLink>
+      {worktreeId && (
+        <Link to={codeUrl(worktreeId, { agent: id })} className={tab({ isActive: false })}>
+          Code
+        </Link>
+      )}
     </nav>
   );
 }

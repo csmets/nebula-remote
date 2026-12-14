@@ -63,6 +63,26 @@ function AtDesk() {
           <p className="text-sm text-muted">{DESK_TEXT[prefs.desk]}</p>
         </>
       )}
+      <div className="flex items-start gap-3">
+        <div className="flex-1">
+          <div className="text-sm font-medium">Say it out loud at my PC</div>
+          <p className="mt-0.5 text-sm text-muted">
+            While you're there, the PC says when a session needs you or finishes a turn you weren't watching.
+          </p>
+        </div>
+        <Switch label="Say it out loud at my PC" checked={prefs.speak_at_desk} onChange={(on) => save({ speak_at_desk: on })} />
+      </div>
+      <div className="flex items-start gap-3">
+        <div className="flex-1">
+          <div className="text-sm font-medium">Read the orchestrator's answers aloud</div>
+          <p className="mt-0.5 text-sm text-muted">When you talk to it by holding Super + Z.</p>
+        </div>
+        <Switch
+          label="Read the orchestrator's answers aloud"
+          checked={prefs.speak_replies}
+          onChange={(on) => save({ speak_replies: on })}
+        />
+      </div>
       {error && <p className="text-sm text-red">{error}</p>}
     </div>
   );

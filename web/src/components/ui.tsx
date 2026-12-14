@@ -129,6 +129,18 @@ export function ProjectsLink() {
   );
 }
 
+/** The map of every project — made for the PC's big screen. */
+export function MapLink() {
+  return (
+    <Link to="/map" className="grid size-10 place-items-center rounded-full active:bg-surface-2" aria-label="Map">
+      <svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
+        <path d="M9 4 3 6.5v13.5l6-2.5 6 2.5 6-2.5V4l-6 2.5z" />
+        <path d="M9 4v13.5M15 6.5V20" />
+      </svg>
+    </Link>
+  );
+}
+
 export function GearLink() {
   return (
     <Link to="/settings" className="-mr-2 grid size-10 place-items-center rounded-full active:bg-surface-2" aria-label="Settings">

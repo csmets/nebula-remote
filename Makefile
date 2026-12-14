@@ -24,6 +24,8 @@ dev: web
 install-service: build
 	mkdir -p $(dir $(UNIT)) $(HOME)/.local/bin
 	ln -sf $(BIN) $(HOME)/.local/bin/nebula-remote
+	ln -sf $(CURDIR)/scripts/nebula-say $(HOME)/.local/bin/nebula-say
+	ln -sf $(CURDIR)/scripts/nebula-voice $(HOME)/.local/bin/nebula-voice
 	sed "s|@BIN@|$(BIN)|" nebula-remote.service > $(UNIT)
 	systemctl --user daemon-reload
 	systemctl --user enable nebula-remote
@@ -32,5 +34,5 @@ install-service: build
 
 uninstall-service:
 	-systemctl --user disable --now nebula-remote
-	rm -f $(UNIT) $(HOME)/.local/bin/nebula-remote
+	rm -f $(UNIT) $(HOME)/.local/bin/nebula-remote $(HOME)/.local/bin/nebula-say $(HOME)/.local/bin/nebula-voice
 	systemctl --user daemon-reload

@@ -3,8 +3,8 @@
 use anyhow::{bail, Context, Result};
 use nebula_core::codec::{read_frame, write_frame};
 use nebula_core::{
-    paths, Agent, ClientRequest, ServerEvent, SessionRef, MIN_COMPATIBLE_PROTOCOL,
-    PROTOCOL_VERSION,
+    paths, Agent, ClientRequest, Project, ServerEvent, SessionRef, Worktree,
+    MIN_COMPATIBLE_PROTOCOL, PROTOCOL_VERSION,
 };
 use std::time::Duration;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
@@ -165,8 +165,13 @@ pub async fn pty_size(session: SessionRef) -> Result<Option<(u16, u16)>> {
 /// Claude session id, so a fresh read is how a new or `/clear`ed session's
 /// transcript is found.
 pub async fn agents() -> Result<Vec<Agent>> {
+    Ok(snapshot().await?.2)
+}
+
+/// The daemon's whole tree, as a client sees it on connect.
+pub async fn snapshot() -> Result<(Vec<Project>, Vec<Worktree>, Vec<Agent>)> {
     rpc(ClientRequest::Subscribe, None, |event| match event {
-        ServerEvent::Snapshot { agents, .. } => Some(agents),
+        ServerEvent::Snapshot { projects, worktrees, agents, .. } => Some((projects, worktrees, agents)),
         _ => None,
     })
     .await

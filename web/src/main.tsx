@@ -4,6 +4,7 @@ import { BrowserRouter, Navigate, Route, Routes, useNavigate } from "react-route
 import { api, ApiError } from "./api";
 import { Button } from "./components/ui";
 import { ChangesPage } from "./pages/Changes";
+import { MapPage } from "./map/MapPage";
 import { Inbox } from "./pages/Inbox";
 import { NewSession } from "./pages/NewSession";
 import { AddProject, ProjectPage, Projects } from "./pages/Projects";
@@ -15,6 +16,7 @@ import { TreeProvider } from "./tree";
 import "./index.css";
 
 const TerminalPage = lazy(() => import("./pages/Terminal"));
+const CodePage = lazy(() => import("./code/CodePage"));
 
 type Auth = "checking" | "paired" | "unpaired" | "unreachable";
 
@@ -68,6 +70,15 @@ function App() {
           element={
             <Suspense fallback={null}>
               <TerminalPage />
+            </Suspense>
+          }
+        />
+        <Route path="/map" element={<MapPage />} />
+        <Route
+          path="/code/:worktreeId"
+          element={
+            <Suspense fallback={null}>
+              <CodePage />
             </Suspense>
           }
         />

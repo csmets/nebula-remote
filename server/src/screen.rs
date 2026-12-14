@@ -85,7 +85,9 @@ pub fn dialog(lines: &[String]) -> Option<Dialog> {
         if line.trim().is_empty() || is_rule(line) {
             continue;
         }
-        if ["Esc to cancel", "Enter to select", "Enter to confirm"].iter().any(|h| line.contains(h)) {
+        // Claude has printed these capitalised and, lately, not.
+        let lower = line.to_lowercase();
+        if ["esc to cancel", "enter to select", "enter to confirm"].iter().any(|h| lower.contains(h)) {
             hint = true;
             break;
         }
@@ -394,6 +396,16 @@ pub async fn keys(id: &AgentId, data: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_unnumbered_dialogs_with_a_lowercase_key_hint() {
+        let d = dialog(&screen(
+            " Trusting this folder loads .claude/settings.json (runs commands).\n\n ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel",
+        ))
+        .unwrap();
+        assert_eq!(labels(&d), ["No, exit", "Yes, I trust this folder"]);
+        assert_eq!(d.selected, 0);
+    }
 
     fn screen(text: &str) -> Vec<String> {
         text.lines().map(str::to_string).collect()

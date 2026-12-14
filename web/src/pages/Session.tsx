@@ -115,7 +115,7 @@ export function Session() {
 }
 
 /** The session's screen, polled — briskly while it waits on you — to catch open dialogs. */
-function useScreen(id: string, watch: "fast" | "slow" | null): [Screen | null, () => void] {
+export function useScreen(id: string, watch: "fast" | "slow" | null): [Screen | null, () => void] {
   const [screen, setScreen] = useState<Screen | null>(null);
   const fetchScreen = useCallback(() => {
     api<Screen>(`/api/agents/${id}/screen`).then(setScreen, () => {});
@@ -181,7 +181,7 @@ function group(items: Item[]): Block[] {
   return blocks;
 }
 
-function Chat({ items, truncated, waiting }: { items: Item[]; truncated: boolean; waiting: boolean }) {
+export function Chat({ items, truncated, waiting }: { items: Item[]; truncated: boolean; waiting: boolean }) {
   const blocks = group(items);
   return (
     <div className="space-y-4">
