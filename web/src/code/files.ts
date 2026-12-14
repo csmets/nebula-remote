@@ -88,9 +88,15 @@ export function dirName(path: string) {
   return slash < 0 ? "" : path.slice(0, slash);
 }
 
+/** CodeMirror's own list, plus the languages it lacks. */
+const known = [
+  ...languages,
+  LanguageDescription.of({ name: "Astro", extensions: ["astro"], load: () => import("./astro").then((m) => m.astro()) }),
+];
+
 /** The syntax for a file, loaded on demand. */
 export async function languageFor(path: string): Promise<LanguageSupport | null> {
-  const found = LanguageDescription.matchFilename(languages, baseName(path));
+  const found = LanguageDescription.matchFilename(known, baseName(path));
   try {
     return found ? await found.load() : null;
   } catch {
