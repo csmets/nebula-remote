@@ -3,6 +3,7 @@ import { api, errorText, setProjectMuted, type Agent, type Tree, type Worktree, 
 import { NewSessionForm } from "../pages/NewSession";
 import { AddProjectForm, DeleteConfirm, NewWorktree } from "../pages/Projects";
 import { Dot, type Selection } from "./District";
+import { LabelEditor } from "./Filter";
 import { Confirm, Crumb, Crumbs, Menu, PanelHeader, RenameField } from "./panel";
 
 /** Something just made from the map, to fly to once nebula reports it. */
@@ -95,12 +96,20 @@ export function AddProjectPanel({ onCreated, onClose }: { onCreated: (made: Made
 export function ProjectPanel({
   tree,
   projectId,
+  labels,
+  knownLabels,
+  onLabels,
   onSelect,
   onCreated,
   onClose,
 }: {
   tree: Tree;
   projectId: string;
+  /** Its labels, once the map has loaded them. */
+  labels?: string[];
+  /** Every label in use, to suggest. */
+  knownLabels: string[];
+  onLabels: (labels: string[]) => void;
   onSelect: (sel: Selection) => void;
   onCreated: (made: Made) => void;
   onClose: () => void;
@@ -193,6 +202,7 @@ export function ProjectPanel({
             />
           </div>
         )}
+        {labels && <LabelEditor labels={labels} known={knownLabels} onChange={onLabels} />}
         {project.muted && <p className="px-4 pb-2 text-sm text-muted">Notifications are muted for this project.</p>}
         <div className="px-4 pt-2 pb-1 text-xs font-semibold tracking-wide text-muted uppercase">
           {worktrees.length === 1 ? "1 checkout" : `${worktrees.length} checkouts`} · {sessions === 1 ? "1 session" : `${sessions} sessions`}

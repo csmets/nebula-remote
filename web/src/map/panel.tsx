@@ -86,6 +86,51 @@ export interface MenuItem {
   onClick: () => void;
 }
 
+/** A button and a panel under it, closed by Esc or a click outside. */
+export function Popover({
+  button,
+  label,
+  buttonClass,
+  role = "dialog",
+  align = "right",
+  width = "w-64",
+  children,
+}: {
+  button: ReactNode;
+  label: string;
+  buttonClass: string;
+  role?: "menu" | "dialog";
+  align?: "left" | "right";
+  width?: string;
+  children: (close: () => void) => ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEscape(open, () => setOpen(false));
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: PointerEvent) => ref.current?.contains(e.target as Node) || setOpen(false);
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [open]);
+  return (
+    <div ref={ref} className="relative">
+      <button onClick={() => setOpen(!open)} aria-label={label} title={label} aria-haspopup={role} aria-expanded={open} className={buttonClass}>
+        {button}
+      </button>
+      {open && (
+        <div
+          role={role}
+          aria-label={label}
+          className={`absolute top-full z-50 mt-1 ${width} overflow-hidden rounded-xl border border-line bg-surface shadow-xl ${align === "right" ? "right-0" : "left-0"}`}
+        >
+          {children(() => setOpen(false))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** A button and the actions under it. */
 export function Menu({
   items,
@@ -100,38 +145,31 @@ export function Menu({
   button?: ReactNode;
   buttonClass?: string;
 }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  useEscape(open, () => setOpen(false));
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: PointerEvent) => ref.current?.contains(e.target as Node) || setOpen(false);
-    document.addEventListener("pointerdown", close);
-    return () => document.removeEventListener("pointerdown", close);
-  }, [open]);
   const shown = items.filter((i): i is MenuItem => Boolean(i));
   return (
-    <div ref={ref} className="relative">
-      <button onClick={() => setOpen(!open)} aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open} className={buttonClass}>
-        {button ?? (
+    <Popover
+      label={label}
+      role="menu"
+      align={align}
+      buttonClass={buttonClass}
+      button={
+        button ?? (
           <svg viewBox="0 0 24 24" className="size-4" fill="currentColor">
             <circle cx="5" cy="12" r="1.8" />
             <circle cx="12" cy="12" r="1.8" />
             <circle cx="19" cy="12" r="1.8" />
           </svg>
-        )}
-      </button>
-      {open && (
-        <div
-          role="menu"
-          className={`absolute top-full z-50 mt-1 w-64 overflow-hidden rounded-xl border border-line bg-surface py-1 shadow-xl ${align === "right" ? "right-0" : "left-0"}`}
-        >
+        )
+      }
+    >
+      {(close) => (
+        <div className="py-1">
           {shown.map((i) => (
             <button
               key={i.label}
               role="menuitem"
               onClick={() => {
-                setOpen(false);
+                close();
                 i.onClick();
               }}
               className={`flex w-full items-start gap-3 px-3.5 py-2 text-left text-sm hover:bg-surface-2 ${i.danger ? "text-red" : ""}`}
@@ -145,7 +183,7 @@ export function Menu({
           ))}
         </div>
       )}
-    </div>
+    </Popover>
   );
 }
 
