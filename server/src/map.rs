@@ -1,14 +1,16 @@
-//! The map page's server side: where each project sits on the map, kept
-//! here so every screen shows the same arrangement, and opening a worktree
-//! or one of its files in the editor on the PC.
+//! The map page's server side: where each project sits on the map and the
+//! labels it's filtered by, kept here so every screen shows the same
+//! arrangement, and opening a worktree or one of its files in the editor on
+//! the PC.
 
 use crate::config::{data_dir, write_private};
 use crate::screen::Conflict;
 use anyhow::{Context, Result};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Mutex;
 
 /// The most a saved layout may weigh.
 const MAX_LAYOUT_BYTES: usize = 256 * 1024;
@@ -26,17 +28,33 @@ pub fn layout() -> Value {
         .unwrap_or_else(|| Value::Object(Default::default()))
 }
 
-/// Replaces the saved layout. Its shape is the web app's business; the
-/// server only keeps it to a JSON object of sane size.
-pub fn save_layout(layout: &Value) -> Result<()> {
-    if !layout.is_object() {
+/// Updates the saved layout: each top-level key sent replaces the saved
+/// one, and the rest stay. So a screen saving where projects sit leaves the
+/// labels another screen set, and the other way round. Its shape is
+/// otherwise the web app's business; the server only keeps it to a JSON
+/// object of sane size.
+pub fn save_layout(update: &Value) -> Result<()> {
+    static SAVING: Mutex<()> = Mutex::new(());
+    let Some(update) = update.as_object() else {
         return Err(Conflict("the layout must be a JSON object".into()).into());
-    }
-    let bytes = serde_json::to_vec(layout)?;
+    };
+    let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+    let bytes = serde_json::to_vec(&merged(layout(), update))?;
     if bytes.len() > MAX_LAYOUT_BYTES {
         return Err(Conflict("the layout is too big".into()).into());
     }
     write_private(&layout_path(), &bytes)
+}
+
+fn merged(saved: Value, update: &Map<String, Value>) -> Value {
+    let mut out = match saved {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    };
+    for (key, value) in update {
+        out.insert(key.clone(), value.clone());
+    }
+    Value::Object(out)
 }
 
 /// Opens the worktree in the editor, at `file` (relative to the worktree)
@@ -96,6 +114,18 @@ fn on_path(name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saving_keeps_the_keys_not_sent() {
+        let saved = serde_json::json!({ "version": 1, "projects": { "a": { "x": 1, "y": 2 } }, "labels": { "a": ["work"] } });
+        let update = serde_json::json!({ "version": 1, "projects": { "a": { "x": 5, "y": 6 } } });
+        assert_eq!(
+            merged(saved, update.as_object().unwrap()),
+            serde_json::json!({ "version": 1, "projects": { "a": { "x": 5, "y": 6 } }, "labels": { "a": ["work"] } }),
+        );
+        let fresh = serde_json::json!({ "labels": { "b": ["home"] } });
+        assert_eq!(merged(Value::Null, fresh.as_object().unwrap()), fresh);
+    }
 
     #[test]
     fn targets_stay_inside_the_worktree() {

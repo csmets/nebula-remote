@@ -11,6 +11,7 @@ import { Chat, useScreen } from "../pages/Session";
 import { codeUrl } from "../code/url";
 import { AddProjectPanel, NewSessionPanel, Plus, ProjectPanel, useAgentActions, useWorktreeDelete, type Made } from "./Actions";
 import { Dot, HEAT_LOOK, type Selection } from "./District";
+import type { Labels } from "./Filter";
 import { heatOf } from "./model";
 import { Crumb, Crumbs, Menu, PanelHeader, Tabs } from "./panel";
 
@@ -26,6 +27,9 @@ export function Inspector({
   tree,
   selection,
   width,
+  labels,
+  knownLabels,
+  onLabels,
   onResize,
   onSelect,
   onCreated,
@@ -34,6 +38,10 @@ export function Inspector({
   tree: Tree;
   selection: NonNullable<Selection>;
   width: number;
+  /** Every project's labels, once loaded. */
+  labels: Labels | null;
+  knownLabels: string[];
+  onLabels: (projectId: string, labels: string[]) => void;
   onResize: (width: number, done: boolean) => void;
   onSelect: (sel: Selection) => void;
   onCreated: (made: Made) => void;
@@ -64,7 +72,17 @@ export function Inspector({
       ) : selection.kind === "worktree" && worktree ? (
         <WorktreePanel key={worktree.id} tree={tree} worktree={worktree} onSelect={onSelect} onClose={onClose} />
       ) : selection.kind === "project" && project ? (
-        <ProjectPanel key={project.id} tree={tree} projectId={project.id} onSelect={onSelect} onCreated={onCreated} onClose={onClose} />
+        <ProjectPanel
+          key={project.id}
+          tree={tree}
+          projectId={project.id}
+          labels={labels ? (labels[project.id] ?? []) : undefined}
+          knownLabels={knownLabels}
+          onLabels={(l) => onLabels(project.id, l)}
+          onSelect={onSelect}
+          onCreated={onCreated}
+          onClose={onClose}
+        />
       ) : selection.kind === "new" ? (
         <NewSessionPanel
           tree={tree}
