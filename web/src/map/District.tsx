@@ -1,4 +1,4 @@
-import { memo, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { ago, type Agent } from "../api";
 import type { Detail } from "./camera";
 import { CARD_HEAD, HEAD, PAD, ROW_H, type CardBox, type DistrictBox, type Point } from "./layout";
@@ -19,6 +19,23 @@ export type Selection =
 
 /** Where a new session should start. */
 export type Place = { project?: string; worktree?: string };
+
+/** Asks for the actions menu of something on the map, at a point on screen. */
+export type OpenMenu = (target: { kind: "agent" | "worktree" | "project"; id: string }, x: number, y: number) => void;
+
+/** Right-click, or a long press on a touch screen. */
+const menuOn = (onMenu: OpenMenu, kind: "agent" | "worktree" | "project", id: string) => (e: ReactMouseEvent) => {
+  e.preventDefault();
+  e.stopPropagation();
+  onMenu({ kind, id }, e.clientX, e.clientY);
+};
+
+/** The ⋯ button: the menu opens under it. */
+const menuUnder = (onMenu: OpenMenu, kind: "agent" | "worktree" | "project", id: string) => (e: ReactMouseEvent) => {
+  e.stopPropagation();
+  const r = e.currentTarget.getBoundingClientRect();
+  onMenu({ kind, id }, r.left, r.bottom + 4);
+};
 
 export const HEAT_LOOK: Record<Heat, { dot: string; edge: string; glow: string; text: string; fill: string; label: string }> = {
   needs: {
@@ -63,12 +80,13 @@ interface Props {
   now: number;
   onSelect: (sel: Selection) => void;
   onNew: (place: Place) => void;
+  onMenu: OpenMenu;
   onGrab: (e: ReactPointerEvent, projectId: string) => void;
   onFocus: (projectId: string) => void;
 }
 
 /** One project's region on the map. */
-export const District = memo(function District({ node, box, pos, labels, ghost, detail, selection, now, onSelect, onNew, onGrab, onFocus }: Props) {
+export const District = memo(function District({ node, box, pos, labels, ghost, detail, selection, now, onSelect, onNew, onMenu, onGrab, onFocus }: Props) {
   const look = HEAT_LOOK[node.heat];
   const far = detail === "far";
   const picked = selection?.kind === "project" && selection.id === node.project.id;
@@ -83,9 +101,10 @@ export const District = memo(function District({ node, box, pos, labels, ghost, 
         onPointerDown={(e) => onGrab(e, node.project.id)}
         onClick={() => onSelect({ kind: "project", id: node.project.id })}
         onDoubleClick={() => onFocus(node.project.id)}
+        onContextMenu={menuOn(onMenu, "project", node.project.id)}
         className="group absolute inset-x-0 top-0 flex cursor-grab items-center gap-3 active:cursor-grabbing"
         style={{ height: HEAD, paddingInline: PAD }}
-        title="Click for the project · drag to move · double-click to zoom in"
+        title="Click for the project · drag to move · double-click to zoom in · right-click for actions"
       >
         {!far && (
           <>
@@ -113,6 +132,17 @@ export const District = memo(function District({ node, box, pos, labels, ghost, 
             >
               <PlusIcon className="size-4" /> Session
             </button>
+            <button
+              onPointerDown={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+              onClick={menuUnder(onMenu, "project", node.project.id)}
+              title={`Actions for ${node.project.name}`}
+              aria-label={`Actions for ${node.project.name}`}
+              aria-haspopup="menu"
+              className="grid size-9 shrink-0 cursor-pointer place-items-center rounded-xl border border-line bg-surface text-muted opacity-0 shadow-sm group-hover:opacity-100 hover:text-text focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100"
+            >
+              <DotsIcon className="size-4" />
+            </button>
           </>
         )}
       </header>
@@ -122,7 +152,7 @@ export const District = memo(function District({ node, box, pos, labels, ghost, 
           far ? (
             <FarCard key={card.node.worktree.id} card={card} />
           ) : (
-            <Card key={card.node.worktree.id} card={card} detail={detail} selection={selection} now={now} onSelect={onSelect} onNew={onNew} />
+            <Card key={card.node.worktree.id} card={card} detail={detail} selection={selection} now={now} onSelect={onSelect} onNew={onNew} onMenu={onMenu} />
           ),
         )}
 
@@ -187,6 +217,7 @@ function Card({
   now,
   onSelect,
   onNew,
+  onMenu,
 }: {
   card: CardBox;
   detail: Detail;
@@ -194,6 +225,7 @@ function Card({
   now: number;
   onSelect: (sel: Selection) => void;
   onNew: (place: Place) => void;
+  onMenu: OpenMenu;
 }) {
   const { worktree, agents, heat } = card.node;
   const selected = selection?.kind === "worktree" && selection.id === worktree.id;
@@ -205,7 +237,7 @@ function Card({
       } ${heat === "idle" ? "border-line" : HEAT_LOOK[heat].edge}`}
       style={{ left: card.x, top: card.y, width: card.w, height: card.h }}
     >
-      <div className="group flex items-center border-b border-line" style={{ height: CARD_HEAD }}>
+      <div className="group flex items-center border-b border-line" style={{ height: CARD_HEAD }} onContextMenu={menuOn(onMenu, "worktree", worktree.id)}>
         <button
           onClick={() => onSelect({ kind: "worktree", id: worktree.id })}
           className="flex h-full min-w-0 flex-1 items-center gap-2 px-3 text-left hover:bg-surface-2"
@@ -226,13 +258,25 @@ function Card({
         >
           <PlusIcon className={near ? "size-4" : "size-5"} />
         </button>
+        <button
+          onClick={menuUnder(onMenu, "worktree", worktree.id)}
+          title="Actions: archive sessions, delete the worktree…"
+          aria-label={`Actions for ${worktree.branch}`}
+          aria-haspopup="menu"
+          className={`mr-1.5 -ml-1 grid shrink-0 place-items-center rounded-lg text-muted opacity-0 group-hover:opacity-100 hover:bg-surface-2 hover:text-text focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100 ${
+            near ? "size-7" : "size-9"
+          }`}
+        >
+          <DotsIcon className={near ? "size-4" : "size-5"} />
+        </button>
       </div>
       {agents.map((a) => (
-        <Row key={a.id} agent={a} near={near} now={now} selected={selection?.kind === "agent" && selection.id === a.id} onSelect={onSelect} />
+        <Row key={a.id} agent={a} near={near} now={now} selected={selection?.kind === "agent" && selection.id === a.id} onSelect={onSelect} onMenu={onMenu} />
       ))}
       {agents.length === 0 && (
         <button
           onClick={() => onNew({ worktree: worktree.id })}
+          onContextMenu={menuOn(onMenu, "worktree", worktree.id)}
           className={`group/empty flex w-full items-center gap-2 px-3 text-left text-muted hover:bg-surface-2 hover:text-text ${near ? "text-xs" : "text-base"}`}
           style={{ height: ROW_H }}
         >
@@ -250,18 +294,21 @@ function Row({
   now,
   selected,
   onSelect,
+  onMenu,
 }: {
   agent: Agent;
   near: boolean;
   now: number;
   selected: boolean;
   onSelect: (sel: Selection) => void;
+  onMenu: OpenMenu;
 }) {
   const heat = heatOf(agent);
   const stale = heat === "idle" && now - agent.status_changed_at > STALE_MS;
   return (
     <button
       onClick={() => onSelect({ kind: "agent", id: agent.id })}
+      onContextMenu={menuOn(onMenu, "agent", agent.id)}
       className={`flex w-full items-center gap-2.5 px-3 text-left hover:bg-surface-2 ${selected ? "bg-accent/15" : ""} ${
         stale ? "opacity-50" : ""
       }`}
@@ -290,6 +337,16 @@ function PlusIcon({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 24 24" className={`shrink-0 ${className}`} fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
       <path d="M12 5v14M5 12h14" />
+    </svg>
+  );
+}
+
+function DotsIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={`shrink-0 ${className}`} fill="currentColor">
+      <circle cx="5" cy="12" r="1.9" />
+      <circle cx="12" cy="12" r="1.9" />
+      <circle cx="19" cy="12" r="1.9" />
     </svg>
   );
 }

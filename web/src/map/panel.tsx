@@ -3,7 +3,7 @@ import { errorText } from "../api";
 
 /** Esc closes the innermost thing first: a capturing listener on the
  * document runs before the map's own (on the window) and stops it. */
-function useEscape(active: boolean, onEscape: () => void) {
+export function useEscape(active: boolean, onEscape: () => void) {
   const ref = useRef(onEscape);
   ref.current = onEscape;
   useEffect(() => {

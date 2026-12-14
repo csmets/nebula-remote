@@ -49,6 +49,16 @@ the desk in the meantime is never sent. Change the delay, or turn this off, in
 **Settings**. Mute a noisy project from its page (the bell) or in
 **Settings → Muted projects**.
 
+## Tidying up on the map
+
+Right-click a session, a branch or a project on the map (long-press on the
+phone), or use the **⋯** on a branch or project, for nebula's actions right
+there: archive or restart a session, archive a branch's or a project's
+finished sessions at once, delete a worktree (after a check for unsaved work),
+rename, mute or remove a project. Archiving can be undone from the toast.
+Archived sessions are listed under **Archived** in a branch's or project's
+panel, where you can restore them or delete them for good.
+
 ## Groups
 
 Some features span several repos: an API and its web app, a library and the

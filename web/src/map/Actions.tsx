@@ -2,6 +2,7 @@ import { useState } from "react";
 import { api, errorText, setProjectMuted, type Agent, type Tree, type Worktree, type WorktreeCheck } from "../api";
 import { NewSessionForm } from "../pages/NewSession";
 import { AddProjectForm, DeleteConfirm, NewWorktree } from "../pages/Projects";
+import { ArchivedList, archivable, archiveAll } from "./Archived";
 import { Dot, type Selection } from "./District";
 import { LabelEditor } from "./Filter";
 import { Confirm, Crumb, Crumbs, Menu, PanelHeader, RenameField } from "./panel";
@@ -126,6 +127,7 @@ export function ProjectPanel({
   const agentsIn = (id: string) => tree.agents.filter((a) => a.worktree_id === id).sort((a, b) => a.id.localeCompare(b.id));
   const sessions = tree.agents.filter((a) => worktrees.some((w) => w.id === a.worktree_id)).length;
   const group = tree.groups.find((g) => g.projects.includes(project.id));
+  const done = archivable(tree.agents.filter((a) => worktrees.some((w) => w.id === a.worktree_id)));
 
   return (
     <>
@@ -150,6 +152,14 @@ export function ProjectPanel({
             items={[
               { label: "New session", keys: "N", onClick: () => onSelect({ kind: "new", project: project.id }) },
               { label: "New branch", hint: "A worktree of its own", onClick: () => setBranching(true) },
+              done.length > 0 && {
+                label: `Archive ${done.length} finished session${done.length === 1 ? "" : "s"}`,
+                hint: "In every branch · leaves the ones working or waiting on you",
+                onClick: () => {
+                  setError(null);
+                  archiveAll(done.map((a) => a.id)).catch((e) => setError(errorText(e)));
+                },
+              },
               group
                 ? { label: `Open the group “${group.name}”`, hint: "Its orchestrator and workers", onClick: () => onSelect({ kind: "group", id: group.id }) }
                 : { label: "Group with other projects…", hint: "Plan a feature across them, with an orchestrator", onClick: () => onSelect({ kind: "new-group", projects: [project.id] }) },
@@ -217,6 +227,7 @@ export function ProjectPanel({
             <WorktreeRow key={w.id} worktree={w} agents={agentsIn(w.id)} onSelect={onSelect} />
           ))}
         </ul>
+        <ArchivedList tree={tree} worktreeIds={worktrees.map((w) => w.id)} showBranch onRestored={(id) => onCreated({ kind: "agent", id })} />
       </div>
     </>
   );

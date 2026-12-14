@@ -15,7 +15,9 @@ import { useNow } from "../components/ui";
 import { useLive } from "../tree";
 import { detailAt, fit, useCamera, zoomAt, type Camera } from "./camera";
 import { Plus, type Made } from "./Actions";
-import { District, Dot, HEAT_LOOK, type Place, type Selection } from "./District";
+import { District, Dot, HEAT_LOOK, type OpenMenu, type Place, type Selection } from "./District";
+import { restoreAll } from "./Archived";
+import { MapMenu, type MenuTarget } from "./MapMenu";
 import { GroupFrame, GroupIcon } from "./GroupFrame";
 import { FilterButton, isFiltering, passes, readLabels, useMapFilter, type Labels, type MapFilter } from "./Filter";
 import { Inspector, PANEL_DEFAULT, panelWidthFor } from "./Inspector";
@@ -211,11 +213,12 @@ export function MapPage() {
   const panelWidthRef = useRef(panelWidth);
   panelWidthRef.current = panelWidth;
 
-  const [toasts, setToasts] = useState<{ id: number; text: string; error?: boolean }[]>([]);
-  const toast = useCallback((text: string, error?: boolean) => {
+  type Toast = { id: number; text: string; error?: boolean; action?: { label: string; run: () => void } };
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const toast = useCallback((text: string, error?: boolean, action?: Toast["action"]) => {
     const id = Date.now() + Math.random();
-    setToasts((t) => [...t.slice(-2), { id, text, error }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), error ? 6000 : 2500);
+    setToasts((t) => [...t.slice(-2), { id, text, error, action }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), error || action ? 6000 : 2500);
   }, []);
 
   // -- where things are, in world coordinates --
@@ -369,6 +372,26 @@ export function MapPage() {
   const newSessionRef = useRef(newSession);
   newSessionRef.current = newSession;
   const onNew = useCallback((place: Place) => newSessionRef.current(place), []);
+
+  // Right-click or long-press on the map: that thing's actions, there.
+  const [menu, setMenu] = useState<MenuTarget | null>(null);
+  const onMenu = useCallback<OpenMenu>((target, x, y) => setMenu({ ...target, x, y }), []);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const onArchived = useCallback(
+    (ids: string[], text: string) => {
+      // The panel follows a session it was showing to its branch.
+      const sel = selectionRef.current;
+      if (sel?.kind === "agent" && ids.includes(sel.id)) {
+        const worktree = tree?.agents.find((a) => a.id === sel.id)?.worktree_id;
+        setSelection(worktree ? { kind: "worktree", id: worktree } : null);
+      }
+      toast(text, false, {
+        label: "Undo",
+        run: () => restoreAll(ids).catch(() => toast("Couldn't restore them", true)),
+      });
+    },
+    [tree, toast],
+  );
 
   // First visit on this screen: show everything.
   const framed = useRef(restored);
@@ -706,6 +729,7 @@ export function MapPage() {
                 now={now}
                 onSelect={onSelect}
                 onNew={onNew}
+                onMenu={onMenu}
                 onGrab={onGrab}
                 onFocus={focusDistrict}
               />
@@ -797,10 +821,34 @@ export function MapPage() {
         />
       )}
 
+      {tree && menu && (
+        <MapMenu
+          key={`${menu.kind}:${menu.id}:${menu.x}:${menu.y}`}
+          tree={tree}
+          target={menu}
+          onSelect={select}
+          onNew={onNew}
+          onArchived={onArchived}
+          onError={(text) => toast(text, true)}
+          onClose={closeMenu}
+        />
+      )}
+
       <div className="pointer-events-none absolute bottom-16 left-3 z-40 flex flex-col gap-2">
         {toasts.map((t) => (
-          <div key={t.id} className={`rounded-lg px-3 py-2 text-sm shadow-lg ${t.error ? "bg-red text-white" : "bg-text text-bg"}`}>
+          <div key={t.id} className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm shadow-lg ${t.error ? "bg-red text-white" : "bg-text text-bg"}`}>
             {t.text}
+            {t.action && (
+              <button
+                onClick={() => {
+                  t.action!.run();
+                  setToasts((all) => all.filter((x) => x.id !== t.id));
+                }}
+                className="pointer-events-auto font-semibold underline underline-offset-2"
+              >
+                {t.action.label}
+              </button>
+            )}
           </div>
         ))}
       </div>
