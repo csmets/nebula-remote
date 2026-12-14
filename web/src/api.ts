@@ -181,11 +181,24 @@ export interface Group {
   workers: string[];
 }
 
+/** A session archived in nebula: off the map, kept to restore or delete. */
+export interface ArchivedAgent {
+  id: string;
+  worktree_id: string;
+  name: string;
+  /** Epoch ms; 0 when nebula didn't record it. */
+  archived_at: number;
+  kind: string;
+  last_prompt: string | null;
+}
+
 export interface Tree {
   connected: boolean;
   projects: Project[];
   worktrees: Worktree[];
   agents: Agent[];
+  /** Newest first. */
+  archived: ArchivedAgent[];
   groups: Group[];
 }
 

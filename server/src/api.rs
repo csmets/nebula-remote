@@ -55,6 +55,8 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/agents/{id}/keys", post(keys))
         .route("/agents/{id}/archive", post(archive))
         .route("/agents/{id}/restart", post(restart))
+        .route("/agents/{id}/unarchive", post(unarchive))
+        .route("/agents/{id}/delete", post(delete_agent))
         .route("/agents/{id}/rename", post(rename_agent))
         .route("/agents/{id}/terminal", get(terminal))
         .route("/launch", get(launch_options))
@@ -383,6 +385,23 @@ async fn keys(State(state): State<AppState>, Path(id): Path<String>, Json(body):
 async fn archive(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
     let id = known(&state, id)?;
     crate::daemon::acked(ClientRequest::ArchiveAgent { req_id: 1, id }, 1).await.map_err(failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn unarchive(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    let id = known(&state, id)?;
+    crate::daemon::acked(ClientRequest::UnarchiveAgent { req_id: 1, id }, 1).await.map_err(failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Deletes a session for good. Only an archived one, as nebula offers it:
+/// a live session is archived first.
+async fn delete_agent(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    let id = known(&state, id)?;
+    if !state.hub.agent(&id).is_some_and(|a| a.archived) {
+        return Err((StatusCode::CONFLICT, "archive the session before deleting it".into()));
+    }
+    crate::daemon::acked(ClientRequest::DeleteAgent { req_id: 1, id }, 1).await.map_err(failed)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -762,6 +762,20 @@ impl Hub {
                 role: a.role.as_str(),
             })
             .collect();
+        let mut archived: Vec<ArchivedView> = tree
+            .agents
+            .values()
+            .filter(|a| a.archived)
+            .map(|a| ArchivedView {
+                id: a.id.to_string(),
+                worktree_id: a.worktree_id.to_string(),
+                name: a.name.clone(),
+                archived_at: a.archived_at,
+                kind: format!("{:?}", a.kind).to_lowercase(),
+                last_prompt: a.recent_prompts.last().map(|p| p.text.clone()),
+            })
+            .collect();
+        archived.sort_by(|a, b| b.archived_at.cmp(&a.archived_at).then_with(|| a.id.cmp(&b.id)));
         let (all_projects, all_worktrees, all_agents) = tree.refs();
         let groups = self
             .groups
@@ -783,7 +797,7 @@ impl Hub {
                 }
             })
             .collect();
-        View { connected: tree.connected, projects, worktrees, agents, groups }
+        View { connected: tree.connected, projects, worktrees, agents, archived, groups }
     }
 }
 
@@ -793,7 +807,21 @@ pub struct View {
     projects: Vec<ProjectView>,
     worktrees: Vec<WorktreeView>,
     agents: Vec<AgentView>,
+    /// Archived sessions, newest first: off the map, but nebula keeps them
+    /// to restore or delete.
+    archived: Vec<ArchivedView>,
     groups: Vec<GroupView>,
+}
+
+#[derive(Serialize)]
+struct ArchivedView {
+    id: String,
+    worktree_id: String,
+    name: String,
+    /// Epoch ms; 0 when nebula didn't record it.
+    archived_at: i64,
+    kind: String,
+    last_prompt: Option<String>,
 }
 
 #[derive(Serialize)]

@@ -9,6 +9,7 @@ import { statusLook, useNow } from "../components/ui";
 import { ChangeList, PrCard, useWorktreeChanges, type Scope } from "../pages/Changes";
 import { Chat, useScreen } from "../pages/Session";
 import { codeUrl } from "../code/url";
+import { ArchivedList, archivable, archiveAll } from "./Archived";
 import { AddProjectPanel, NewSessionPanel, Plus, ProjectPanel, useAgentActions, useWorktreeDelete, type Made } from "./Actions";
 import { Dot, HEAT_LOOK, type Selection } from "./District";
 import { GroupPanel, NewGroupPanel } from "./GroupPanel";
@@ -72,7 +73,7 @@ export function Inspector({
       {selection.kind === "agent" && agent && worktree ? (
         <AgentPanel key={agent.id} tree={tree} agent={agent} worktree={worktree} onSelect={onSelect} onClose={onClose} />
       ) : selection.kind === "worktree" && worktree ? (
-        <WorktreePanel key={worktree.id} tree={tree} worktree={worktree} onSelect={onSelect} onClose={onClose} />
+        <WorktreePanel key={worktree.id} tree={tree} worktree={worktree} onSelect={onSelect} onCreated={onCreated} onClose={onClose} />
       ) : selection.kind === "project" && project ? (
         <ProjectPanel
           key={project.id}
@@ -331,18 +332,22 @@ function WorktreePanel({
   tree,
   worktree,
   onSelect,
+  onCreated,
   onClose,
 }: {
   tree: Tree;
   worktree: Worktree;
   onSelect: (sel: Selection) => void;
+  onCreated: (made: Made) => void;
   onClose: () => void;
 }) {
   const now = useNow();
+  const [error, setError] = useState<string | null>(null);
   const project = tree.projects.find((p) => p.id === worktree.project_id);
   const agents = tree.agents.filter((a) => a.worktree_id === worktree.id).sort((a, b) => a.id.localeCompare(b.id));
   const remove = useWorktreeDelete(worktree, agents.length, () => onSelect({ kind: "project", id: worktree.project_id }));
   const newHere = () => onSelect({ kind: "new", worktree: worktree.id });
+  const done = archivable(agents);
   return (
     <>
       <PanelHeader
@@ -360,6 +365,14 @@ function WorktreePanel({
               label="Branch actions"
               items={[
                 { label: "New session here", keys: "N", onClick: newHere },
+                done.length > 0 && {
+                  label: done.length === agents.length ? "Archive all its sessions" : `Archive ${done.length} finished session${done.length === 1 ? "" : "s"}`,
+                  hint: done.length < agents.length ? "Leaves the ones working or waiting on you" : "Restore them from Archived, below",
+                  onClick: () => {
+                    setError(null);
+                    archiveAll(done.map((a) => a.id)).catch((e) => setError(errorText(e)));
+                  },
+                },
                 !worktree.is_main && {
                   label: "Delete worktree…",
                   hint: "Checks for unsaved work first",
@@ -373,6 +386,11 @@ function WorktreePanel({
         onClose={onClose}
       />
       {remove.strip}
+      {error && (
+        <button onClick={() => setError(null)} className="border-b border-red/30 bg-red/10 px-4 py-2 text-left text-sm text-red">
+          {error}
+        </button>
+      )}
       <div className="max-h-[45%] shrink-0 divide-y divide-line overflow-y-auto border-b border-line">
         {agents.map((a) => {
           const heat = heatOf(a);
@@ -391,6 +409,7 @@ function WorktreePanel({
           <Plus className="size-3.5" />
           {agents.length ? "New session here" : "No sessions yet: start one"}
         </button>
+        <ArchivedList tree={tree} worktreeIds={[worktree.id]} onRestored={(id) => onCreated({ kind: "agent", id })} />
       </div>
       <ChangesPane worktree={worktree} refresh={agents.map((a) => a.status).join()} />
     </>
