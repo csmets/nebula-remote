@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import Markdown from "react-markdown";
+import rehypeRaw from "rehype-raw";
+import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { ago, api, errorText, projectsByActivity, type Agent, type Changes, type FileDiff, type OpenPr, type PrDetail, type PrList, type Tree } from "../api";
@@ -380,7 +382,7 @@ export function PullRequestPage() {
 
             <StartReview pr={pr} projectId={projectId} taken={agents.map((a) => a.name)} onStarted={(id) => navigate(fromMap ? `/map?agent=${id}` : `/s/${id}`)} />
 
-            {detail?.body.trim() && <Description body={detail.body} />}
+            {detail?.body.trim() && <Description body={detail.body} image={(src) => `/api/projects/${projectId}/prs/${pr.number}/image?src=${encodeURIComponent(src)}`} />}
 
             {diffError && <p className="rounded-lg bg-red/10 p-3 text-sm text-red">Couldn't get the diff: {diffError}</p>}
             {!files && !diffError && <p className="py-4 text-center text-sm text-muted">Loading the diff…</p>}
@@ -491,8 +493,13 @@ function StartReview({
   );
 }
 
-/** The pull request's description, folded when long. */
-function Description({ body }: { body: string }) {
+// GitHub's own hosts: on a private repo they serve images only to someone
+// signed in to GitHub, so the server fetches them with the PC's login.
+const GITHUB_IMAGE = /^https:\/\/(github\.com|raw\.githubusercontent\.com)\//;
+
+/** The pull request's description, folded when long. Its HTML (GitHub's
+ * editor writes `<img>` tags) is kept, sanitized as GitHub does. */
+function Description({ body, image }: { body: string; image: (src: string) => string }) {
   const long = body.length > 600 || body.split("\n").length > 14;
   const [open, setOpen] = useState(false);
   return (
@@ -500,7 +507,16 @@ function Description({ body }: { body: string }) {
       <h2 className="mb-2 text-xs font-semibold tracking-wide text-muted uppercase">Description</h2>
       <div className="relative overflow-hidden rounded-xl border border-line bg-surface">
         <div className={`md overflow-x-auto p-4 text-sm ${long && !open ? "max-h-72 overflow-y-hidden" : ""}`}>
-          <Markdown remarkPlugins={[remarkGfm]} components={{ a: (props) => <a {...props} target="_blank" rel="noreferrer" /> }}>
+          <Markdown
+            remarkPlugins={[remarkGfm]}
+            rehypePlugins={[rehypeRaw, rehypeSanitize]}
+            components={{
+              a: ({ node: _, ...props }) => <a {...props} target="_blank" rel="noreferrer" />,
+              img: ({ node: _, src, ...props }) => (
+                <img {...props} src={typeof src === "string" && GITHUB_IMAGE.test(src) ? image(src) : src} loading="lazy" />
+              ),
+            }}
+          >
             {body}
           </Markdown>
         </div>

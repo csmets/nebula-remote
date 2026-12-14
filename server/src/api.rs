@@ -66,6 +66,7 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/projects/{id}/prs", get(project_prs))
         .route("/projects/{id}/prs/{number}", get(project_pr))
         .route("/projects/{id}/prs/{number}/diff", get(project_pr_diff))
+        .route("/projects/{id}/prs/{number}/image", get(project_pr_image))
         .route("/projects/{id}/prs/{number}/session", post(new_pr_session))
         .route("/worktrees", post(new_worktree))
         .route("/worktrees/{id}/check", get(check_worktree))
@@ -867,6 +868,35 @@ async fn project_pr_diff(
 ) -> ApiResult<Json<Vec<changes::FileDiff>>> {
     let (_, repo) = project_repo(&state, id)?;
     Ok(Json(crate::prs::diff(&repo, number).await.map_err(github_failed)?))
+}
+
+#[derive(Deserialize)]
+struct ImageQuery {
+    /// The image's address, as the description has it.
+    src: String,
+}
+
+/// An image in a pull request's description, fetched with the PC's GitHub
+/// login since the phone has none. Never run as a page: an SVG opened on
+/// its own is sandboxed.
+async fn project_pr_image(
+    State(state): State<AppState>,
+    Path((id, number)): Path<(String, u64)>,
+    Query(query): Query<ImageQuery>,
+) -> ApiResult<Response> {
+    let (_, repo) = project_repo(&state, id)?;
+    let image = crate::prs::image(&repo, number, &query.src).await.map_err(github_failed)?;
+    let content_type = HeaderValue::from_str(&image.content_type).map_err(failed)?;
+    let mut res = ([(header::CONTENT_TYPE, content_type)], image.bytes).into_response();
+    let h = res.headers_mut();
+    // A file at a commit, or an upload, never changes under its address.
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=86400"));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"),
+    );
+    Ok(res)
 }
 
 /// A session reviewing a pull request, in the worktree nebula keeps on its
