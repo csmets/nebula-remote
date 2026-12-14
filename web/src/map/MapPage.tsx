@@ -8,7 +8,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { api, type Tree } from "../api";
 import { useStoredWidth } from "../components/resize";
 import { useNow } from "../components/ui";
@@ -224,6 +224,17 @@ export function MapPage() {
       fitAll(false);
     }
   }, [positions, nodes.length, fitAll]);
+
+  // `?agent=<id>`: open on that session (one just started elsewhere), once
+  // the tree has it.
+  const [params, setParams] = useSearchParams();
+  const arriving = params.get("agent");
+  useEffect(() => {
+    if (!arriving || !positions || !tree?.agents.some((a) => a.id === arriving)) return;
+    framed.current = true;
+    focusAgent(arriving);
+    setParams({}, { replace: true });
+  }, [arriving, positions, tree, focusAgent, setParams]);
 
   /** `.` and `,`: the next session that wants you, or of one heat. */
   const jump = useCallback(
@@ -603,6 +614,9 @@ function Hud({
         </svg>
         <Kbd>/</Kbd>
       </button>
+      <Link to="/prs?from=map" className="rounded-lg px-2 py-1 text-sm text-muted hover:bg-surface-2" title="Open pull requests, to review">
+        Pull requests
+      </Link>
       <Link to="/" className="rounded-lg px-2 py-1 text-sm text-muted hover:bg-surface-2" title="The phone view">
         Inbox
       </Link>

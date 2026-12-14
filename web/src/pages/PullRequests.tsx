@@ -47,6 +47,14 @@ function since(iso: string, now: number) {
 
 type Filter = "asked" | "all" | "mine";
 
+/** Opened from the map (`?from=map`): back goes there, and a new session
+ * opens there. Carried along as a query so a reload keeps it. */
+function useFromMap() {
+  const [params] = useSearchParams();
+  const fromMap = params.get("from") === "map";
+  return { fromMap, suffix: (sep: "?" | "&") => (fromMap ? `${sep}from=map` : "") };
+}
+
 /** The open pull requests on a project's GitHub repo. */
 export function PullRequests() {
   const { tree } = useLive();
@@ -55,6 +63,7 @@ export function PullRequests() {
   const asked = params.get("project") ?? remembered();
   const projectId = projects.find((p) => p.id === asked)?.id ?? projects[0]?.id ?? "";
 
+  const { fromMap, suffix } = useFromMap();
   const [list, setList] = useState<PrList | null>(() => lists.get(projectId) ?? null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -92,7 +101,7 @@ export function PullRequests() {
   return (
     <>
       <Header
-        back
+        back={fromMap ? "/map" : true}
         title={<span className="text-lg font-semibold">Pull requests</span>}
         right={<RefreshButton busy={busy} onClick={load} />}
       />
@@ -104,7 +113,7 @@ export function PullRequests() {
             value={projectId}
             onChange={(e) => {
               setFilter(null);
-              setParams({ project: e.target.value }, { replace: true });
+              setParams({ project: e.target.value, ...(fromMap ? { from: "map" } : {}) }, { replace: true });
             }}
             aria-label="Project"
           >
@@ -136,7 +145,7 @@ export function PullRequests() {
         {list && (
           <div className="space-y-2">
             {prs.map((pr) => (
-              <PrRow key={pr.number} pr={pr} projectId={projectId} tree={tree} />
+              <PrRow key={pr.number} pr={pr} projectId={projectId} tree={tree} href={`/prs/${projectId}/${pr.number}${suffix("?")}`} />
             ))}
           </div>
         )}
@@ -160,12 +169,12 @@ function RefreshButton({ busy, onClick }: { busy: boolean; onClick: () => void }
   );
 }
 
-function PrRow({ pr, projectId, tree }: { pr: OpenPr; projectId: string; tree: Tree | null }) {
+function PrRow({ pr, projectId, tree, href }: { pr: OpenPr; projectId: string; tree: Tree | null; href: string }) {
   const now = useNow();
   const { agents } = sessionsOn(tree, projectId, pr.head);
   return (
     <Link
-      to={`/prs/${projectId}/${pr.number}`}
+      to={href}
       className={`block rounded-xl border border-l-4 border-line bg-surface p-3 active:bg-surface-2 ${pr.requested === "you" && !pr.mine ? "border-l-accent" : ""}`}
     >
       <div className="flex items-baseline gap-2">
@@ -267,6 +276,7 @@ export function PullRequestPage() {
   const { tree } = useLive();
   const navigate = useNavigate();
   const now = useNow();
+  const { fromMap, suffix } = useFromMap();
   const key = `${projectId}/${number}`;
   const project = tree?.projects.find((p) => p.id === projectId);
   // The list's row shows at once; the full answer fills in behind it.
@@ -304,7 +314,7 @@ export function PullRequestPage() {
   return (
     <>
       <Header
-        back={`/prs?project=${projectId}`}
+        back={`/prs?project=${projectId}${suffix("&")}`}
         title={
           <div className="min-w-0">
             <div className="truncate font-semibold">#{number}</div>
@@ -358,7 +368,7 @@ export function PullRequestPage() {
                 </div>
                 <div className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
                   {agents.map((a) => (
-                    <Link key={a.id} to={`/s/${a.id}`} className="flex items-center gap-2 px-3 py-2.5 active:bg-surface-2">
+                    <Link key={a.id} to={fromMap ? `/map?agent=${a.id}` : `/s/${a.id}`} className="flex items-center gap-2 px-3 py-2.5 active:bg-surface-2">
                       <StatusDot agent={a} />
                       <span className="min-w-0 flex-1 truncate text-sm">{a.name}</span>
                       <span className="shrink-0 text-xs text-muted">{ago(a.status_changed_at, now)}</span>
@@ -368,7 +378,7 @@ export function PullRequestPage() {
               </section>
             )}
 
-            <StartReview pr={pr} projectId={projectId} taken={agents.map((a) => a.name)} onStarted={(id) => navigate(`/s/${id}`)} />
+            <StartReview pr={pr} projectId={projectId} taken={agents.map((a) => a.name)} onStarted={(id) => navigate(fromMap ? `/map?agent=${id}` : `/s/${id}`)} />
 
             {detail?.body.trim() && <Description body={detail.body} />}
 
