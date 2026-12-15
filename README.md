@@ -59,7 +59,21 @@ rename, mute or remove a project. Archiving can be undone from the toast.
 Archived sessions are listed under **Archived** in a branch's or project's
 panel, where you can restore them or delete them for good.
 
-## How it works
+## Notes
+
+Each project keeps notes: things to do next, jotted down on the phone while
+you're away and there at the PC when you're back. The notes button at the
+top of the inbox opens the project you last wrote in (switch projects from
+the title); on the map they're the project panel's **Notes** tab. Each note
+is a task item: tick it off and it moves under **Done**. Tap a note to edit
+it. If it changed on the other screen meanwhile, you see both and choose.
+
+Select some of a note's text and tap **Start a session on …** (or **Start
+session** for the whole note). The new-session form opens with that text as
+the task, so you can still pick the branch and agent and edit the task
+before starting. The session is then listed on the note; tap it to open.
+Notes are kept on the PC, in `~/.local/share/nebula-remote/notes/`.
+
 
 On a session's **Changes** (or the map's changes pane), **Draw a diagram**
 asks Claude Code, run headless on the PC in that worktree with read-only

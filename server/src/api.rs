@@ -5,6 +5,7 @@ use crate::auth::{Auth, Device, COOKIE};
 use crate::changes::{self, Scope};
 use crate::discussion::{self, Author, Discussion, Opening, Thread};
 use crate::hub::Hub;
+use crate::notes;
 use crate::notify::{Notifier, Payload, Subscription};
 use crate::prefs::Prefs;
 use crate::presence::Desk;
@@ -66,6 +67,9 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/projects/candidates", get(project_candidates))
         .route("/projects/{id}/rename", post(rename_project))
         .route("/projects/{id}/remove", post(remove_project))
+        .route("/projects/{id}/notes", get(project_notes).post(add_note))
+        .route("/projects/{id}/notes/{note}", post(edit_note))
+        .route("/projects/{id}/notes/{note}/delete", post(delete_note))
         .route("/projects/{id}/prs", get(project_prs))
         .route("/projects/{id}/prs/{number}", get(project_pr))
         .route("/projects/{id}/prs/{number}/diff", get(project_pr_diff))
@@ -506,10 +510,27 @@ async fn launch_options() -> Json<launch::Options> {
     Json(launch::options())
 }
 
-async fn new_session(State(state): State<AppState>, Json(body): Json<launch::NewSession>) -> ApiResult<Json<launch::Started>> {
+#[derive(Deserialize)]
+struct NewSessionBody {
+    #[serde(flatten)]
+    session: launch::NewSession,
+    /// The project's note it was started from, to keep on that note.
+    #[serde(default)]
+    note: Option<String>,
+}
+
+async fn new_session(State(state): State<AppState>, Json(NewSessionBody { session: body, note }): Json<NewSessionBody>) -> ApiResult<Json<launch::Started>> {
     if !state.hub.has_project(&ProjectId::from(body.project_id.clone())) {
         return Err((StatusCode::NOT_FOUND, "no such project".into()));
     }
+    // Checked before starting, so a stale note doesn't leave a session that
+    // looks like it failed.
+    if let Some(note) = &note {
+        if !notes::exists(&body.project_id, note) {
+            return Err((StatusCode::CONFLICT, "that note was deleted".into()));
+        }
+    }
+    let project = body.project_id.clone();
     if let launch::Place::Worktree { id } = &body.place {
         let worktree = state.hub.worktree(&WorktreeId::from(id.clone()));
         if worktree.is_none_or(|w| w.project_id.as_str() != body.project_id) {
@@ -519,6 +540,13 @@ async fn new_session(State(state): State<AppState>, Json(body): Json<launch::New
     let hub = state.hub.clone();
     let started = launch::start(body, |w| hub.names_in(w)).await.map_err(action_failed)?;
     tracing::info!(agent = %started.agent_id, "started a session");
+    if let Some(note) = note {
+        // The session is running either way; a note deleted meanwhile only
+        // misses the link.
+        if let Err(e) = notes::link(&project, &note, &started.agent_id) {
+            tracing::warn!(%note, "couldn't keep the session on its note: {e:#}");
+        }
+    }
     Ok(Json(started))
 }
 
@@ -891,6 +919,38 @@ async fn map_layout() -> Json<serde_json::Value> {
 
 async fn save_map_layout(Json(layout): Json<serde_json::Value>) -> ApiResult<StatusCode> {
     crate::map::save_layout(&layout).map_err(action_failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// -- notes --
+
+async fn project_notes(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<notes::Notes>> {
+    let id = known_project(&state, id)?;
+    Ok(Json(notes::load(id.as_str()).map_err(action_failed)?))
+}
+
+#[derive(Deserialize)]
+struct NewNote {
+    text: String,
+}
+
+async fn add_note(State(state): State<AppState>, Path(id): Path<String>, Json(body): Json<NewNote>) -> ApiResult<Json<notes::Note>> {
+    let id = known_project(&state, id)?;
+    Ok(Json(notes::add(id.as_str(), &body.text).map_err(action_failed)?))
+}
+
+async fn edit_note(
+    State(state): State<AppState>,
+    Path((id, note)): Path<(String, String)>,
+    Json(edit): Json<notes::Edit>,
+) -> ApiResult<Json<notes::Note>> {
+    let id = known_project(&state, id)?;
+    Ok(Json(notes::edit(id.as_str(), &note, edit).map_err(action_failed)?))
+}
+
+async fn delete_note(State(state): State<AppState>, Path((id, note)): Path<(String, String)>) -> ApiResult<StatusCode> {
+    let id = known_project(&state, id)?;
+    notes::remove(id.as_str(), &note).map_err(action_failed)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

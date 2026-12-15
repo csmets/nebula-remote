@@ -197,6 +197,25 @@ export interface Group {
   workers: string[];
 }
 
+/** Something to do or remember in a project, kept as a task item. */
+export interface Note {
+  id: string;
+  /** Plain text, as typed. */
+  text: string;
+  done: boolean;
+  created_at: number;
+  /** When its text last changed: an edit sends the one it was made on. */
+  updated_at: number;
+  /** Sessions started from it, oldest first. */
+  sessions: string[];
+}
+
+export interface Notes {
+  /** Oldest first. */
+  notes: Note[];
+  version: number;
+}
+
 /** A session archived in nebula: off the map, kept to restore or delete. */
 export interface ArchivedAgent {
   id: string;

@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { api, errorText, projectsByActivity } from "../api";
 import { AgentFields, useAgentChoice } from "../components/agent";
 import { field, Label, Segmented } from "../components/form";
 import { Header } from "../components/ui";
+import type { FromNote } from "../notes/Notes";
 import { useLive } from "../tree";
 
 type Where = "main" | "existing" | "new";
@@ -11,6 +12,7 @@ type Where = "main" | "existing" | "new";
 export function NewSession() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
+  const fromNote = (useLocation().state as { fromNote?: FromNote } | null)?.fromNote;
   return (
     <>
       <Header back title={<span className="text-lg font-semibold">New session</span>} />
@@ -18,6 +20,7 @@ export function NewSession() {
         <NewSessionForm
           initialProject={params.get("project") ?? undefined}
           initialWorktree={params.get("worktree") ?? undefined}
+          fromNote={fromNote}
           onStarted={(id) => navigate(`/s/${id}`, { replace: true })}
         />
       </div>
@@ -33,9 +36,13 @@ export function NewSessionForm({
   onStarted,
   onAddProject,
   autoFocus,
+  fromNote,
 }: {
   initialProject?: string;
   initialWorktree?: string;
+  /** Started from a project's note: its text is the task, and the
+   * session is kept on the note. */
+  fromNote?: FromNote;
   onStarted: (agentId: string) => void;
   /** Adding a project in place, rather than on its own page. */
   onAddProject?: () => void;
@@ -64,7 +71,7 @@ export function NewSessionForm({
   const [worktreeId, setWorktreeId] = useState(startIn && !startIn.is_main ? startIn.id : "");
   const [branch, setBranch] = useState("");
   const [base, setBase] = useState("");
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useState(fromNote?.prompt ?? "");
   const [name, setName] = useState("");
 
   // Opened before the live tree arrived: place it once it does.
@@ -105,6 +112,8 @@ export function NewSessionForm({
           ...choice.request,
           prompt,
           name,
+          // Only a note of the project it starts in.
+          note: fromNote && fromNote.project === projectId ? fromNote.note : undefined,
         },
       });
       onStarted(started.agent_id);
@@ -196,7 +205,16 @@ export function NewSessionForm({
 
         <AgentFields choice={choice} />
 
-        <Label title="Task" hint={chosenPreset?.skip_task ? "Optional with this preset." : "Leave empty to start an idle session."}>
+        <Label
+          title="Task"
+          hint={
+            fromNote && fromNote.project === projectId
+              ? "From a note: the session will be listed on it."
+              : chosenPreset?.skip_task
+                ? "Optional with this preset."
+                : "Leave empty to start an idle session."
+          }
+        >
           <textarea
             className="min-h-36 w-full rounded-lg border border-line bg-surface px-3 py-2.5 text-[15px] outline-none focus:border-accent"
             value={prompt}
