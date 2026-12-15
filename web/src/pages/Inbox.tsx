@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { ago, etaOf, placeOf, type Agent, type Tree } from "../api";
 import { BellIcon, Button, GearLink, Header, IssuesLink, MapLink, NotesLink, ProjectsLink, PullRequestsLink, StatusDot, statusLook, useNow } from "../components/ui";
 import { DoneSection } from "../outcome/OutcomeCard";
+import { DecisionsLink } from "../decisions/Decisions";
 import { enablePush, pushState, type PushState } from "../push";
 import { useLive } from "../tree";
 import { TidyLink } from "../tidy/Tidy";
@@ -48,6 +49,7 @@ export function Inbox() {
 function HeaderLinks() {
   return (
     <div className="flex">
+      <DecisionsLink />
       <MapLink />
       <NotesLink />
       <IssuesLink />

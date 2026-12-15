@@ -111,6 +111,7 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/push/test", post(test_push))
         .merge(crate::outcome::routes())
         .merge(crate::tidy::routes())
+        .merge(crate::decisions::routes())
         .route_layer(middleware::from_fn_with_state(state.clone(), require_device));
     let api = Router::new()
         .route("/health", get(|| async { "ok" }))

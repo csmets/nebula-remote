@@ -24,6 +24,7 @@ import { Inspector, PANEL_DEFAULT, panelWidthFor } from "./Inspector";
 import { Menu } from "./panel";
 import { bounds, GROUP_HEAD, groupFrame, layoutDistrict, packGroup, placeBeside, placeMissing, spreadGroup, type Positions, type Rect } from "./layout";
 import { attentionOrder, buildGroups, buildModel, groupOfOrchestrator, heatOf, HEAT_RANK, type Heat } from "./model";
+import { DecisionsMapLink } from "../decisions/Decisions";
 
 /** The inspector's margins, kept clear with it when framing things. */
 const PANEL_MARGIN = 24;
@@ -968,6 +969,7 @@ function Hud({
       <Link to="/tidy?from=map" className="rounded-lg px-2 py-1 text-sm text-muted hover:bg-surface-2" title="Archive what's done with, and clean up merged worktrees">
         Tidy
       </Link>
+      <DecisionsMapLink />
       <Link to="/" className="rounded-lg px-2 py-1 text-sm text-muted hover:bg-surface-2" title="The phone view">
         Inbox
       </Link>
