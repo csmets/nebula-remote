@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { ago, api, errorText, type Changes, type FileDiff, type PullRequest } from "../api";
 import { Segmented } from "../components/form";
 import { SessionMenu, SessionTabs, SessionTitle } from "../components/session";
 import { Header, useNow } from "../components/ui";
+import { filesIn, folderTree, foldersIn, type Folder } from "../code/changetree";
+import { Icon, ICONS, ReviewedBox, ReviewProgress } from "../code/parts";
+import { isReviewed, markReviewed, useReview } from "../code/review";
 import { codeUrl } from "../code/url";
 import { useLive } from "../tree";
 
@@ -77,7 +80,7 @@ export function ChangesPage() {
         )}
         {error && <p className="rounded-lg bg-red/10 p-3 text-sm text-red">{error}</p>}
         {changes && worktree && (
-          <ChangeList changes={changes} scope={scope!} onOpenFile={(path, line) => navigate(codeUrl(worktree.id, { file: path, line, agent: id }))} />
+          <ChangeList worktreeId={worktree.id} changes={changes} scope={scope!} onOpenFile={(path, line) => navigate(codeUrl(worktree.id, { file: path, line, agent: id }))} />
         )}
         {!changes && !error && <p className="py-8 text-center text-sm text-muted">Loading…</p>}
       </main>
@@ -181,11 +184,32 @@ const REVIEW: Record<NonNullable<PullRequest["review"]>, [string, string]> = {
 /** Opens a changed file in the editor on the PC, at a line when given. */
 export type OpenFile = (path: string, line?: number) => void;
 
-export function ChangeList({ changes, scope, onOpenFile }: { changes: Changes; scope: Scope; onOpenFile?: OpenFile }) {
+export function ChangeList({
+  worktreeId,
+  changes,
+  scope,
+  onOpenFile,
+}: {
+  /** Where reviewed marks are kept; without one, there are none. */
+  worktreeId?: string;
+  changes: Changes;
+  scope: Scope;
+  onOpenFile?: OpenFile;
+}) {
   const now = useNow();
   const [open, setOpen] = useState<Set<string>>(new Set());
+  const [closed, setClosed] = useState<Set<string>>(new Set());
   // A new answer (another scope, a refresh) starts folded.
   useEffect(() => setOpen(new Set()), [changes]);
+  const tree = useMemo(() => folderTree(changes.files), [changes]);
+  // Reviewed marks live with the review drafted in the code view.
+  const { review, update } = useReview(worktreeId);
+  const reviewed = (f: FileDiff) => isReviewed(review, f);
+  const setReviewed = (files: FileDiff[], on: boolean) => {
+    update((r) => markReviewed(r, files, on));
+    // A file ticked off folds away.
+    if (on) setOpen((prev) => new Set([...prev].filter((p) => !files.some((f) => f.path === p))));
+  };
 
   const added = changes.files.reduce((n, f) => n + f.added, 0);
   const removed = changes.files.reduce((n, f) => n + f.removed, 0);
@@ -195,6 +219,66 @@ export function ChangeList({ changes, scope, onOpenFile }: { changes: Changes; s
     if (!next.delete(path)) next.add(path);
     setOpen(next);
   };
+  const toggleFolder = (path: string) => {
+    const next = new Set(closed);
+    if (!next.delete(path)) next.add(path);
+    setClosed(next);
+  };
+
+  const card = (f: FileDiff) => (
+    <FileCard
+      key={f.path}
+      file={f}
+      open={open.has(f.path)}
+      onToggle={() => toggle(f.path)}
+      reviewed={reviewed(f)}
+      onReviewed={worktreeId ? (on) => setReviewed([f], on) : undefined}
+      onOpenFile={onOpenFile}
+    />
+  );
+  const folderGroup = (d: Folder<FileDiff>) => {
+    const inside = filesIn(d);
+    const seen = inside.filter(reviewed).length;
+    const all = seen === inside.length;
+    const isOpen = !closed.has(d.path);
+    return (
+      <div key={d.path}>
+        <div className="flex items-center rounded-lg active:bg-surface-2">
+          <button
+            onClick={() => toggleFolder(d.path)}
+            aria-expanded={isOpen}
+            className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pl-1 text-left text-sm"
+            title={d.path}
+          >
+            <Icon d={ICONS.chevron} className={`size-3.5 shrink-0 text-muted transition-transform ${isOpen ? "rotate-90" : ""}`} />
+            <Icon d={ICONS.folder} className="size-4 shrink-0 text-muted" />
+            <span className={`min-w-0 flex-1 truncate font-mono text-[13px] ${all ? "text-muted" : ""}`}>{d.name}</span>
+            {worktreeId && (
+              <span className={`shrink-0 text-xs tabular-nums ${all ? "text-green" : "text-muted"}`}>
+                {seen}/{inside.length}
+              </span>
+            )}
+          </button>
+          {worktreeId && (
+            <ReviewedBox
+              on={all}
+              some={seen > 0}
+              onChange={(on) => setReviewed(inside, on)}
+              label={all ? `Mark ${d.name} not reviewed` : `Mark everything in ${d.name} reviewed`}
+              className="mx-1.5"
+            />
+          )}
+        </div>
+        {isOpen && (
+          <div className="mt-1 ml-2.5 space-y-2 border-l border-line pl-2.5">
+            {d.folders.map(folderGroup)}
+            {d.files.map(card)}
+          </div>
+        )}
+      </div>
+    );
+  };
+  const allFolders = foldersIn(tree);
 
   return (
     <>
@@ -237,15 +321,31 @@ export function ChangeList({ changes, scope, onOpenFile }: { changes: Changes; s
             </button>
           )}
         </div>
+        {changes.files.length > 0 && (
+          <div className="mb-2 flex items-center gap-3">
+            {worktreeId ? (
+              <ReviewProgress done={changes.files.filter(reviewed).length} total={changes.files.length} className="flex-1" />
+            ) : (
+              <div className="flex-1" />
+            )}
+            {allFolders.length > 0 && (
+              <button
+                onClick={() => setClosed(closed.size > 0 ? new Set() : new Set(allFolders))}
+                className="shrink-0 text-[11px] font-medium text-accent"
+              >
+                {closed.size > 0 ? "Open folders" : "Fold folders"}
+              </button>
+            )}
+          </div>
+        )}
         {changes.files.length === 0 ? (
           <p className="rounded-xl border border-line bg-surface p-6 text-center text-sm text-muted">
             {scope === "uncommitted" ? "Nothing uncommitted." : "No changes on this branch yet."}
           </p>
         ) : (
           <div className="space-y-2">
-            {changes.files.map((f) => (
-              <FileCard key={f.path} file={f} open={open.has(f.path)} onToggle={() => toggle(f.path)} onOpenFile={onOpenFile} />
-            ))}
+            {tree.folders.map(folderGroup)}
+            {tree.files.map(card)}
           </div>
         )}
       </section>
@@ -265,35 +365,39 @@ function FileCard({
   file,
   open,
   onToggle,
+  reviewed,
+  onReviewed,
   onOpenFile,
 }: {
   file: FileDiff;
   open: boolean;
   onToggle: () => void;
+  reviewed: boolean;
+  /** Without it, there's no box to tick. */
+  onReviewed?: (on: boolean) => void;
   onOpenFile?: OpenFile;
 }) {
-  const slash = file.path.lastIndexOf("/");
+  const name = file.path.slice(file.path.lastIndexOf("/") + 1);
   const [letter, look] = STATUS[file.status];
   const openable = Boolean(onOpenFile);
   return (
-    <div className="overflow-hidden rounded-xl border border-line bg-surface">
+    <div className={`overflow-hidden rounded-xl border border-line bg-surface ${reviewed && !open ? "opacity-70" : ""}`}>
       <div className="flex items-center">
         <button onClick={onToggle} className="flex min-w-0 flex-1 items-center gap-2 px-3 py-2.5 text-left active:bg-surface-2">
           <span className={`grid size-5 shrink-0 place-items-center rounded font-mono text-[11px] font-bold ${look}`} title={file.status}>
             {letter}
           </span>
-          <span className="min-w-0 flex-1 truncate text-sm" dir="rtl">
-            {/* rtl truncates from the left, keeping the file name in view. */}
-            <bdi>
-              {slash >= 0 && <span className="text-muted">{file.path.slice(0, slash + 1)}</span>}
-              <span className="font-medium">{file.path.slice(slash + 1)}</span>
-            </bdi>
+          <span className={`min-w-0 flex-1 truncate text-sm font-medium ${reviewed ? "text-muted" : ""}`} title={file.path}>
+            {name}
           </span>
           <span className="shrink-0 font-mono text-xs">
             {file.added > 0 && <span className="text-green">+{file.added}</span>}{" "}
             {file.removed > 0 && <span className="text-red">−{file.removed}</span>}
           </span>
         </button>
+        {onReviewed && (
+          <ReviewedBox on={reviewed} onChange={onReviewed} label={reviewed ? "Reviewed: click to undo" : "Mark reviewed"} className={openable ? "" : "mr-1.5"} />
+        )}
         {openable && (
           <button
             onClick={() => onOpenFile!(file.path)}

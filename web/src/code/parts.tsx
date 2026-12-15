@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Agent, FileDiff } from "../api";
+import { filesIn, folderTree, foldersIn, type Folder } from "./changetree";
 import { baseName, dirName, rankFiles } from "./files";
 import { lineLabel, type Review, type ReviewComment } from "./review";
 
@@ -31,6 +32,7 @@ export const ICONS = {
   folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
   file: "M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6",
   chevron: "M9 6l6 6-6 6",
+  check: "M20 6L9 17l-5-5",
   trash: "M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14",
   send: "M22 2L11 13M22 2l-7 20-4-9-9-4z",
 };
@@ -50,52 +52,197 @@ export function PathLabel({ path, className = "" }: { path: string; className?: 
   );
 }
 
-/** The changed files, as a list to step through. */
+/** A box to tick a file (or a folder's files) reviewed. */
+export function ReviewedBox({
+  on,
+  some = false,
+  onChange,
+  label,
+  className = "",
+}: {
+  on: boolean;
+  /** Some of a folder's files, not all. */
+  some?: boolean;
+  onChange: (on: boolean) => void;
+  label: string;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={on ? true : some ? "mixed" : false}
+      aria-label={label}
+      title={label}
+      onClick={(e) => {
+        e.stopPropagation();
+        onChange(!on);
+      }}
+      className={`grid shrink-0 place-items-center rounded p-1 hover:bg-surface-2 ${className}`}
+    >
+      <span
+        className={`grid size-4 place-items-center rounded border ${
+          on ? "border-green bg-green text-white" : some ? "border-green/70 text-green" : "border-muted/60 text-transparent"
+        }`}
+      >
+        {on ? <Icon d={ICONS.check} className="size-3" /> : some ? <span className="h-0.5 w-2 rounded bg-current" /> : null}
+      </span>
+    </button>
+  );
+}
+
+/** How far the review has come: reviewed files of all. */
+export function ReviewProgress({ done, total, className = "" }: { done: number; total: number; className?: string }) {
+  return (
+    <div className={`flex items-center gap-2 text-[11px] text-muted ${className}`}>
+      <div className="h-1 flex-1 overflow-hidden rounded-full bg-surface-2">
+        <div className="h-full rounded-full bg-green transition-[width]" style={{ width: `${total ? (done / total) * 100 : 0}%` }} />
+      </div>
+      <span className={`shrink-0 tabular-nums ${done === total && total > 0 ? "text-green" : ""}`}>
+        {done}/{total} reviewed
+      </span>
+    </div>
+  );
+}
+
+/** The folders holding `path`, outermost first. */
+export function foldersOf(path: string) {
+  const parts = path.split("/");
+  return parts.slice(1).map((_, i) => parts.slice(0, i + 1).join("/"));
+}
+
+/** The changed files, as folders to fold and files to tick off. */
 export function ChangedList({
   files,
   current,
   counts,
   dirty,
+  reviewed,
+  onReviewed,
   onOpen,
 }: {
   files: FileDiff[];
   current: string | null;
   counts: Map<string, number>;
   dirty: Set<string>;
+  reviewed: (f: FileDiff) => boolean;
+  onReviewed: (files: FileDiff[], on: boolean) => void;
   onOpen: (path: string) => void;
 }) {
+  const tree = useMemo(() => folderTree(files), [files]);
+  const [closed, setClosed] = useState<Set<string>>(() => new Set());
+  // The open file's folders unfold.
+  useEffect(() => {
+    if (!current) return;
+    setClosed((prev) => {
+      const shut = foldersOf(current).filter((p) => prev.has(p));
+      if (shut.length === 0) return prev;
+      const next = new Set(prev);
+      for (const p of shut) next.delete(p);
+      return next;
+    });
+  }, [current]);
+
   if (files.length === 0) return <p className="px-4 py-6 text-center text-sm text-muted">No changes here.</p>;
+
+  const done = files.filter(reviewed).length;
+  const allFolders = foldersIn(tree);
+  const toggle = (path: string) =>
+    setClosed((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(path)) next.add(path);
+      return next;
+    });
+
+  const fileRow = (f: FileDiff, depth: number) => {
+    const look = STATUS_LOOK[f.status];
+    const active = f.path === current;
+    const seen = reviewed(f);
+    return (
+      <li key={f.path} className={`flex items-center pr-1.5 ${active ? "bg-accent/15" : "hover:bg-surface-2"}`}>
+        <button
+          onClick={() => onOpen(f.path)}
+          style={{ paddingLeft: 12 + depth * 14 }}
+          className="flex min-w-0 flex-1 items-center gap-2 py-1.5 text-left text-[13px]"
+          title={f.path}
+        >
+          <span className={`w-3 shrink-0 text-center font-mono text-[11px] font-bold ${look.className}`} title={look.label}>
+            {look.letter}
+          </span>
+          <span
+            className={`min-w-0 flex-1 truncate font-medium ${f.status === "deleted" ? "line-through" : ""} ${seen ? "text-muted" : ""} ${
+              f.status === "deleted" || seen ? "opacity-70" : ""
+            }`}
+          >
+            {baseName(f.path)}
+          </span>
+          {dirty.has(f.path) && <span className="size-2 shrink-0 rounded-full bg-accent" title="Unsaved edit" />}
+          {(counts.get(f.path) ?? 0) > 0 && (
+            <span className="flex shrink-0 items-center gap-0.5 text-[11px] text-amber" title="Your comments">
+              <Icon d={ICONS.comment} className="size-3" />
+              {counts.get(f.path)}
+            </span>
+          )}
+          <span className="shrink-0 font-mono text-[11px] tabular-nums">
+            {f.added > 0 && <span className="text-green">+{f.added}</span>}
+            {f.removed > 0 && <span className="ml-1 text-red">−{f.removed}</span>}
+          </span>
+        </button>
+        <ReviewedBox on={seen} onChange={(on) => onReviewed([f], on)} label={seen ? "Reviewed: click to undo" : "Mark reviewed"} />
+      </li>
+    );
+  };
+
+  const folderRows = (folder: Folder<FileDiff>, depth: number): ReactNode[] =>
+    folder.folders.flatMap((d) => {
+      const inside = filesIn(d);
+      const seen = inside.filter(reviewed).length;
+      const isOpen = !closed.has(d.path);
+      return [
+        <li key={`d:${d.path}`} className="flex items-center pr-1.5 hover:bg-surface-2">
+          <button
+            onClick={() => toggle(d.path)}
+            style={{ paddingLeft: 12 + depth * 14 }}
+            className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 text-left text-[13px]"
+            title={d.path}
+            aria-expanded={isOpen}
+          >
+            <Icon d={ICONS.chevron} className={`size-3 shrink-0 text-muted transition-transform ${isOpen ? "rotate-90" : ""}`} />
+            <Icon d={ICONS.folder} className="size-3.5 shrink-0 text-muted" />
+            <span className={`min-w-0 flex-1 truncate ${seen === inside.length ? "text-muted" : ""}`}>{d.name}</span>
+            <span className={`shrink-0 text-[11px] tabular-nums ${seen === inside.length ? "text-green" : "text-muted"}`}>
+              {seen}/{inside.length}
+            </span>
+          </button>
+          <ReviewedBox
+            on={seen === inside.length}
+            some={seen > 0}
+            onChange={(on) => onReviewed(inside, on)}
+            label={seen === inside.length ? `Mark ${d.name} not reviewed` : `Mark everything in ${d.name} reviewed`}
+          />
+        </li>,
+        ...(isOpen ? [...folderRows(d, depth + 1), ...d.files.map((f) => fileRow(f, depth + 1))] : []),
+      ];
+    });
+
   return (
-    <ul className="py-1">
-      {files.map((f) => {
-        const look = STATUS_LOOK[f.status];
-        const active = f.path === current;
-        return (
-          <li key={f.path}>
-            <button
-              onClick={() => onOpen(f.path)}
-              className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] ${active ? "bg-accent/15" : "hover:bg-surface-2"}`}
-            >
-              <span className={`w-3 shrink-0 text-center font-mono text-[11px] font-bold ${look.className}`} title={look.label}>
-                {look.letter}
-              </span>
-              <PathLabel path={f.path} className={`flex-1 ${f.status === "deleted" ? "line-through opacity-70" : ""}`} />
-              {dirty.has(f.path) && <span className="size-2 shrink-0 rounded-full bg-accent" title="Unsaved edit" />}
-              {(counts.get(f.path) ?? 0) > 0 && (
-                <span className="flex shrink-0 items-center gap-0.5 text-[11px] text-amber" title="Your comments">
-                  <Icon d={ICONS.comment} className="size-3" />
-                  {counts.get(f.path)}
-                </span>
-              )}
-              <span className="shrink-0 font-mono text-[11px] tabular-nums">
-                {f.added > 0 && <span className="text-green">+{f.added}</span>}
-                {f.removed > 0 && <span className="ml-1 text-red">−{f.removed}</span>}
-              </span>
-            </button>
-          </li>
-        );
-      })}
-    </ul>
+    <div className="py-1">
+      <div className="flex items-center gap-3 px-3 pt-1 pb-1.5">
+        <ReviewProgress done={done} total={files.length} className="flex-1" />
+        {allFolders.length > 0 && (
+          <button
+            onClick={() => setClosed(closed.size > 0 ? new Set() : new Set(allFolders))}
+            className="shrink-0 text-[11px] font-medium text-accent hover:underline"
+          >
+            {closed.size > 0 ? "Expand all" : "Collapse all"}
+          </button>
+        )}
+      </div>
+      <ul>
+        {folderRows(tree, 0)}
+        {tree.files.map((f) => fileRow(f, 0))}
+      </ul>
+    </div>
   );
 }
 

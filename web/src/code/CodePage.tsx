@@ -2,15 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import Markdown from "react-markdown";
 import { Link, useParams, useSearchParams } from "react-router";
 import remarkGfm from "remark-gfm";
-import { api, ApiError, errorText, type Agent, type Changes, type LaunchOptions } from "../api";
+import { api, ApiError, errorText, type Agent, type Changes, type FileDiff, type LaunchOptions } from "../api";
 import { ResizeHandle, useStoredWidth, useViewportWidth } from "../components/resize";
 import { ChatPane } from "../map/Inspector";
 import type { Scope } from "../pages/Changes";
 import { useLive } from "../tree";
 import { CodeEditor, type Composing, type EditorHandlers, type Jump, type Mark } from "./Editor";
 import { fileUrl, isImage, isMarkdown, listFiles, loadFile, openInEditor, saveFile, type Listing, type Loaded } from "./files";
-import { ChangedList, FileTree, Icon, ICONS, PathLabel, QuickOpen, ReviewPanel, STATUS_LOOK } from "./parts";
-import { formatReview, newId, reanchor, useReview, type ReviewComment } from "./review";
+import { filesIn, folderTree } from "./changetree";
+import { ChangedList, FileTree, Icon, ICONS, PathLabel, QuickOpen, ReviewedBox, ReviewPanel, STATUS_LOOK } from "./parts";
+import { formatReview, isReviewed, markReviewed, newId, reanchor, useReview, type ReviewComment } from "./review";
 
 type Pane = "files" | "code" | "review" | "chat";
 /** The comment being written, on `file`. */
@@ -124,7 +125,8 @@ export default function CodePage() {
     return () => clearInterval(t);
   }, [loadChanges]);
   const changed = useMemo(() => new Map((changes?.files ?? []).map((f) => [f.path, f])), [changes]);
-  const changedPaths = useMemo(() => (changes?.files ?? []).map((f) => f.path), [changes]);
+  // In the order the folders show them, to step through.
+  const changedPaths = useMemo(() => filesIn(folderTree(changes?.files ?? [])).map((f) => f.path), [changes]);
   const diff = path ? changed.get(path) : undefined;
 
   const [listing, setListing] = useState<Listing | null>(null);
@@ -220,6 +222,8 @@ export default function CodePage() {
     for (const c of review.comments) m.set(c.path, (m.get(c.path) ?? 0) + 1);
     return m;
   }, [review.comments]);
+  const reviewed = useCallback((f: FileDiff) => isReviewed(review, f), [review]);
+  const setReviewed = useCallback((files: FileDiff[], on: boolean) => update((r) => markReviewed(r, files, on)), [update]);
   const fileComments = useMemo(() => review.comments.filter((c) => c.path === path), [review.comments, path]);
   const marks: Mark[] = useMemo(
     () =>
@@ -428,7 +432,7 @@ export default function CodePage() {
         });
         setParam({ agent: started.agent_id });
       }
-      update((r) => ({ comments: [], summary: "", target: r.target }));
+      update((r) => ({ ...r, comments: [], summary: "" }));
       toast(to ? `Review sent to ${to.name}` : "Started a session with your review");
       setRight("chat");
       if (!wide) setPane("chat");
@@ -597,7 +601,15 @@ export default function CodePage() {
               <div className="min-h-0 flex-1 overflow-y-auto">
                 {changesError && <p className="m-3 rounded-lg bg-red/10 p-3 text-xs text-red">{changesError}</p>}
                 {changes ? (
-                  <ChangedList files={changes.files} current={path} counts={counts} dirty={dirtyPaths} onOpen={open} />
+                  <ChangedList
+                    files={changes.files}
+                    current={path}
+                    counts={counts}
+                    dirty={dirtyPaths}
+                    reviewed={reviewed}
+                    onReviewed={setReviewed}
+                    onOpen={open}
+                  />
                 ) : (
                   !changesError && <p className="px-4 py-6 text-center text-sm text-muted">Loading…</p>
                 )}
@@ -650,6 +662,19 @@ export default function CodePage() {
                   )}
                 </div>
                 <div className="flex items-center gap-1">
+                  {diff && (
+                    <label
+                      className={`flex cursor-pointer items-center rounded-lg pr-2.5 text-xs font-medium hover:bg-surface-2 ${reviewed(diff) ? "text-green" : "text-muted hover:text-text"}`}
+                    >
+                      <ReviewedBox
+                        on={reviewed(diff)}
+                        onChange={(on) => setReviewed([diff], on)}
+                        label={reviewed(diff) ? "Reviewed: click to undo" : "Mark this file reviewed"}
+                        className="hover:bg-transparent"
+                      />
+                      Reviewed
+                    </label>
+                  )}
                   {canComment && (
                     <HeaderButton
                       onClick={() => {

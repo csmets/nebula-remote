@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { api, type FileDiff } from "../api";
 import { extOf } from "./files";
 
 /** A note on some lines of a file, for the agent to act on. */
@@ -26,9 +26,12 @@ export interface Review {
   summary: string;
   /** The session it goes to. */
   target?: string;
+  /** Files marked reviewed: each path, with what the file held then
+   * ({@link fingerprint}). Kept when the review is sent. */
+  viewed: Record<string, string>;
 }
 
-const EMPTY: Review = { comments: [], summary: "" };
+const EMPTY: Review = { comments: [], summary: "", viewed: {} };
 
 function normalize(value: unknown): Review {
   const v = (value ?? {}) as Partial<Review>;
@@ -36,13 +39,36 @@ function normalize(value: unknown): Review {
     comments: Array.isArray(v.comments) ? v.comments.filter((c) => c && typeof c.path === "string") : [],
     summary: typeof v.summary === "string" ? v.summary : "",
     target: typeof v.target === "string" ? v.target : undefined,
+    viewed: Object.fromEntries(
+      Object.entries(v.viewed && typeof v.viewed === "object" ? v.viewed : {}).filter(([, h]) => typeof h === "string"),
+    ),
   };
 }
 
 export const isEmpty = (r: Review) => r.comments.length === 0 && !r.summary.trim();
 
-/** The worktree's draft review, saved shortly after each change. */
-export function useReview(worktreeId: string) {
+/** What's saved: nothing at all drops the file on the PC. */
+const stored = (r: Review) => (isEmpty(r) && !r.target && Object.keys(r.viewed).length === 0 ? {} : r);
+
+/** What a changed file holds now. A reviewed mark holds while it's the
+ * same: once the file changes, it wants reviewing again. */
+export const fingerprint = (f: FileDiff) => f.hash || `${f.status}:${f.added}:${f.removed}`;
+
+export const isReviewed = (r: Review, f: FileDiff) => r.viewed[f.path] === fingerprint(f);
+
+/** Marks `files` reviewed, or not. */
+export function markReviewed(r: Review, files: FileDiff[], on: boolean): Review {
+  const viewed = { ...r.viewed };
+  for (const f of files) {
+    if (on) viewed[f.path] = fingerprint(f);
+    else delete viewed[f.path];
+  }
+  return { ...r, viewed };
+}
+
+/** The worktree's draft review, saved shortly after each change. With no
+ * worktree, it's kept in memory only. */
+export function useReview(worktreeId: string | undefined) {
   const [review, setReview] = useState<Review>(EMPTY);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -51,6 +77,7 @@ export function useReview(worktreeId: string) {
 
   const pull = useCallback(async () => {
     if (timer.current !== null) return; // a save is on its way: ours is newer
+    if (!worktreeId) return setLoaded(true);
     try {
       const next = normalize(await api(`/api/worktrees/${worktreeId}/review`));
       latest.current = next;
@@ -76,8 +103,9 @@ export function useReview(worktreeId: string) {
   const push = useCallback(async () => {
     timer.current = null;
     const r = latest.current;
+    if (!worktreeId) return;
     try {
-      await api(`/api/worktrees/${worktreeId}/review`, { method: "PUT", body: isEmpty(r) && !r.target ? {} : r });
+      await api(`/api/worktrees/${worktreeId}/review`, { method: "PUT", body: stored(r) });
       setError(null);
     } catch (e) {
       setError(`Couldn't save the review: ${e instanceof Error ? e.message : String(e)}`);
@@ -101,15 +129,16 @@ export function useReview(worktreeId: string) {
     const flush = () => {
       if (timer.current === null) return;
       clearTimeout(timer.current);
+      timer.current = null;
+      if (!worktreeId) return;
       const r = latest.current;
       fetch(`/api/worktrees/${worktreeId}/review`, {
         method: "PUT",
         keepalive: true,
         credentials: "same-origin",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(isEmpty(r) && !r.target ? {} : r),
+        body: JSON.stringify(stored(r)),
       }).catch(() => {});
-      timer.current = null;
     };
     window.addEventListener("pagehide", flush);
     return () => {

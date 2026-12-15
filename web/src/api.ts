@@ -46,6 +46,8 @@ export interface FileDiff {
   /** Hunks, from the first `@@`. */
   patch: string;
   truncated: boolean;
+  /** The file's bytes on disk, hashed; empty when it's gone. */
+  hash: string;
 }
 
 export interface Changes {

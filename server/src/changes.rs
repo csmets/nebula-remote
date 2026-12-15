@@ -61,6 +61,10 @@ pub struct FileDiff {
     pub patch: String,
     /// The patch was cut short, or left out for size.
     pub truncated: bool,
+    /// What the file holds on disk now, hashed (empty when it's gone, or
+    /// for a pull request's diff): how a file marked reviewed is known to
+    /// have changed since.
+    pub hash: String,
 }
 
 /// `git -C dir`, without the optional index lock: a refreshed stat cache
@@ -153,9 +157,21 @@ pub async fn read(worktree: &Path, repo: &Path, scope: Scope, configured_base: O
     let mut files = parse_patch(&tracked);
     files.extend(untracked(worktree).await?);
     fit(&mut files);
+    for file in &mut files {
+        file.hash = content_hash(&worktree.join(&file.path)).await;
+    }
     // The empty tree has no files to read back.
     let from = if head.is_none() && matches!(scope, Scope::Uncommitted) { String::new() } else { from };
     Ok(Changes { base, from, commits, files })
+}
+
+/// A short hash of a file's bytes; empty when it can't be read.
+async fn content_hash(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    match tokio::fs::read(path).await {
+        Ok(bytes) => hex::encode(&Sha256::digest(&bytes)[..8]),
+        Err(_) => String::new(),
+    }
 }
 
 /// Keeps one answer's patches under [`TOTAL_BYTES`]: files past it come
