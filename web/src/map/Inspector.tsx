@@ -6,6 +6,7 @@ import { DialogPanel } from "../components/DialogPanel";
 import { Segmented } from "../components/form";
 import { ResizeHandle } from "../components/resize";
 import { statusLook, useNow } from "../components/ui";
+import { DiagramCard } from "../code/Diagram";
 import { ChangeList, PrCard, useWorktreeChanges, type Scope } from "../pages/Changes";
 import { Chat, useScreen } from "../pages/Session";
 import { codeUrl } from "../code/url";
@@ -288,7 +289,7 @@ function StatusLine({ agent }: { agent: Agent }) {
 function ChangesPane({ worktree, agentId, refresh }: { worktree: Worktree; agentId?: string; refresh: unknown }) {
   const navigate = useNavigate();
   const [scope, setScope] = useState<Scope>(worktree.is_main ? "uncommitted" : "branch");
-  const { changes, error, busy, load, onPr } = useWorktreeChanges(worktree.id, scope);
+  const { changes, error, busy, load, onPr, base } = useWorktreeChanges(worktree.id, scope);
   useEffect(() => {
     load();
   }, [load, refresh]);
@@ -321,6 +322,7 @@ function ChangesPane({ worktree, agentId, refresh }: { worktree: Worktree; agent
         </button>
       </div>
       {error && <p className="rounded-lg bg-red/10 p-3 text-sm text-red">{error}</p>}
+      {changes && <DiagramCard worktreeId={worktree.id} scope={scope} base={base} changes={changes} onOpenFile={open} />}
       {changes && <ChangeList worktreeId={worktree.id} changes={changes} scope={scope} onOpenFile={open} />}
       {!changes && !error && <p className="py-8 text-center text-sm text-muted">Loading…</p>}
       {changes && changes.files.length > 0 && <p className="text-center text-xs text-muted">Click a line to open the file there, to read it whole and comment.</p>}

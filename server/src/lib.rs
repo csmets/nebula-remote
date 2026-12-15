@@ -4,6 +4,7 @@ pub mod cert;
 pub mod changes;
 pub mod config;
 pub mod daemon;
+pub mod diagram;
 pub mod discussion;
 pub mod hub;
 pub mod launch;

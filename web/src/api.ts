@@ -57,6 +57,20 @@ export interface Changes {
   from: string;
   commits: { sha: string; subject: string; at: number }[];
   files: FileDiff[];
+  /** What these changes hold, hashed; a worktree's only. */
+  fingerprint?: string;
+}
+
+/** Claude's explanation of a worktree's changes, with Mermaid diagrams. */
+export interface Diagram {
+  state: "running" | "done" | "failed";
+  /** The changes it was drawn from: see Changes.fingerprint. */
+  fingerprint: string;
+  started_at: number;
+  finished_at: number | null;
+  /** A summary, and ```mermaid blocks under headings. */
+  markdown: string | null;
+  error: string | null;
 }
 
 export interface PullRequest {

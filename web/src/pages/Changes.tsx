@@ -4,6 +4,7 @@ import { ago, api, errorText, type Changes, type FileDiff, type PullRequest } fr
 import { Segmented } from "../components/form";
 import { SessionMenu, SessionTabs, SessionTitle } from "../components/session";
 import { Header, useNow } from "../components/ui";
+import { DiagramCard } from "../code/Diagram";
 import { filesIn, folderTree, foldersIn, type Folder } from "../code/changetree";
 import { Icon, ICONS, ReviewedBox, ReviewProgress } from "../code/parts";
 import { isReviewed, markReviewed, useReview } from "../code/review";
@@ -20,7 +21,7 @@ export function ChangesPage() {
   const agent = tree?.agents.find((a) => a.id === id);
   const worktree = tree?.worktrees.find((w) => w.id === agent?.worktree_id);
   const [scope, setScope] = useState<Scope | null>(null);
-  const { changes, error, busy, load, onPr } = useWorktreeChanges(worktree?.id, scope);
+  const { changes, error, busy, load, onPr, base } = useWorktreeChanges(worktree?.id, scope);
 
   // A feature worktree is about its whole branch; the main checkout, about
   // what's not committed yet.
@@ -32,6 +33,8 @@ export function ChangesPage() {
   useEffect(() => {
     load();
   }, [load, agent?.status]);
+
+  const openFile: OpenFile = (path, line) => worktree && navigate(codeUrl(worktree.id, { file: path, line, agent: id }));
 
   if (tree && !agent) {
     return (
@@ -79,8 +82,9 @@ export function ChangesPage() {
           </div>
         )}
         {error && <p className="rounded-lg bg-red/10 p-3 text-sm text-red">{error}</p>}
+        {changes && worktree && scope && <DiagramCard worktreeId={worktree.id} scope={scope} base={base} changes={changes} onOpenFile={openFile} />}
         {changes && worktree && (
-          <ChangeList worktreeId={worktree.id} changes={changes} scope={scope!} onOpenFile={(path, line) => navigate(codeUrl(worktree.id, { file: path, line, agent: id }))} />
+          <ChangeList worktreeId={worktree.id} changes={changes} scope={scope!} onOpenFile={openFile} />
         )}
         {!changes && !error && <p className="py-8 text-center text-sm text-muted">Loading…</p>}
       </main>
@@ -123,7 +127,7 @@ export function useWorktreeChanges(worktreeId: string | undefined, scope: Scope 
     setPrBase(pr && (pr.state === "open" || pr.state === "draft") ? pr.base : null);
   }, []);
 
-  return { changes, error, busy, load, onPr };
+  return { changes, error, busy, load, onPr, base: prBase };
 }
 
 export function PrCard({ worktreeId, onPr }: { worktreeId: string; onPr?: (pr: PullRequest | null) => void }) {

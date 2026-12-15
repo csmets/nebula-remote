@@ -60,6 +60,30 @@ body {
 }
 
 /* Assistant replies rendered from Markdown. */
+.mermaid svg {
+  display: block;
+  margin: 0 auto;
+  height: auto;
+}
+.mermaid-full svg {
+  width: 100%;
+  max-width: none !important;
+}
+/* A box that opens its code. */
+.mermaid .linked {
+  cursor: pointer;
+}
+.mermaid .linked :is(rect, polygon, circle, ellipse, path.basic, .label-container) {
+  stroke: var(--accent) !important;
+  stroke-width: 2px !important;
+}
+.mermaid .linked:is(:hover, :focus-visible) :is(rect, polygon, circle, ellipse, path.basic, .label-container) {
+  fill: color-mix(in srgb, var(--accent) 22%, var(--surface-2)) !important;
+}
+.mermaid .linked:focus {
+  outline: none;
+}
+
 .md {
   overflow-wrap: anywhere;
   line-height: 1.5;
