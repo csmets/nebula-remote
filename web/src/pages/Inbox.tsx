@@ -4,6 +4,7 @@ import { ago, placeOf, type Agent, type Tree } from "../api";
 import { BellIcon, Button, GearLink, Header, IssuesLink, MapLink, NotesLink, ProjectsLink, PullRequestsLink, StatusDot, statusLook, useNow } from "../components/ui";
 import { enablePush, pushState, type PushState } from "../push";
 import { useLive } from "../tree";
+import { TidyLink } from "../tidy/Tidy";
 
 export function Inbox() {
   const { tree } = useLive();
@@ -110,6 +111,7 @@ function Idle({ agents, tree, now }: { agents: Agent[]; tree: Tree; now: number 
     <section>
       <h2 className="mb-2 text-xs font-semibold tracking-wide text-muted uppercase">
         Idle <span className="font-normal">{agents.length}</span>
+        <TidyLink />
       </h2>
       <div className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
         {groups.map(({ project, agents }) => (

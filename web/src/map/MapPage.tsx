@@ -952,6 +952,9 @@ function Hud({
       <Link to="/prs?from=map" className="rounded-lg px-2 py-1 text-sm text-muted hover:bg-surface-2" title="Open pull requests, to review">
         Pull requests
       </Link>
+      <Link to="/tidy?from=map" className="rounded-lg px-2 py-1 text-sm text-muted hover:bg-surface-2" title="Archive what's done with, and clean up merged worktrees">
+        Tidy
+      </Link>
       <Link to="/" className="rounded-lg px-2 py-1 text-sm text-muted hover:bg-surface-2" title="The phone view">
         Inbox
       </Link>

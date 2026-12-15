@@ -313,6 +313,7 @@ async fn serve(args: ServeArgs) -> Result<()> {
     tokio::spawn(hub.clone().run());
     tokio::spawn(hub.clone().release_held());
     tokio::spawn(hub.clone().deliver_notes());
+    tokio::spawn(nebula_remote::tidy::run());
 
     let state = AppState {
         hub,

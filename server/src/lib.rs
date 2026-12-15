@@ -20,5 +20,6 @@ pub mod presence;
 pub mod prs;
 pub mod screen;
 pub mod terminal;
+pub mod tidy;
 pub mod transcript;
 pub mod voice;
