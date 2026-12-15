@@ -1,7 +1,8 @@
 import { memo, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type { FromIssue } from "../issues/Issues";
 import type { FromNote } from "../notes/Notes";
-import { ago, type Agent } from "../api";
+import { ago, etaOf, type Agent } from "../api";
+import { HourglassIcon } from "../components/ui";
 import type { Detail } from "./camera";
 import { CARD_HEAD, HEAD, PAD, ROW_H, type CardBox, type DistrictBox, type Point } from "./layout";
 import { heatOf, type Heat, type ProjectNode } from "./model";
@@ -121,7 +122,7 @@ export const District = memo(function District({ node, box, pos, labels, ghost, 
             ))}
             {node.project.muted && <span className="rounded-full bg-surface-2 px-2 py-0.5 text-xs text-muted">muted</span>}
             {ghost && <span className="shrink-0 rounded-full bg-surface-2 px-2 py-0.5 text-xs text-muted">filtered out</span>}
-            <Counts node={node} className="ml-auto text-[15px]" />
+            <Counts node={node} now={now} className="ml-auto text-[15px]" />
             <button
               onPointerDown={(e) => e.stopPropagation()}
               onDoubleClick={(e) => e.stopPropagation()}
@@ -159,7 +160,7 @@ export const District = memo(function District({ node, box, pos, labels, ghost, 
           ),
         )}
 
-      {far && <FarLabel node={node} width={box.w} />}
+      {far && <FarLabel node={node} width={box.w} now={now} />}
     </div>
   );
 });
@@ -167,7 +168,7 @@ export const District = memo(function District({ node, box, pos, labels, ghost, 
 /** Zoomed out, the name and counts are drawn at a size that stays legible:
  * they divide by the zoom (`--k`, set on the world), up to what fits across
  * the region, so neighbours never run into each other. */
-function FarLabel({ node, width }: { node: ProjectNode; width: number }) {
+function FarLabel({ node, width, now }: { node: ProjectNode; width: number; now: number }) {
   const look = HEAT_LOOK[node.heat];
   // Semibold sans runs about 0.6em a character.
   const fits = (width - 48) / (0.6 * Math.max(4, node.project.name.length));
@@ -183,25 +184,41 @@ function FarLabel({ node, width }: { node: ProjectNode; width: number }) {
         >
           {node.project.name}
         </span>
-        <Counts node={node} style={{ fontSize: `min(calc(12px / var(--k)), ${fits * 0.75}px)` }} />
+        <Counts node={node} now={now} style={{ fontSize: `min(calc(12px / var(--k)), ${fits * 0.75}px)` }} />
       </div>
     </div>
   );
 }
 
-function Counts({ node, className = "", style }: { node: ProjectNode; className?: string; style?: CSSProperties }) {
+function Counts({ node, now, className = "", style }: { node: ProjectNode; now: number; className?: string; style?: CSSProperties }) {
   const shown = (["needs", "running", "done"] as const).filter((h) => node.counts[h] > 0);
   if (shown.length === 0) return null;
+  const busy = longRunning(node.worktrees.flatMap((w) => w.agents), now);
   return (
     <span className={`flex items-center gap-[0.8em] font-medium ${className}`} style={style}>
       {shown.map((h) => (
         <span key={h} className={`flex items-center gap-[0.35em] ${HEAT_LOOK[h].text}`}>
           <span className={`inline-block size-[0.6em] rounded-full ${HEAT_LOOK[h].dot}`} />
           {node.counts[h]}
+          {h === "running" && busy > 0 && (
+            <span className="flex items-center gap-[0.15em] opacity-80" title={busyTitle(busy)}>
+              <HourglassIcon className="size-[0.85em]" />
+              {busy}
+            </span>
+          )}
         </span>
       ))}
     </span>
   );
+}
+
+/** How many sessions are likely to keep working for a while yet. */
+export function longRunning(agents: Agent[], now: number) {
+  return agents.filter((a) => etaOf(a, now)?.long).length;
+}
+
+export function busyTitle(n: number) {
+  return n === 1 ? "1 session is likely busy for 20 minutes or more" : `${n} sessions are likely busy for 20 minutes or more`;
 }
 
 function FarCard({ card }: { card: CardBox }) {
@@ -308,6 +325,7 @@ function Row({
 }) {
   const heat = heatOf(agent);
   const stale = heat === "idle" && now - agent.status_changed_at > STALE_MS;
+  const eta = etaOf(agent, now);
   return (
     <button
       onClick={() => onSelect({ kind: "agent", id: agent.id })}
@@ -324,7 +342,20 @@ function Row({
         </div>
         {near && <div className="truncate text-[11.5px] text-muted">{agent.last_prompt ?? agent.kind}</div>}
       </div>
-      {near && <span className="shrink-0 text-[11px] text-muted">{ago(agent.status_changed_at, now)}</span>}
+      {near &&
+        (eta ? (
+          <span className={`shrink-0 text-[11px] ${eta.over ? "text-amber" : "text-muted"}`} title={eta.title}>
+            {eta.text}
+          </span>
+        ) : (
+          <span className="shrink-0 text-[11px] text-muted">{ago(agent.status_changed_at, now)}</span>
+        ))}
+      {!near && eta?.long && (
+        <span className="flex shrink-0 items-center gap-1 text-[17px] text-amber" title={eta.title}>
+          <HourglassIcon className="size-4.5" />
+          {eta.over ? eta.elapsed : eta.guess}
+        </span>
+      )}
     </button>
   );
 }

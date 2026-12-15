@@ -126,7 +126,7 @@ fn now_ms() -> i64 {
 }
 
 /// `$NEBULA_REMOTE_CLAUDE`, else whatever PATH finds.
-fn claude_command() -> PathBuf {
+pub fn claude_command() -> PathBuf {
     std::env::var_os("NEBULA_REMOTE_CLAUDE")
         .filter(|c| !c.is_empty())
         .map(PathBuf::from)
