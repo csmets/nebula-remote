@@ -4,6 +4,7 @@ use nebula_remote::api::{self, AppState};
 use nebula_remote::auth::Auth;
 use nebula_remote::cert::{self, CertPaths};
 use nebula_remote::config;
+use nebula_remote::discussion;
 use nebula_remote::groups::{self, GroupStore};
 use nebula_remote::hub::Hub;
 use nebula_remote::config::Tailnet;
@@ -51,6 +52,64 @@ enum Command {
     /// worker in one of them, and hear when it finishes. Groups themselves
     /// are made on the map.
     Group(GroupArgs),
+    /// Review threads in the code view, for an agent to run: file a
+    /// finding under the lines it's about, and answer the user's replies.
+    /// Nothing is posted to GitHub.
+    Review(ReviewArgs),
+}
+
+#[derive(clap::Args)]
+struct ReviewArgs {
+    /// The worktree's id (default: the calling session's, else the one
+    /// this runs in).
+    #[arg(long, global = true)]
+    worktree: Option<String>,
+    #[command(subcommand)]
+    command: ReviewCommand,
+}
+
+#[derive(Subcommand)]
+enum ReviewCommand {
+    /// File a finding on some lines of a file, shown under them in the code
+    /// view. The message is the words given, or what's piped in (Markdown).
+    Comment {
+        /// The file, relative to the worktree; `path:12-18` gives the lines too.
+        #[arg(long)]
+        file: String,
+        /// A line or range as the file is on disk now: `12` or `12-18`.
+        /// Without it, the comment is on the file as a whole.
+        #[arg(long)]
+        line: Option<String>,
+        /// high, medium, low, nit or question.
+        #[arg(long)]
+        severity: Option<String>,
+        /// A one-line summary.
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(trailing_var_arg = true)]
+        body: Vec<String>,
+    },
+    /// Answer in a thread. The message is the words given, or what's piped in.
+    Reply {
+        thread: String,
+        #[arg(trailing_var_arg = true)]
+        body: Vec<String>,
+    },
+    /// The open threads (with --all, the resolved ones too).
+    List {
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// One thread: its code and every message.
+    Show { thread: String },
+    /// Mark a thread resolved (or, with --reopen, open again).
+    Resolve {
+        thread: String,
+        #[arg(long)]
+        reopen: bool,
+    },
 }
 
 #[derive(clap::Args)]
@@ -193,6 +252,18 @@ async fn main() -> Result<()> {
                 }
                 GroupCommand::Adopt { session } => groups::adopt(&group, &session).await,
                 GroupCommand::Release { session } => groups::release_cli(&group, &session),
+            }
+        }
+        Command::Review(args) => {
+            let wt = args.worktree.as_deref();
+            match args.command {
+                ReviewCommand::Comment { file, line, severity, title, body } => {
+                    discussion::comment_cli(wt, discussion::NewFinding { file, lines: line, severity, title, body }).await
+                }
+                ReviewCommand::Reply { thread, body } => discussion::reply_cli(wt, &thread, &body).await,
+                ReviewCommand::List { all, json } => discussion::list_cli(wt, all, json).await,
+                ReviewCommand::Show { thread } => discussion::show_cli(wt, &thread).await,
+                ReviewCommand::Resolve { thread, reopen } => discussion::resolve_cli(wt, &thread, reopen).await,
             }
         }
     }

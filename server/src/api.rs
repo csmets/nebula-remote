@@ -3,6 +3,7 @@
 
 use crate::auth::{Auth, Device, COOKIE};
 use crate::changes::{self, Scope};
+use crate::discussion::{self, Author, Discussion, Opening, Thread};
 use crate::hub::Hub;
 use crate::notify::{Notifier, Payload, Subscription};
 use crate::prefs::Prefs;
@@ -85,6 +86,11 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
                 .layer(DefaultBodyLimit::max(crate::files::MAX_FILE_BYTES + 64 * 1024)),
         )
         .route("/worktrees/{id}/review", get(worktree_review).put(save_worktree_review))
+        .route("/worktrees/{id}/discussion", get(worktree_discussion).post(ask_in_worktree))
+        .route("/worktrees/{id}/discussion/clear", post(clear_discussion))
+        .route("/worktrees/{id}/discussion/{thread}/reply", post(reply_in_thread))
+        .route("/worktrees/{id}/discussion/{thread}/resolve", post(resolve_thread))
+        .route("/worktrees/{id}/discussion/{thread}/delete", post(delete_thread))
         .route("/map/layout", get(map_layout).post(save_map_layout))
         .route("/groups", post(new_group))
         .route("/groups/{id}", post(edit_group))
@@ -749,6 +755,133 @@ async fn save_worktree_review(
 ) -> ApiResult<StatusCode> {
     known_worktree(&state, &id)?;
     crate::files::save_review(&id, &review).map_err(action_failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// -- review threads --
+
+async fn worktree_discussion(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Discussion>> {
+    known_worktree(&state, &id)?;
+    Ok(Json(discussion::load(&id).map_err(failed)?))
+}
+
+/// The session a thread's messages go to, or why there's none.
+fn thread_recipient(state: &AppState, worktree: &str, thread: Option<&Thread>, preferred: Option<&str>) -> ApiResult<AgentId> {
+    let agents = state.hub.agents_in(&WorktreeId::from(worktree.to_string()));
+    discussion::recipient(thread, preferred, &agents)
+        .map(|a| a.id.clone())
+        .ok_or_else(|| (StatusCode::CONFLICT, "No session in this worktree to answer: start one first.".into()))
+}
+
+/// Takes a message to the agent; when it can't go, it's taken back out of
+/// the thread, so what the thread shows is what the agent got.
+async fn deliver(worktree: &str, thread: &str, message: &str, to: &AgentId, text: &str, dismiss: bool) -> ApiResult<()> {
+    if let Err(e) = screen::send_message(to, text, dismiss).await {
+        if let Err(undo) = discussion::unsend(worktree, thread, message) {
+            tracing::warn!(error = %format!("{undo:#}"), "couldn't take back an undelivered reply");
+        }
+        return Err(action_failed(e));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct Ask {
+    path: String,
+    #[serde(default)]
+    start: u32,
+    #[serde(default)]
+    end: u32,
+    #[serde(default)]
+    quote: String,
+    body: String,
+    /// The session to ask, else the worktree's latest.
+    #[serde(default)]
+    agent: Option<String>,
+    #[serde(default)]
+    dismiss: bool,
+}
+
+/// The user's question about some lines: a thread of its own, sent to
+/// a session in the worktree.
+async fn ask_in_worktree(State(state): State<AppState>, Path(id): Path<String>, Json(ask): Json<Ask>) -> ApiResult<Json<Thread>> {
+    known_worktree(&state, &id)?;
+    let to = thread_recipient(&state, &id, None, ask.agent.as_deref())?;
+    let opening = Opening {
+        path: ask.path,
+        start: ask.start,
+        end: ask.end,
+        quote: ask.quote,
+        severity: None,
+        title: None,
+        from: Author::You,
+        agent: Some(to.to_string()),
+        body: ask.body,
+    };
+    let thread = discussion::open(&id, opening).map_err(action_failed)?;
+    let first = thread.messages[0].id.clone();
+    deliver(&id, &thread.id, &first, &to, &discussion::question_message(&thread), ask.dismiss).await?;
+    Ok(Json(thread))
+}
+
+#[derive(Deserialize)]
+struct Reply {
+    body: String,
+    /// The session to send it to when the thread's own is gone.
+    #[serde(default)]
+    agent: Option<String>,
+    #[serde(default)]
+    dismiss: bool,
+}
+
+async fn reply_in_thread(
+    State(state): State<AppState>,
+    Path((id, thread)): Path<(String, String)>,
+    Json(reply): Json<Reply>,
+) -> ApiResult<Json<Thread>> {
+    known_worktree(&state, &id)?;
+    let existing = discussion::load(&id).map_err(failed)?;
+    let current = existing.threads.iter().find(|t| t.id == thread).ok_or((StatusCode::NOT_FOUND, "no such thread".into()))?;
+    let to = thread_recipient(&state, &id, Some(current), reply.agent.as_deref())?;
+    let updated = discussion::reply(&id, &thread, Author::You, None, &reply.body).map_err(action_failed)?;
+    if updated.agent.as_deref() != Some(to.as_str()) {
+        discussion::assign(&id, &thread, to.as_str()).map_err(action_failed)?;
+    }
+    let mine = updated.messages.last().map(|m| m.id.clone()).unwrap_or_default();
+    deliver(&id, &thread, &mine, &to, &discussion::reply_message(&updated, &reply.body), reply.dismiss).await?;
+    Ok(Json(updated))
+}
+
+#[derive(Deserialize)]
+struct Resolve {
+    resolved: bool,
+}
+
+async fn resolve_thread(
+    State(state): State<AppState>,
+    Path((id, thread)): Path<(String, String)>,
+    Json(body): Json<Resolve>,
+) -> ApiResult<StatusCode> {
+    known_worktree(&state, &id)?;
+    discussion::resolve(&id, &thread, body.resolved).map_err(action_failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_thread(State(state): State<AppState>, Path((id, thread)): Path<(String, String)>) -> ApiResult<StatusCode> {
+    known_worktree(&state, &id)?;
+    discussion::remove(&id, &thread).map_err(action_failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct Clear {
+    #[serde(default)]
+    resolved_only: bool,
+}
+
+async fn clear_discussion(State(state): State<AppState>, Path(id): Path<String>, Json(body): Json<Clear>) -> ApiResult<StatusCode> {
+    known_worktree(&state, &id)?;
+    discussion::clear(&id, body.resolved_only).map_err(action_failed)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

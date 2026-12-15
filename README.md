@@ -74,6 +74,31 @@ links outside the app. It uses `claude` from the service's
 PATH (or `NEBULA_REMOTE_CLAUDE`) and Sonnet (or
 `NEBULA_REMOTE_DIAGRAM_MODEL`).
 
+## Talking a review through with the agent
+
+On a pull request's page, **Review** starts an agent on the pull request's
+branch. It files each finding with `nebula-remote review comment`, and each
+one shows in the code view as a thread under the lines it's about, marked
+high, medium, low, nit or question. The **Threads** tab lists them all, file
+by file. Reply under a finding to ask why, push back, or ask for an example.
+The reply goes to the session that filed it, which answers in the same
+thread (`nebula-remote review reply`). Resolve a thread once it's settled.
+**Copy** on a message gives you its Markdown for your own review on GitHub.
+
+To ask about any code yourself, select it and choose **Ask the agent**
+instead of **Add to review**. That starts a thread of its own.
+
+Threads are kept on the PC, in `~/.local/share/nebula-remote/discussions/`.
+Nothing is posted to GitHub. The first time an agent runs
+`nebula-remote review`, Claude asks permission. Allow it for the session, or
+add `Bash(nebula-remote review:*)` to your Claude settings.
+
+| | |
+|---|---|
+| `nebula-remote review comment --file <path> --line 12-18 --severity high --title "…"` | File a finding (the message comes from the arguments or stdin) |
+| `nebula-remote review reply <thread>` | Answer in a thread |
+| `nebula-remote review list` / `show <thread>` / `resolve <thread>` | What's open, one whole thread, settle one |
+
 ## Groups
 
 Some features span several repos: an API and its web app, a library and the
