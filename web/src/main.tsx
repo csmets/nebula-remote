@@ -4,6 +4,7 @@ import { BrowserRouter, Navigate, Route, Routes, useNavigate } from "react-route
 import { api, ApiError } from "./api";
 import { Button } from "./components/ui";
 import { ChangesPage } from "./pages/Changes";
+import { DecisionsPage } from "./decisions/Decisions";
 import { MapPage } from "./map/MapPage";
 import { Inbox } from "./pages/Inbox";
 import { IssuePage, IssuesPage } from "./issues/Issues";
@@ -96,6 +97,7 @@ function App() {
         <Route path="/issues/:projectId/:number" element={<IssuePage />} />
         <Route path="/prs" element={<PullRequests />} />
         <Route path="/prs/:projectId/:number" element={<PullRequestPage />} />
+        <Route path="/decisions" element={<DecisionsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </TreeProvider>

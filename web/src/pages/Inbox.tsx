@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { ago, placeOf, type Agent, type Tree } from "../api";
 import { BellIcon, Button, GearLink, Header, IssuesLink, MapLink, NotesLink, ProjectsLink, PullRequestsLink, StatusDot, statusLook, useNow } from "../components/ui";
+import { DecisionsLink } from "../decisions/Decisions";
 import { enablePush, pushState, type PushState } from "../push";
 import { useLive } from "../tree";
 
@@ -46,6 +47,7 @@ export function Inbox() {
 function HeaderLinks() {
   return (
     <div className="flex">
+      <DecisionsLink />
       <MapLink />
       <NotesLink />
       <IssuesLink />
