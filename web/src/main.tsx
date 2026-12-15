@@ -6,6 +6,7 @@ import { Button } from "./components/ui";
 import { ChangesPage } from "./pages/Changes";
 import { MapPage } from "./map/MapPage";
 import { Inbox } from "./pages/Inbox";
+import { IssuePage, IssuesPage } from "./issues/Issues";
 import { NotesHome, NotesPage } from "./notes/Notes";
 import { NewSession } from "./pages/NewSession";
 import { AddProject, ProjectPage, Projects } from "./pages/Projects";
@@ -91,6 +92,8 @@ function App() {
         <Route path="/p/:id" element={<ProjectPage />} />
         <Route path="/p/:id/notes" element={<NotesPage />} />
         <Route path="/notes" element={<NotesHome />} />
+        <Route path="/issues" element={<IssuesPage />} />
+        <Route path="/issues/:projectId/:number" element={<IssuePage />} />
         <Route path="/prs" element={<PullRequests />} />
         <Route path="/prs/:projectId/:number" element={<PullRequestPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />

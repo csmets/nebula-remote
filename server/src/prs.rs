@@ -141,6 +141,9 @@ async fn gh(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
         if err.contains("Could not resolve to a PullRequest") || err.contains("no pull requests found") {
             return Err(Conflict("No such pull request on this repo.".into()).into());
         }
+        if err.contains("Could not resolve to an Issue") {
+            return Err(Conflict("No such issue on this repo.".into()).into());
+        }
         if err.contains("gh auth login") {
             return Err(Conflict("The GitHub CLI isn't logged in on your PC: run `gh auth login` there.".into()).into());
         }
@@ -151,7 +154,7 @@ async fn gh(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
 
 /// A GraphQL query against the checkout's own repo: `gh` fills `{owner}`
 /// and `{repo}` in from its remote, inside any field.
-async fn graphql(repo: &Path, query: &str, fields: &[(&str, String)]) -> Result<Value> {
+pub(crate) async fn graphql(repo: &Path, query: &str, fields: &[(&str, String)]) -> Result<Value> {
     let mut args: Vec<String> = ["api", "graphql", "-F", "owner={owner}", "-F", "repo={repo}"].map(String::from).to_vec();
     for (key, value) in fields {
         args.push("-F".into());
@@ -283,10 +286,18 @@ fn source(src: &str) -> Option<Source> {
     }
 }
 
-/// An image in pull request `number`'s description, fetched with this PC's
-/// GitHub login. On a private repo GitHub serves them only to someone signed
-/// in, which the phone's browser isn't.
-pub async fn image(repo: &Path, number: u64, src: &str) -> Result<Image> {
+/// Where an image is shown: a pull request's description, or an issue's
+/// description and comments.
+#[derive(Clone, Copy)]
+pub enum Shown {
+    PullRequest(u64),
+    Issue(u64),
+}
+
+/// An image in a pull request or issue, fetched with this PC's GitHub
+/// login. On a private repo GitHub serves them only to someone signed in,
+/// which the phone's browser isn't.
+pub async fn image(repo: &Path, shown: Shown, src: &str) -> Result<Image> {
     let image = match source(src).ok_or_else(|| Conflict("That isn't an image on GitHub.".into()))? {
         Source::File { owner, repo: name, rev, path } => {
             let endpoint = format!("repos/{owner}/{name}/contents/{path}?ref={rev}");
@@ -295,12 +306,22 @@ pub async fn image(repo: &Path, number: u64, src: &str) -> Result<Image> {
         }
         Source::Attachment { id } => {
             // GitHub gives a signed address for each, good for a few
-            // minutes, only in the description it renders itself.
-            let query = "query($owner: String!, $repo: String!, $number: Int!) { \
-                repository(owner: $owner, name: $repo) { pullRequest(number: $number) { bodyHTML } } }";
-            let answer = graphql(repo, query, &[("number", number.to_string())]).await?;
-            let html = answer.pointer("/data/repository/pullRequest/bodyHTML").and_then(Value::as_str).unwrap_or_default();
-            download(&signed(html, &id).unwrap_or_else(|| src.to_string())).await?
+            // minutes, only in the text it renders itself.
+            let (number, item, comments) = match shown {
+                Shown::PullRequest(n) => (n, "pullRequest", ""),
+                Shown::Issue(n) => (n, "issue", "comments(last: 100) { nodes { bodyHTML } }"),
+            };
+            let query = format!(
+                "query($owner: String!, $repo: String!, $number: Int!) {{ \
+                 repository(owner: $owner, name: $repo) {{ {item}(number: $number) {{ bodyHTML {comments} }} }} }}"
+            );
+            let answer = graphql(repo, &query, &[("number", number.to_string())]).await?;
+            let shown = &answer["data"]["repository"][item];
+            let html: String = std::iter::once(&shown["bodyHTML"])
+                .chain(shown["comments"]["nodes"].as_array().into_iter().flatten().map(|c| &c["bodyHTML"]))
+                .filter_map(Value::as_str)
+                .collect();
+            download(&signed(&html, &id).unwrap_or_else(|| src.to_string())).await?
         }
     };
     if !image.content_type.starts_with("image/") {
@@ -376,7 +397,7 @@ impl Asked {
     }
 }
 
-fn text(v: &Value, key: &str) -> String {
+pub(crate) fn text(v: &Value, key: &str) -> String {
     v[key].as_str().unwrap_or_default().to_string()
 }
 

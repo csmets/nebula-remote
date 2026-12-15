@@ -253,8 +253,9 @@ fn chosen(value: Option<String>) -> Option<String> {
 
 /// Starts a session, cutting its worktree first when asked to. `taken` are
 /// the session names already in use, for the default `agent-N` name that
-/// lets the agent title itself.
-pub async fn start(request: NewSession, taken: impl Fn(&WorktreeId) -> Vec<String>) -> Result<Started> {
+/// lets the agent title itself. With `issue_url` it is nebula's ISSUE
+/// SESSION for that GitHub issue.
+pub async fn start(request: NewSession, issue_url: Option<String>, taken: impl Fn(&WorktreeId) -> Vec<String>) -> Result<Started> {
     let (kind, custom_harness, starting_prompt) = prepare(&request.harness, &request.prompt, request.preset.as_deref())?;
     let worktree = match request.place {
         Place::Worktree { id } => WorktreeId::from(id),
@@ -274,7 +275,7 @@ pub async fn start(request: NewSession, taken: impl Fn(&WorktreeId) -> Vec<Strin
         auto_title,
         cloud_prompt: None,
         starting_prompt,
-        issue_url: None,
+        issue_url,
         role: AgentRole::Worker,
     };
     let agent = match created(req, SPAWN_TIMEOUT).await? {

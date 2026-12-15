@@ -1,4 +1,5 @@
 import { memo, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import type { FromIssue } from "../issues/Issues";
 import type { FromNote } from "../notes/Notes";
 import { ago, type Agent } from "../api";
 import type { Detail } from "./camera";
@@ -8,9 +9,10 @@ import { heatOf, type Heat, type ProjectNode } from "./model";
 export type Selection =
   | { kind: "agent"; id: string }
   | { kind: "worktree"; id: string }
-  | { kind: "project"; id: string }
+  /** `issue`: open on that GitHub issue, in its Issues tab. */
+  | { kind: "project"; id: string; issue?: number }
   /** The new-session form, for a project or a checkout. */
-  | { kind: "new"; project?: string; worktree?: string; fromNote?: FromNote }
+  | { kind: "new"; project?: string; worktree?: string; fromNote?: FromNote; fromIssue?: FromIssue }
   | { kind: "add-project" }
   /** A group: its orchestrator, projects and workers. */
   | { kind: "group"; id: string }

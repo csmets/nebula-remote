@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ago, api, errorText, projectsByActivity, setProjectMuted, type Agent, type Tree, type Worktree, type WorktreeCheck } from "../api";
 import { field } from "../components/form";
-import { BellIcon, Button, Card, Header, NotesIcon, PullRequestIcon, StatusDot, useNow } from "../components/ui";
+import { BellIcon, Button, Card, Header, IssueIcon, NotesIcon, PullRequestIcon, StatusDot, useNow } from "../components/ui";
 import { openCount, useNotes } from "../notes/Notes";
 import { useLive } from "../tree";
 
@@ -93,6 +93,13 @@ export function ProjectPage() {
         </div>
         {adding && <NewWorktree projectId={id} onDone={() => setAdding(false)} />}
         <NotesCard projectId={id} />
+        <Link to={`/issues?project=${id}`} className="flex items-center gap-3 rounded-xl border border-line bg-surface p-3 active:bg-surface-2">
+          <IssueIcon className="size-5 shrink-0 text-muted" />
+          <span className="flex-1 text-sm font-medium">Open issues</span>
+          <svg viewBox="0 0 24 24" className="size-4 text-muted" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M9 6l6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </Link>
         <Link to={`/prs?project=${id}`} className="flex items-center gap-3 rounded-xl border border-line bg-surface p-3 active:bg-surface-2">
           <PullRequestIcon className="size-5 shrink-0 text-muted" />
           <span className="flex-1 text-sm font-medium">Open pull requests</span>

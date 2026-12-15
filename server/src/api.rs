@@ -70,6 +70,9 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/projects/{id}/notes", get(project_notes).post(add_note))
         .route("/projects/{id}/notes/{note}", post(edit_note))
         .route("/projects/{id}/notes/{note}/delete", post(delete_note))
+        .route("/projects/{id}/issues", get(project_issues))
+        .route("/projects/{id}/issues/{number}", get(project_issue))
+        .route("/projects/{id}/issues/{number}/image", get(project_issue_image))
         .route("/projects/{id}/prs", get(project_prs))
         .route("/projects/{id}/prs/{number}", get(project_pr))
         .route("/projects/{id}/prs/{number}/diff", get(project_pr_diff))
@@ -517,12 +520,28 @@ struct NewSessionBody {
     /// The project's note it was started from, to keep on that note.
     #[serde(default)]
     note: Option<String>,
+    /// The GitHub issue it's for: nebula's ISSUE SESSION, told which issue
+    /// it is fixing on every spawn.
+    #[serde(default)]
+    issue: Option<u64>,
 }
 
-async fn new_session(State(state): State<AppState>, Json(NewSessionBody { session: body, note }): Json<NewSessionBody>) -> ApiResult<Json<launch::Started>> {
+async fn new_session(
+    State(state): State<AppState>,
+    Json(NewSessionBody { session: body, note, issue }): Json<NewSessionBody>,
+) -> ApiResult<Json<launch::Started>> {
     if !state.hub.has_project(&ProjectId::from(body.project_id.clone())) {
         return Err((StatusCode::NOT_FOUND, "no such project".into()));
     }
+    // Asked of GitHub before anything starts, so a closed or mistyped issue
+    // doesn't leave a worktree behind.
+    let issue_url = match issue {
+        Some(number) => {
+            let (_, repo) = project_repo(&state, body.project_id.clone())?;
+            Some(crate::issues::url(&repo, number).await.map_err(github_failed)?)
+        }
+        None => None,
+    };
     // Checked before starting, so a stale note doesn't leave a session that
     // looks like it failed.
     if let Some(note) = &note {
@@ -538,8 +557,8 @@ async fn new_session(State(state): State<AppState>, Json(NewSessionBody { sessio
         }
     }
     let hub = state.hub.clone();
-    let started = launch::start(body, |w| hub.names_in(w)).await.map_err(action_failed)?;
-    tracing::info!(agent = %started.agent_id, "started a session");
+    let started = launch::start(body, issue_url, |w| hub.names_in(w)).await.map_err(action_failed)?;
+    tracing::info!(agent = %started.agent_id, issue, "started a session");
     if let Some(note) = note {
         // The session is running either way; a note deleted meanwhile only
         // misses the link.
@@ -1111,6 +1130,16 @@ fn github_failed(e: anyhow::Error) -> (StatusCode, String) {
     }
 }
 
+async fn project_issues(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<crate::issues::IssueList>> {
+    let (_, repo) = project_repo(&state, id)?;
+    Ok(Json(crate::issues::list(&repo).await.map_err(github_failed)?))
+}
+
+async fn project_issue(State(state): State<AppState>, Path((id, number)): Path<(String, u64)>) -> ApiResult<Json<crate::issues::IssueDetail>> {
+    let (_, repo) = project_repo(&state, id)?;
+    Ok(Json(crate::issues::detail(&repo, number).await.map_err(github_failed)?))
+}
+
 async fn project_prs(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<crate::prs::PrList>> {
     let (_, repo) = project_repo(&state, id)?;
     Ok(Json(crate::prs::list(&repo).await.map_err(github_failed)?))
@@ -1135,16 +1164,28 @@ struct ImageQuery {
     src: String,
 }
 
-/// An image in a pull request's description, fetched with the PC's GitHub
-/// login since the phone has none. Never run as a page: an SVG opened on
+/// An image in a pull request's description or an issue, fetched with the
+/// PC's GitHub login since the phone has none. Never run as a page: an SVG opened on
 /// its own is sandboxed.
 async fn project_pr_image(
     State(state): State<AppState>,
     Path((id, number)): Path<(String, u64)>,
     Query(query): Query<ImageQuery>,
 ) -> ApiResult<Response> {
-    let (_, repo) = project_repo(&state, id)?;
-    let image = crate::prs::image(&repo, number, &query.src).await.map_err(github_failed)?;
+    github_image(&state, id, crate::prs::Shown::PullRequest(number), &query.src).await
+}
+
+async fn project_issue_image(
+    State(state): State<AppState>,
+    Path((id, number)): Path<(String, u64)>,
+    Query(query): Query<ImageQuery>,
+) -> ApiResult<Response> {
+    github_image(&state, id, crate::prs::Shown::Issue(number), &query.src).await
+}
+
+async fn github_image(state: &AppState, id: String, shown: crate::prs::Shown, src: &str) -> ApiResult<Response> {
+    let (_, repo) = project_repo(state, id)?;
+    let image = crate::prs::image(&repo, shown, src).await.map_err(github_failed)?;
     let content_type = HeaderValue::from_str(&image.content_type).map_err(failed)?;
     let mut res = ([(header::CONTENT_TYPE, content_type)], image.bytes).into_response();
     let h = res.headers_mut();
