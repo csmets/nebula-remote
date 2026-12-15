@@ -124,6 +124,24 @@ links outside the app. It uses `claude` from the service's
 PATH (or `NEBULA_REMOTE_CLAUDE`) and Sonnet (or
 `NEBULA_REMOTE_DIAGRAM_MODEL`).
 
+## How long it'll take
+
+Each prompt a session starts working on gets a rough size: under 5 minutes,
+~15, ~30, or an hour or more. A working session shows how it's going against
+that ("12m of ~30m"), and "past 45m" in amber once it outruns the guess. On
+the map, a project's header and the bar at the top count the sessions likely
+to be busy for 20 minutes or more (⧗), so you can tell at a glance when it's
+time to go do something else.
+
+The guess comes from Claude Code run headless on the PC with no tools, on
+Haiku (or `NEBULA_REMOTE_ESTIMATE_MODEL`). It's shown the prompt, what the
+agent said just before it (so "yes, build it" is sized as the build), and
+that project's recent prompts with how long each really took, timed from
+the transcripts in `~/.claude/projects`. It takes a couple of seconds, once
+per prompt. It's a size, not a clock: right about half the time and within
+one size nine times in ten on this repo's own history
+(`cargo run --example estimate -- <repo> [turns]` replays it).
+
 ## Talking a review through with the agent
 
 On a pull request's page, **Review** starts an agent on the pull request's

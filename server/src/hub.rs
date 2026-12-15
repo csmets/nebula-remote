@@ -4,6 +4,7 @@
 
 use crate::auth::Auth;
 use crate::daemon::Connection;
+use crate::estimate::{Ask, Estimator, Size};
 use crate::groups::{self, Group, GroupStore, Note};
 use crate::notify::{worth_notifying, Notifier, Payload};
 use crate::prefs::{Prefs, PrefsStore};
@@ -98,6 +99,8 @@ pub struct Hub {
     pub groups: Arc<GroupStore>,
     /// Worker news waiting for its group's orchestrator, by group id.
     notes: Mutex<HashMap<String, Pending>>,
+    /// How long each session's current turn is likely to take.
+    estimates: Estimator,
 }
 
 /// News for one group's orchestrator.
@@ -130,6 +133,7 @@ impl Hub {
             last_reply: Mutex::new(None),
             groups,
             notes: Mutex::new(HashMap::new()),
+            estimates: Estimator::default(),
         })
     }
 
@@ -237,6 +241,7 @@ impl Hub {
                 }
                 EntityId::Worktree(id) => tree.remove_worktree(&id),
                 EntityId::Agent(id) => {
+                    self.estimates.forget(id.as_str());
                     tree.agents.remove(&id);
                     tree.announced.remove(&id);
                     tree.blocked.remove(&id);
@@ -263,8 +268,67 @@ impl Hub {
             }
             _ => return,
         }
+        let sizing = self.turns_to_size(&tree);
         drop(tree);
         self.bump();
+        for job in sizing {
+            let hub = Arc::clone(self);
+            tokio::spawn(async move { hub.size_turn(job).await });
+        }
+    }
+
+    /// Running sessions whose latest prompt hasn't been sized yet, claimed
+    /// so each prompt is sized once.
+    fn turns_to_size(&self, tree: &Tree) -> Vec<Sizing> {
+        let now = now_ms();
+        tree.agents
+            .values()
+            .filter(|a| !a.archived && a.status == AgentStatus::Running)
+            .filter_map(|a| {
+                let prompt = a.recent_prompts.last()?;
+                let worktree = tree.worktrees.get(&a.worktree_id)?;
+                let project = tree.projects.get(&worktree.project_id)?;
+                if !self.estimates.claim(a.id.as_str(), prompt.submitted_at, now) {
+                    return None;
+                }
+                let n = a.recent_prompts.len();
+                Some(Sizing {
+                    agent: a.id.clone(),
+                    session_id: a.session_id.clone(),
+                    prompt_at: prompt.submitted_at,
+                    repo: project.repo_path.clone(),
+                    worktrees: tree
+                        .worktrees
+                        .values()
+                        .filter(|w| w.project_id == project.id)
+                        .map(|w| w.path.clone())
+                        .collect(),
+                    ask: Ask {
+                        project: project.name.clone(),
+                        branch: worktree.branch.clone(),
+                        prompt: prompt.text.clone(),
+                        before: None,
+                        earlier: a.recent_prompts[..n - 1].iter().map(|p| p.text.clone()).collect(),
+                    },
+                })
+            })
+            .collect()
+    }
+
+    /// Sizes a session's turn: the prompt as typed and the reply it answers
+    /// come from the transcript, where nebula keeps only a clipped line.
+    async fn size_turn(self: Arc<Self>, mut job: Sizing) {
+        if let Some(conversation) = job.session_id.as_deref().and_then(|s| self.transcripts.read(s)) {
+            let (prompt, before) = crate::estimate::prompt_in(&conversation.items, &job.ask.prompt);
+            if let Some(prompt) = prompt {
+                job.ask.prompt = prompt;
+            }
+            job.ask.before = before;
+        }
+        let id = job.agent.to_string();
+        if self.estimates.run(&id, job.prompt_at, &job.repo, job.worktrees, job.ask).await {
+            self.bump();
+        }
     }
 
     /// Watches a session that just started for a dialog Claude raises before
@@ -774,6 +838,11 @@ impl Hub {
                 model: a.model.clone(),
                 alive: a.alive,
                 last_prompt: a.recent_prompts.last().map(|p| p.text.clone()),
+                prompt_at: a.recent_prompts.last().map(|p| p.submitted_at),
+                estimate: a
+                    .recent_prompts
+                    .last()
+                    .and_then(|p| self.estimates.get(a.id.as_str(), p.submitted_at)),
                 role: a.role.as_str(),
                 issue_url: a.issue_url.clone(),
             })
@@ -885,7 +954,28 @@ struct AgentView {
     model: Option<String>,
     alive: bool,
     last_prompt: Option<String>,
+    /// Epoch ms the last prompt was sent: when the current turn began.
+    prompt_at: Option<i64>,
+    /// How long that turn is likely to take, once sized.
+    estimate: Option<Size>,
     role: &'static str,
     /// The GitHub issue it was started for, as nebula keeps it.
     issue_url: Option<String>,
+}
+
+/// A turn waiting to be sized.
+struct Sizing {
+    agent: AgentId,
+    session_id: Option<String>,
+    prompt_at: i64,
+    repo: std::path::PathBuf,
+    worktrees: Vec<std::path::PathBuf>,
+    ask: Ask,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_default()
 }
