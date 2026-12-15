@@ -4,6 +4,7 @@ import { api, errorText, projectsByActivity } from "../api";
 import { AgentFields, useAgentChoice } from "../components/agent";
 import { field, Label, Segmented } from "../components/form";
 import { Header } from "../components/ui";
+import { issueBranch, issueTask, type FromIssue } from "../issues/Issues";
 import type { FromNote } from "../notes/Notes";
 import { useLive } from "../tree";
 
@@ -12,7 +13,7 @@ type Where = "main" | "existing" | "new";
 export function NewSession() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const fromNote = (useLocation().state as { fromNote?: FromNote } | null)?.fromNote;
+  const { fromNote, fromIssue } = (useLocation().state as { fromNote?: FromNote; fromIssue?: FromIssue } | null) ?? {};
   return (
     <>
       <Header back title={<span className="text-lg font-semibold">New session</span>} />
@@ -21,6 +22,7 @@ export function NewSession() {
           initialProject={params.get("project") ?? undefined}
           initialWorktree={params.get("worktree") ?? undefined}
           fromNote={fromNote}
+          fromIssue={fromIssue}
           onStarted={(id) => navigate(`/s/${id}`, { replace: true })}
         />
       </div>
@@ -37,12 +39,16 @@ export function NewSessionForm({
   onAddProject,
   autoFocus,
   fromNote,
+  fromIssue,
 }: {
   initialProject?: string;
   initialWorktree?: string;
   /** Started from a project's note: its text is the task, and the
    * session is kept on the note. */
   fromNote?: FromNote;
+  /** Started for a GitHub issue: the issue is the task, on a branch of its
+   * own, and nebula tells the agent which issue it's fixing. */
+  fromIssue?: FromIssue;
   onStarted: (agentId: string) => void;
   /** Adding a project in place, rather than on its own page. */
   onAddProject?: () => void;
@@ -67,11 +73,14 @@ export function NewSessionForm({
   const projects = useMemo(() => (tree ? projectsByActivity(tree) : []), [tree]);
   const startIn = tree?.worktrees.find((w) => w.id === initialWorktree);
   const [projectId, setProjectId] = useState(initialProject ?? startIn?.project_id ?? "");
-  const [where, setWhere] = useState<Where>(startIn ? (startIn.is_main ? "main" : "existing") : "main");
+  const [where, setWhere] = useState<Where>(startIn ? (startIn.is_main ? "main" : "existing") : fromIssue ? "new" : "main");
   const [worktreeId, setWorktreeId] = useState(startIn && !startIn.is_main ? startIn.id : "");
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch] = useState(() =>
+    fromIssue ? issueBranch(fromIssue.number, fromIssue.title, tree?.worktrees.filter((w) => w.project_id === fromIssue.project).map((w) => w.branch) ?? []) : "",
+  );
   const [base, setBase] = useState("");
-  const [prompt, setPrompt] = useState(fromNote?.prompt ?? "");
+  const [prompt, setPrompt] = useState(fromNote?.prompt ?? (fromIssue ? issueTask(fromIssue) : ""));
+  const forIssue = fromIssue && fromIssue.project === projectId ? fromIssue : undefined;
   const [name, setName] = useState("");
 
   // Opened before the live tree arrived: place it once it does.
@@ -114,6 +123,7 @@ export function NewSessionForm({
           name,
           // Only a note of the project it starts in.
           note: fromNote && fromNote.project === projectId ? fromNote.note : undefined,
+          issue: forIssue?.number,
         },
       });
       onStarted(started.agent_id);
@@ -208,7 +218,9 @@ export function NewSessionForm({
         <Label
           title="Task"
           hint={
-            fromNote && fromNote.project === projectId
+            forIssue
+              ? `For issue #${forIssue.number}: nebula tells the agent which issue it's fixing.`
+              : fromNote && fromNote.project === projectId
               ? "From a note: the session will be listed on it."
               : chosenPreset?.skip_task
                 ? "Optional with this preset."

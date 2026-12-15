@@ -42,7 +42,7 @@ function sessionsOn(tree: Tree | null, projectId: string, head: string) {
 }
 
 /** "3d ago", or "just now". */
-function since(iso: string, now: number) {
+export function since(iso: string, now: number) {
   const a = ago(Date.parse(iso), now);
   return a === "now" ? "just now" : `${a} ago`;
 }
@@ -161,7 +161,7 @@ export function PullRequests() {
   );
 }
 
-function RefreshButton({ busy, onClick }: { busy: boolean; onClick: () => void }) {
+export function RefreshButton({ busy, onClick }: { busy: boolean; onClick: () => void }) {
   return (
     <button onClick={onClick} disabled={busy} aria-label="Refresh" className="-mr-2 grid size-10 place-items-center rounded-full active:bg-surface-2 disabled:opacity-60">
       <svg viewBox="0 0 24 24" className={`size-5 ${busy ? "animate-spin" : ""}`} fill="none" stroke="currentColor" strokeWidth="2">
@@ -202,7 +202,7 @@ function Size({ pr }: { pr: OpenPr }) {
   );
 }
 
-function Badge({ look, children }: { look: string; children: ReactNode }) {
+export function Badge({ look, children }: { look: string; children: ReactNode }) {
   return <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${look}`}>{children}</span>;
 }
 
@@ -523,9 +523,28 @@ function StartReview({
 // signed in to GitHub, so the server fetches them with the PC's login.
 const GITHUB_IMAGE = /^https:\/\/(github\.com|raw\.githubusercontent\.com)\//;
 
-/** The pull request's description, folded when long. Its HTML (GitHub's
- * editor writes `<img>` tags) is kept, sanitized as GitHub does. */
-function Description({ body, image }: { body: string; image: (src: string) => string }) {
+/** Markdown as GitHub writes it: its HTML (GitHub's editor writes `<img>`
+ * tags) kept, sanitized as GitHub does, and its own images fetched through
+ * the PC. */
+export function GitHubText({ body, image }: { body: string; image: (src: string) => string }) {
+  return (
+    <Markdown
+      remarkPlugins={[remarkGfm]}
+      rehypePlugins={[rehypeRaw, rehypeSanitize]}
+      components={{
+        a: ({ node: _, ...props }) => <a {...props} target="_blank" rel="noreferrer" />,
+        img: ({ node: _, src, ...props }) => (
+          <img {...props} src={typeof src === "string" && GITHUB_IMAGE.test(src) ? image(src) : src} loading="lazy" />
+        ),
+      }}
+    >
+      {body}
+    </Markdown>
+  );
+}
+
+/** A pull request's or issue's description, folded when long. */
+export function Description({ body, image }: { body: string; image: (src: string) => string }) {
   const long = body.length > 600 || body.split("\n").length > 14;
   const [open, setOpen] = useState(false);
   return (
@@ -533,18 +552,7 @@ function Description({ body, image }: { body: string; image: (src: string) => st
       <h2 className="mb-2 text-xs font-semibold tracking-wide text-muted uppercase">Description</h2>
       <div className="relative overflow-hidden rounded-xl border border-line bg-surface">
         <div className={`md overflow-x-auto p-4 text-sm ${long && !open ? "max-h-72 overflow-y-hidden" : ""}`}>
-          <Markdown
-            remarkPlugins={[remarkGfm]}
-            rehypePlugins={[rehypeRaw, rehypeSanitize]}
-            components={{
-              a: ({ node: _, ...props }) => <a {...props} target="_blank" rel="noreferrer" />,
-              img: ({ node: _, src, ...props }) => (
-                <img {...props} src={typeof src === "string" && GITHUB_IMAGE.test(src) ? image(src) : src} loading="lazy" />
-              ),
-            }}
-          >
-            {body}
-          </Markdown>
+          <GitHubText body={body} image={image} />
         </div>
         {long && (
           <button

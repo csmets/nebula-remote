@@ -125,6 +125,42 @@ export interface PrDetail extends OpenPr {
   commit_count: number;
 }
 
+/** An open issue on a project's GitHub repo. */
+export interface Issue {
+  number: number;
+  title: string;
+  url: string;
+  author: string;
+  /** Markdown. */
+  body: string;
+  /** RFC 3339. */
+  created_at: string;
+  updated_at: string;
+  /** `color` is hex, without the `#`. */
+  labels: { name: string; color: string }[];
+  assignees: string[];
+  comments: number;
+  /** Assigned to you. */
+  assigned: boolean;
+  /** You opened it. */
+  mine: boolean;
+}
+
+export interface IssueList {
+  /** Your GitHub login. */
+  viewer: string;
+  /** Open in all; the list holds the newest 100. */
+  total: number;
+  /** Newest first. */
+  issues: Issue[];
+}
+
+export interface IssueDetail extends Issue {
+  state: "open" | "closed";
+  /** Its comments, oldest first; `at` is RFC 3339. */
+  thread: { author: string; at: string; body: string }[];
+}
+
 export interface Harness {
   id: string;
   label: string;
@@ -180,6 +216,8 @@ export interface Agent {
   last_prompt: string | null;
   /** An orchestrator coordinates other sessions; a worker does the work. */
   role: "worker" | "orchestrator";
+  /** The GitHub issue it was started for. */
+  issue_url: string | null;
 }
 
 /** Projects treated as one, with an orchestrator of their own that plans a

@@ -766,6 +766,7 @@ impl Hub {
                 alive: a.alive,
                 last_prompt: a.recent_prompts.last().map(|p| p.text.clone()),
                 role: a.role.as_str(),
+                issue_url: a.issue_url.clone(),
             })
             .collect();
         let mut archived: Vec<ArchivedView> = tree
@@ -876,4 +877,6 @@ struct AgentView {
     alive: bool,
     last_prompt: Option<String>,
     role: &'static str,
+    /// The GitHub issue it was started for, as nebula keeps it.
+    issue_url: Option<String>,
 }

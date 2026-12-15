@@ -74,6 +74,19 @@ the task, so you can still pick the branch and agent and edit the task
 before starting. The session is then listed on the note; tap it to open.
 Notes are kept on the PC, in `~/.local/share/nebula-remote/notes/`.
 
+## Issues
+
+A project's open GitHub issues, as nebula's issues modal shows them: the
+issues button at the top of the inbox (or **Open issues** on a project's
+page), and on the map the project panel's **Issues** tab. Filter by number,
+words or a label. Open one to read it and its comments, then **Start a
+session on it**: the new-session form opens on a fresh worktree named after
+the issue (`issue-15-fix-login-redirect`) with the issue as the task, and
+you can change either. It starts as nebula's issue session, so the agent is
+told which issue it's fixing every time it starts, and nebula shows the
+issue on it too. An issue lists the sessions started for it, and a session
+started for one links back to it. Everything comes from `gh` on the PC.
+
 
 On a session's **Changes** (or the map's changes pane), **Draw a diagram**
 asks Claude Code, run headless on the PC in that worktree with read-only

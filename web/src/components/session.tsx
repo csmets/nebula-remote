@@ -2,12 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, useNavigate } from "react-router";
 import { api, errorText, placeOf, type Agent } from "../api";
 import { codeUrl } from "../code/url";
+import { issueNumber } from "../issues/Issues";
 import { useLive } from "../tree";
 import { StatusDot } from "./ui";
 
 export function SessionTitle({ agent }: { agent: Agent }) {
   const { tree } = useLive();
   const { project, branch, isMain } = placeOf(tree!, agent);
+  const issue = issueNumber(agent.issue_url);
+  const projectId = tree?.worktrees.find((w) => w.id === agent.worktree_id)?.project_id;
   return (
     <div className="min-w-0">
       <div className="flex items-center gap-2">
@@ -17,6 +20,14 @@ export function SessionTitle({ agent }: { agent: Agent }) {
       <div className="truncate text-xs text-muted">
         {project}
         {!isMain && <span className="font-mono"> · {branch}</span>}
+        {issue !== null && projectId && (
+          <>
+            {" · "}
+            <Link to={`/issues/${projectId}/${issue}`} className="text-accent">
+              issue #{issue}
+            </Link>
+          </>
+        )}
       </div>
     </div>
   );

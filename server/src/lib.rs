@@ -7,6 +7,7 @@ pub mod daemon;
 pub mod diagram;
 pub mod discussion;
 pub mod hub;
+pub mod issues;
 pub mod launch;
 pub mod files;
 pub mod groups;

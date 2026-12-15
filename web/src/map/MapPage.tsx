@@ -946,6 +946,9 @@ function Hud({
         <Kbd>/</Kbd>
       </button>
       {filterButton}
+      <Link to="/issues?from=map" className="rounded-lg px-2 py-1 text-sm text-muted hover:bg-surface-2" title="Open GitHub issues, to start sessions on">
+        Issues
+      </Link>
       <Link to="/prs?from=map" className="rounded-lg px-2 py-1 text-sm text-muted hover:bg-surface-2" title="Open pull requests, to review">
         Pull requests
       </Link>

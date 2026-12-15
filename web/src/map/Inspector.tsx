@@ -17,6 +17,7 @@ import { GroupPanel, NewGroupPanel } from "./GroupPanel";
 import type { Labels } from "./Filter";
 import { heatOf } from "./model";
 import { Crumb, Crumbs, Menu, PanelHeader, Tabs } from "./panel";
+import { issueNumber } from "../issues/Issues";
 
 // xterm is heavy; it loads the first time a terminal tab opens.
 const TerminalPane = lazy(() => import("../pages/Terminal").then((m) => ({ default: m.TerminalPane })));
@@ -80,9 +81,10 @@ export function Inspector({
         <WorktreePanel key={worktree.id} tree={tree} worktree={worktree} onSelect={onSelect} onCreated={onCreated} onClose={onClose} />
       ) : selection.kind === "project" && project ? (
         <ProjectPanel
-          key={project.id}
+          key={`${project.id}:${selection.issue ?? ""}`}
           tree={tree}
           projectId={project.id}
+          issue={selection.issue}
           labels={labels ? (labels[project.id] ?? []) : undefined}
           knownLabels={knownLabels}
           onLabels={(l) => onLabels(project.id, l)}
@@ -96,6 +98,7 @@ export function Inspector({
           project={selection.project}
           worktree={selection.worktree}
           fromNote={selection.fromNote}
+          fromIssue={selection.fromIssue}
           onSelect={onSelect}
           onCreated={onCreated}
           onClose={onClose}
@@ -167,6 +170,14 @@ function AgentPanel({
               <Crumb mono={!isMain} onClick={() => onSelect({ kind: "worktree", id: worktree.id })}>
                 {isMain ? "root" : branch}
               </Crumb>
+              {projectId && issueNumber(agent.issue_url) !== null && (
+                <>
+                  <span>·</span>
+                  <Crumb onClick={() => onSelect({ kind: "project", id: projectId, issue: issueNumber(agent.issue_url)! })}>
+                    issue #{issueNumber(agent.issue_url)}
+                  </Crumb>
+                </>
+              )}
             </Crumbs>
           )
         }

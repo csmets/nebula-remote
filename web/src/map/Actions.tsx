@@ -7,6 +7,8 @@ import { Dot, type Selection } from "./District";
 import { LabelEditor } from "./Filter";
 import { Confirm, Crumb, Crumbs, Menu, PanelHeader, RenameField, Tabs } from "./panel";
 import { NoteList, openCount, useNotes, type FromNote } from "../notes/Notes";
+import { IssueList, IssueView, openIssues, useIssues, type FromIssue } from "../issues/Issues";
+import { RefreshButton } from "../pages/PullRequests";
 
 /** Something just made from the map, to fly to once nebula reports it,
  * with a problem to show when it only partly worked. */
@@ -29,6 +31,7 @@ export function NewSessionPanel({
   project,
   worktree,
   fromNote,
+  fromIssue,
   onCreated,
   onSelect,
   onClose,
@@ -37,6 +40,7 @@ export function NewSessionPanel({
   project?: string;
   worktree?: string;
   fromNote?: FromNote;
+  fromIssue?: FromIssue;
   onCreated: (made: Made) => void;
   onSelect: (sel: Selection) => void;
   onClose: () => void;
@@ -52,7 +56,7 @@ export function NewSessionPanel({
             <Plus />
           </span>
         }
-        title={fromNote ? "New session from a note" : "New session"}
+        title={fromIssue ? `New session for issue #${fromIssue.number}` : fromNote ? "New session from a note" : "New session"}
         subtitle={
           p ? (
             <Crumbs>
@@ -74,10 +78,11 @@ export function NewSessionPanel({
       />
       <div className="flex-1 overflow-y-auto px-4 py-4">
         <NewSessionForm
-          key={`${projectId ?? ""}:${worktree ?? ""}:${fromNote?.note ?? ""}:${fromNote?.prompt ?? ""}`}
+          key={`${projectId ?? ""}:${worktree ?? ""}:${fromNote?.note ?? ""}:${fromNote?.prompt ?? ""}:${fromIssue?.url ?? ""}`}
           initialProject={projectId}
           initialWorktree={worktree}
           fromNote={fromNote}
+          fromIssue={fromIssue}
           autoFocus
           onAddProject={() => onSelect({ kind: "add-project" })}
           onStarted={(id) => onCreated({ kind: "agent", id })}
@@ -102,6 +107,7 @@ export function AddProjectPanel({ onCreated, onClose }: { onCreated: (made: Made
 export function ProjectPanel({
   tree,
   projectId,
+  issue: openOn,
   labels,
   knownLabels,
   onLabels,
@@ -111,6 +117,8 @@ export function ProjectPanel({
 }: {
   tree: Tree;
   projectId: string;
+  /** Open on this GitHub issue. */
+  issue?: number;
   /** Its labels, once the map has loaded them. */
   labels?: string[];
   /** Every label in use, to suggest. */
@@ -132,9 +140,14 @@ export function ProjectPanel({
   const sessions = tree.agents.filter((a) => worktrees.some((w) => w.id === a.worktree_id)).length;
   const group = tree.groups.find((g) => g.projects.includes(project.id));
   const done = archivable(tree.agents.filter((a) => worktrees.some((w) => w.id === a.worktree_id)));
-  const [tab, setTab] = useState<ProjectTab>(lastProjectTab);
+  const [tab, setTab] = useState<ProjectTab>(openOn !== undefined ? "issues" : lastProjectTab);
   const notes = useNotes(project.id);
   const toDo = openCount(notes);
+  // Asked of GitHub only once the tab is opened, then kept fresh there.
+  const [issuesSeen, setIssuesSeen] = useState(tab === "issues");
+  const issues = useIssues(issuesSeen ? project.id : "");
+  const [issue, setIssue] = useState<number | null>(openOn ?? null);
+  const issueCount = openIssues(issues);
 
   return (
     <>
@@ -209,13 +222,47 @@ export function ProjectPanel({
         onChange={(t) => {
           lastProjectTab = t;
           setTab(t);
+          if (t === "issues") {
+            setIssuesSeen(true);
+            setIssue(null);
+          }
         }}
         options={[
           ["branches", "Branches"],
           ["notes", toDo ? `Notes · ${toDo}` : "Notes"],
+          ["issues", issueCount ? `Issues · ${issueCount}` : "Issues"],
         ]}
       />
-      {tab === "notes" ? (
+      {tab === "issues" ? (
+        <div className="flex-1 overflow-y-auto px-4 pt-3">
+          <div className="mb-3 flex items-center gap-2">
+            {issue !== null ? (
+              <button type="button" onClick={() => setIssue(null)} className="-ml-1 flex items-center gap-1 rounded-lg px-1 py-1 text-sm text-muted hover:bg-surface-2 hover:text-text">
+                <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M15 18l-6-6 6-6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                All issues
+              </button>
+            ) : (
+              <span className="text-xs text-muted">Open on GitHub · pick one to start a session on it</span>
+            )}
+            <span className="ml-auto" />
+            {issue === null && <RefreshButton busy={issues.busy} onClick={issues.reload} />}
+          </div>
+          {issue === null ? (
+            <IssueList state={issues} tree={tree} onOpen={setIssue} />
+          ) : (
+            <IssueView
+              projectId={project.id}
+              number={issue}
+              tree={tree}
+              onStart={(fromIssue) => onSelect({ kind: "new", project: project.id, fromIssue })}
+              openSession={(id) => onSelect({ kind: "agent", id })}
+            />
+          )}
+          <div className="h-4" />
+        </div>
+      ) : tab === "notes" ? (
         <div className="flex-1 overflow-y-auto px-4 pt-4">
           <NoteList
             projectId={project.id}
@@ -263,7 +310,7 @@ export function ProjectPanel({
   );
 }
 
-type ProjectTab = "branches" | "notes";
+type ProjectTab = "branches" | "notes" | "issues";
 /** The tab a project's panel opens on: the one last picked, so notes stay
  * up while you go from project to project. */
 let lastProjectTab: ProjectTab = "branches";
