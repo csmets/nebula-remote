@@ -293,3 +293,32 @@ sessions in an isolated nebula daemon on a shared clone of it.
   folder-trust prompt reaches the user (map, phone) but isn't queued as
   worker news: the orchestrator mustn't answer it, and its turn would only
   repeat what the user already sees.
+
+## Outcome cards findings
+
+- **What a Bash call's result says.** Claude marks a command that exited
+  non-zero `is_error: true`, with `Exit code N` as the result's first line.
+  An `is_error` without it is a refusal (a declined permission, a hook), so
+  no verdict. Many runs pipe through `tail` or `grep`, which hide the exit
+  code: there the verdict comes from the output (`test result: FAILED`,
+  `error[E…`, `npm ERR!`, `--- FAIL`, "Tests 2 failed", an echoed
+  `exit=101`). A grep that found nothing also exits 1, so a failed run with
+  empty output whose last stage is a grep isn't called a failure.
+- **Background runs settle later.** `run_in_background` answers at once
+  ("Command running in background with ID: …"). The end arrives as a user
+  message `<task-notification>` with `<tool-use-id>`, `<status>`
+  (completed, failed, killed), a `<summary>` ending "(exit code N)" and an
+  `<output-file>`. A large output comes back as `<persisted-output>` naming
+  the file it was saved to, read from its tail.
+- **One git and gh read per branch move.** A card's git and GitHub facts
+  are cached per session, keyed by its last status change and a stamp of
+  file sizes and mtimes (HEAD, index, reflog, packed-refs, the branch's ref
+  and origin's), so an inbox of 50 finished sessions costs one stat pass
+  each when nothing moved: 17 s cold, 0.3 s warm on this PC's 50. A
+  session's own edits are read when it finishes (its status changed), but
+  edits made after that, at the desk say, don't move the stamp until
+  something is staged, so the diffstat is also re-read after 15 minutes; a
+  PR in flux (checks running, no mergeable verdict yet) after 1 minute, an
+  open one after 10, none after 30.
+- **A detached HEAD has no PR.** `gh pr view` there says "not on any
+  branch"; it's read as no PR, not an error.

@@ -480,11 +480,15 @@ impl Hub {
             None => self.headline(id, session_id, waiting).await,
         };
         let lead = if waiting { "Needs you" } else { "Done" };
+        // A finish carries its outcome card: PR, changes, checks, or the
+        // question it ends on.
+        let outcome = if waiting { None } else { crate::outcome::finish_body(self, id).await };
         let payload = Payload {
             title,
-            body: match headline {
-                Some(line) => format!("{lead} — {line}"),
-                None => lead.to_string(),
+            body: match (outcome, headline) {
+                (Some(body), _) => body,
+                (None, Some(line)) => format!("{lead} — {line}"),
+                (None, None) => lead.to_string(),
             },
             url: format!("/s/{id}"),
             tag: id.to_string(),
@@ -705,6 +709,11 @@ impl Hub {
     pub fn worktree_on(&self, project: &ProjectId, branch: &str) -> Option<WorktreeId> {
         let tree = self.tree.read();
         tree.worktrees.values().find(|w| &w.project_id == project && w.branch == branch).map(|w| w.id.clone())
+    }
+
+    /// Every session, archived ones included.
+    pub fn agents(&self) -> Vec<Agent> {
+        self.tree.read().agents.values().cloned().collect()
     }
 
     /// A worktree's sessions, archived ones included.

@@ -4,6 +4,7 @@
 //! open questions. Transcripts only grow, so each one is parsed once and
 //! then only from where the last read stopped.
 
+use crate::outcome::checks::{self, Run, Verdict};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -64,6 +65,10 @@ struct Parsed {
     items: Vec<Item>,
     /// tool_use id → index into `items`, to settle it when its result lands.
     tools: HashMap<String, usize>,
+    /// The tests and builds it ran, in order.
+    checks: Vec<Run>,
+    /// tool_use id → its runs in `checks`, until their verdict is in.
+    open_checks: HashMap<String, Vec<usize>>,
 }
 
 #[derive(Default)]
@@ -74,6 +79,8 @@ pub struct Transcripts {
 pub struct Conversation {
     pub items: Vec<Item>,
     pub truncated: bool,
+    /// Tests and builds run among `items` (`Run::item` indexes them).
+    pub checks: Vec<Run>,
 }
 
 impl Transcripts {
@@ -92,10 +99,13 @@ impl Transcripts {
             tracing::warn!(error = %e, session_id, "reading transcript failed");
         }
         let start = entry.items.len().saturating_sub(MAX_ITEMS);
-        Some(Conversation {
-            items: entry.items[start..].to_vec(),
-            truncated: start > 0,
-        })
+        let checks = entry
+            .checks
+            .iter()
+            .filter(|run| run.item >= start)
+            .map(|run| Run { item: run.item - start, ..run.clone() })
+            .collect();
+        Some(Conversation { items: entry.items[start..].to_vec(), truncated: start > 0, checks })
     }
 
     /// One line for a notification: an open question or permission request
@@ -187,7 +197,10 @@ impl Parsed {
                                 self.push_user(s, at.clone());
                             }
                         }
-                        Some("tool_result") => self.settle(&block, result.as_ref()),
+                        Some("tool_result") => {
+                            self.settle(&block, result.as_ref());
+                            self.settle_check(&block);
+                        }
                         _ => {}
                     }
                 }
@@ -221,6 +234,7 @@ impl Parsed {
             return;
         }
         if text.starts_with("<task-notification>") {
+            self.settle_background_check(text);
             let summary = tag(text, "summary").unwrap_or("Background task finished");
             self.items.push(Item::System { text: summary.to_string(), at });
             return;
@@ -253,6 +267,9 @@ impl Parsed {
                 .unwrap_or_default();
             Item::Question { id: id.clone(), questions, answered: false, at }
         } else {
+            if name == "Bash" {
+                self.open_check(&id, &input, at.clone());
+            }
             let summary = tool_summary(&name, &input);
             Item::Tool { id: id.clone(), name, summary, state: ToolState::Pending, at }
         };
@@ -277,6 +294,66 @@ impl Parsed {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+impl Parsed {
+    /// Notes a Bash call that runs tests or a build, to settle with its result.
+    fn open_check(&mut self, id: &str, input: &Value, at: Option<String>) {
+        let Some(command) = input.get("command").and_then(Value::as_str) else { return };
+        let found = checks::recognize(command);
+        if found.is_empty() {
+            return;
+        }
+        let first_line = clip(command.lines().next().unwrap_or(""), 200);
+        let mut runs = Vec::new();
+        for (label, kind) in found {
+            runs.push(self.checks.len());
+            self.checks.push(Run {
+                label,
+                kind,
+                verdict: Verdict::Running,
+                command: first_line.clone(),
+                at: at.clone(),
+                item: self.items.len(),
+            });
+        }
+        self.open_checks.insert(id.to_string(), runs);
+    }
+
+    /// A check's verdict from its tool result; one sent to the background
+    /// waits for the notification that it ended.
+    fn settle_check(&mut self, result: &Value) {
+        let Some(id) = result.get("tool_use_id").and_then(Value::as_str) else { return };
+        let Some(runs) = self.open_checks.get(id) else { return };
+        let output = match result.get("content") {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Array(blocks)) => {
+                blocks.iter().filter_map(|b| b.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n")
+            }
+            _ => String::new(),
+        };
+        let failed = result.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+        let command = runs.first().map(|&i| self.checks[i].command.clone()).unwrap_or_default();
+        let verdict = checks::verdict(&command, &output, failed);
+        for &i in runs {
+            self.checks[i].verdict = verdict;
+        }
+        if verdict != Verdict::Running {
+            self.open_checks.remove(id);
+        }
+    }
+
+    fn settle_background_check(&mut self, text: &str) {
+        let Some(runs) = tag(text, "tool-use-id").and_then(|id| self.open_checks.remove(id)) else { return };
+        let verdict = checks::background_verdict(
+            tag(text, "status").unwrap_or(""),
+            tag(text, "summary").unwrap_or(""),
+            tag(text, "output-file"),
+        );
+        for i in runs {
+            self.checks[i].verdict = verdict;
         }
     }
 }
@@ -388,6 +465,24 @@ mod tests {
         let Item::Question { answered: true, questions, .. } = &items[0] else { panic!("{items:?}") };
         assert_eq!(questions[0].answer.as_deref(), Some("Green"));
         assert_eq!(questions[1].answer.as_deref(), Some("Cat, Dog"));
+    }
+
+    #[test]
+    fn records_the_checks_it_ran() {
+        let mut p = Parsed::default();
+        for line in [
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cd server && cargo test 2>&1 | tail -3"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"test result: FAILED. 1 passed; 1 failed"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"git status"}}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t3","name":"Bash","input":{"command":"npm run build","run_in_background":true}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t3","content":[{"type":"text","text":"Command running in background with ID: b1. Output is being written to: /nonexistent"}]}]}}"#,
+            r#"{"type":"user","message":{"content":"<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>t3</tool-use-id>\n<status>completed</status>\n<summary>Background command \"build\" completed (exit code 0)</summary>\n</task-notification>"}}"#,
+        ] {
+            p.ingest(line.as_bytes());
+        }
+        let runs: Vec<(&str, Verdict, usize)> = p.checks.iter().map(|r| (r.label.as_str(), r.verdict, r.item)).collect();
+        assert_eq!(runs, [("cargo test", Verdict::Failed, 0), ("npm run build", Verdict::Passed, 2)]);
+        assert!(p.open_checks.is_empty());
     }
 
     #[test]

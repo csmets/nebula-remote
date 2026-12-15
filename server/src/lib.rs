@@ -15,6 +15,7 @@ pub mod map;
 pub mod notes;
 pub mod notify;
 pub mod orchestrator;
+pub mod outcome;
 pub mod prefs;
 pub mod presence;
 pub mod prs;

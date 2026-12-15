@@ -49,6 +49,29 @@ the desk in the meantime is never sent. Change the delay, or turn this off, in
 **Settings**. Mute a noisy project from its page (the bell) or in
 **Settings → Muted projects**.
 
+## What a finished session did
+
+Each finished session in the inbox's **Done** is a card with what it did,
+so you can decide without opening it: what it **said** (its last message's
+first sentence or two), the question it **asks** if it ended on one, its
+**PR** (state, checks, review, conflicts), what **changed** on its branch
+(files and lines against the base, commits, uncommitted and unpushed work)
+and what it **checked**: the tests, builds and linters it ran this turn and
+whether they passed, read from its transcript. Archive it (with undo), reply
+in place, or open the PR or the changes. A session selected on the map shows
+the same facts at the top of its panel.
+
+**Triage all** steps through the Done cards one at a time: archive, keep
+(marks it read), reply, open the PR or the changes, or skip. At the PC the
+keys are a, m, r, o, c and j / k. When nothing is unread but finished
+sessions you've already read are still open, the inbox offers to step
+through those instead.
+
+A finish notification carries the card on one line ("Done — PR #184 open,
+checks passing, 6 files +210 −14"). Back at the PC after half an hour or
+more away, one notification sums up what happened meanwhile ("6 finished,
+3 PRs ready, 1 needs you") and opens triage.
+
 ## Tidying up on the map
 
 Right-click a session, a branch or a project on the map (long-press on the

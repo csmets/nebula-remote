@@ -115,7 +115,7 @@ async fn git_line(dir: &Path, args: &[&str]) -> Option<String> {
 /// What a branch is measured against, as nebula's delete check does it:
 /// the worktree base branch setting (origin's copy first), else origin's
 /// default branch, else the main checkout's branch. Local refs only.
-async fn comparison_base(repo: &Path, configured: Option<&str>) -> Option<String> {
+pub(crate) async fn comparison_base(repo: &Path, configured: Option<&str>) -> Option<String> {
     if let Some(name) = configured {
         let name = name.strip_prefix("origin/").unwrap_or(name);
         for candidate in [format!("origin/{name}"), name.to_string()] {
@@ -367,7 +367,7 @@ pub async fn pull_request(worktree: &Path) -> Result<Option<PullRequest>> {
     Ok(Some(parse_pr(&v)))
 }
 
-fn parse_pr(v: &serde_json::Value) -> PullRequest {
+pub(crate) fn parse_pr(v: &serde_json::Value) -> PullRequest {
     let text = |key: &str| v[key].as_str().unwrap_or_default().to_string();
     let state = match (text("state").as_str(), v["isDraft"].as_bool().unwrap_or(false)) {
         ("OPEN", true) => "draft".to_string(),
