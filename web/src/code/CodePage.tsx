@@ -7,13 +7,15 @@ import { ResizeHandle, useStoredWidth, useViewportWidth } from "../components/re
 import { ChatPane } from "../map/Inspector";
 import type { Scope } from "../pages/Changes";
 import { useLive } from "../tree";
-import { CodeEditor, type Composing, type EditorHandlers, type Jump, type Mark } from "./Editor";
+import { CodeEditor, type Composing, type EditorHandlers, type Jump, type Mark, type ThreadMark } from "./Editor";
+import { place, useDiscussion, waiting, type PlacedThread, type Thread, type ThreadActions } from "./discussion";
+import { ThreadCard, ThreadsPanel } from "./threads";
 import { fileUrl, isImage, isMarkdown, listFiles, loadFile, openInEditor, saveFile, type Listing, type Loaded } from "./files";
 import { filesIn, folderTree } from "./changetree";
 import { ChangedList, FileTree, Icon, ICONS, PathLabel, QuickOpen, ReviewedBox, ReviewPanel, STATUS_LOOK } from "./parts";
 import { formatReview, isReviewed, markReviewed, newId, reanchor, useReview, type ReviewComment } from "./review";
 
-type Pane = "files" | "code" | "review" | "chat";
+type Pane = "files" | "code" | "review" | "threads" | "chat";
 /** The comment being written, on `file`. */
 type Composer = Composing & { quote: string; file: string };
 
@@ -70,7 +72,7 @@ export default function CodePage() {
   const clampSide = (w: number) => Math.max(SIDE_MIN, Math.min(w, vw - CODE_MIN - filesWidth));
   const [pane, setPane] = useState<Pane>(path ? "code" : "files");
   const [left, setLeft] = useState<"changes" | "files">("changes");
-  const [right, setRight] = useState<"review" | "chat">("review");
+  const [right, setRight] = useState<"review" | "threads" | "chat">("review");
   const [quickOpen, setQuickOpen] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const toast = useCallback((text: string, error = false) => {
@@ -258,6 +260,59 @@ export default function CodePage() {
     update((r) => ({ ...r, target: id }));
   };
 
+  // -- threads with the agent --
+
+  const targetId = useRef<string | undefined>(undefined);
+  targetId.current = target?.id;
+  const getTarget = useCallback(() => targetId.current, []);
+  const talk = useDiscussion(worktreeId, getTarget);
+  // Who answers a thread: its own session while it's around, else the one
+  // reviews go to (as the PC picks it too).
+  const answerer = useCallback(
+    (t: Thread) => agents.find((a) => a.id === t.agent) ?? target,
+    [agents, target],
+  );
+  const threadActions: ThreadActions = useMemo(
+    () => ({
+      reply: talk.reply,
+      resolve: talk.resolve,
+      remove: talk.remove,
+      agentName: (t) => answerer(t)?.name,
+      agentBusy: (t) => answerer(t)?.status === "running",
+    }),
+    [talk.reply, talk.resolve, talk.remove, answerer],
+  );
+  const openThreads = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const t of talk.threads) if (!t.resolved) m.set(t.path, (m.get(t.path) ?? 0) + 1);
+    return m;
+  }, [talk.threads]);
+  const openThreadCount = talk.threads.filter((t) => !t.resolved).length;
+  // Placed in the open file as it reads now; elsewhere, where they were.
+  const placedThreads: PlacedThread[] = useMemo(() => {
+    const lines = shownText?.split("\n") ?? null;
+    return talk.threads.map((t) => place(t, t.path === path ? lines : null));
+  }, [talk.threads, shownText, path]);
+  const fileThreads = useMemo(() => placedThreads.filter((p) => p.thread.path === path), [placedThreads, path]);
+  const threadMarks: ThreadMark[] = useMemo(
+    () =>
+      fileThreads
+        .filter((p) => p.start > 0)
+        .map((p) => {
+          const t = p.thread;
+          const who = answerer(t);
+          const last = t.messages[t.messages.length - 1];
+          return {
+            id: t.id,
+            start: p.start,
+            end: p.end,
+            key: [t.messages.length, last?.id, t.resolved, t.title, t.severity, p.outdated, p.start, p.end, who?.name, who?.status].join("|"),
+          };
+        }),
+    [fileThreads, answerer],
+  );
+  const placedById = useMemo(() => new Map(fileThreads.map((p) => [p.thread.id, p])), [fileThreads]);
+
   const [jump, setJump] = useState<Jump | null>(null);
   const jumpedFor = useRef<string | null>(null);
   useEffect(() => {
@@ -341,7 +396,25 @@ export default function CodePage() {
 
   // -- comments --
 
+  const askAgent = async (body: string) => {
+    const c = composer;
+    if (!c || !body.trim()) return;
+    try {
+      await talk.ask({ path: c.file, start: c.start, end: c.end, quote: c.quote }, body.trim());
+      setComposer(null);
+      toast(`Asked ${target?.name ?? "the agent"}: its answer lands in the thread`);
+    } catch (e) {
+      const err = e as { message: string; question: boolean };
+      toast(err.question ? `${err.message}. Answer it in Chat first.` : `Couldn't ask: ${err.message}`, true);
+    }
+  };
+
   const handlers: EditorHandlers = {
+    renderThread: (id) => {
+      const p = placedById.get(id);
+      return p ? <ThreadCard placed={p} actions={threadActions} /> : null;
+    },
+    ask: agents.length > 0 ? (body) => askAgent(body) : undefined,
     startComment: (start, end, quote) => {
       if (!path) return;
       draftBody.current = "";
@@ -393,6 +466,12 @@ export default function CodePage() {
       update((r) => ({ ...r, comments: [...r.comments, comment] }));
     }
     setComposer(null);
+  };
+
+  const jumpToThread = (p: PlacedThread) => {
+    if (p.thread.path !== path) open(p.thread.path, p.start || undefined);
+    else if (p.start) setJump({ line: p.start, n: Date.now() });
+    setPane("code");
   };
 
   const jumpTo = (c: ReviewComment) => {
@@ -494,6 +573,7 @@ export default function CodePage() {
   }
 
   const fileNotes = fileComments.filter((c) => c.start === 0);
+  const wholeFileThreads = fileThreads.filter((p) => p.start === 0);
   const fileComposer = composer && composer.file === path && composer.start === 0 ? composer : null;
   const canComment = Boolean(path) && diff?.status !== "deleted";
   const text = path && editing ? (editTexts.current.get(path) ?? "") : shownText;
@@ -605,6 +685,7 @@ export default function CodePage() {
                     files={changes.files}
                     current={path}
                     counts={counts}
+                    threads={openThreads}
                     dirty={dirtyPaths}
                     reviewed={reviewed}
                     onReviewed={setReviewed}
@@ -616,7 +697,7 @@ export default function CodePage() {
               </div>
             </div>
           ) : listing ? (
-            <FileTree files={listing.files} current={path} changed={changed} counts={counts} onOpen={open} />
+            <FileTree files={listing.files} current={path} changed={changed} counts={counts} threads={openThreads} onOpen={open} />
           ) : (
             <p className="px-4 py-6 text-center text-sm text-muted">{listingError ?? "Loading…"}</p>
           )}
@@ -747,6 +828,13 @@ export default function CodePage() {
                   )}
                 </div>
               )}
+              {wholeFileThreads.length > 0 && (
+                <div className="max-h-[45%] shrink-0 space-y-2 overflow-y-auto border-b border-line px-3 py-2">
+                  {wholeFileThreads.map((p) => (
+                    <ThreadCard key={p.thread.id} placed={p} actions={threadActions} />
+                  ))}
+                </div>
+              )}
               <div className="relative min-h-0 flex-1">
                 {image && !(svg && !preview) ? (
                   <ImageView worktreeId={worktreeId} path={path} diff={diff} from={from} version={imageVersion} />
@@ -791,6 +879,7 @@ export default function CodePage() {
                     editable={Boolean(editing)}
                     commentable={canComment}
                     marks={marks}
+                    threads={threadMarks}
                     composing={lineComposer}
                     jump={jump}
                     handlers={handlers}
@@ -802,13 +891,23 @@ export default function CodePage() {
               {showDiff && base?.kind === "missing" && <p className="shrink-0 border-t border-line px-3 py-1 text-xs text-muted">The earlier version couldn't be read.</p>}
             </>
           ) : (
-            <Welcome count={review.comments.length} changed={changedPaths.length} onFirst={() => changedPaths[0] && open(changedPaths[0])} />
+            <Welcome
+              count={review.comments.length}
+              threads={openThreadCount}
+              waiting={talk.threads.filter((t) => !t.resolved && waiting(t)).length}
+              changed={changedPaths.length}
+              onFirst={() => changedPaths[0] && open(changedPaths[0])}
+              onThreads={() => {
+                setRight("threads");
+                setPane("threads");
+              }}
+            />
           )}
         </main>
 
         {/* Review and chat */}
         <aside
-          className={`relative min-h-0 w-full flex-col border-line lg:flex lg:w-(--side-w) lg:shrink-0 lg:border-l ${pane === "review" || pane === "chat" ? "flex" : "hidden"}`}
+          className={`relative min-h-0 w-full flex-col border-line lg:flex lg:w-(--side-w) lg:shrink-0 lg:border-l ${pane === "review" || pane === "threads" || pane === "chat" ? "flex" : "hidden"}`}
           style={{ "--side-w": `${sideWidth}px` } as CSSProperties}
         >
           <ResizeHandle
@@ -824,6 +923,7 @@ export default function CodePage() {
             {(
               [
                 ["review", `Review${review.comments.length ? ` ${review.comments.length}` : ""}`],
+                ["threads", `Threads${openThreadCount ? ` ${openThreadCount}` : ""}`],
                 ["chat", "Chat"],
               ] as const
             ).map(([v, label]) => (
@@ -844,7 +944,16 @@ export default function CodePage() {
               </span>
             )}
           </nav>
-          {(wide ? right : pane) === "chat" ? (
+          {(wide ? right : pane) === "threads" ? (
+            <ThreadsPanel
+              placed={placedThreads}
+              order={changedPaths}
+              actions={threadActions}
+              error={talk.error}
+              onJump={jumpToThread}
+              onClear={(resolvedOnly) => talk.clear(resolvedOnly).catch((e) => toast(e.message, true))}
+            />
+          ) : (wide ? right : pane) === "chat" ? (
             target ? (
               <ChatPane key={target.id} agent={target} />
             ) : (
@@ -879,6 +988,7 @@ export default function CodePage() {
             ["files", "Files"],
             ["code", "Code"],
             ["review", `Review${review.comments.length ? ` (${review.comments.length})` : ""}`],
+            ["threads", `Threads${openThreadCount ? ` (${openThreadCount})` : ""}`],
             ["chat", "Chat"],
           ] as const
         ).map(([v, label]) => (
@@ -886,7 +996,7 @@ export default function CodePage() {
             key={v}
             onClick={() => {
               setPane(v);
-              if (v === "review" || v === "chat") setRight(v);
+              if (v === "review" || v === "threads" || v === "chat") setRight(v);
             }}
             className={`flex-1 py-2.5 text-sm font-medium ${pane === v ? "text-accent" : "text-muted"}`}
           >
@@ -955,7 +1065,21 @@ function Empty({ children, error }: { children: ReactNode; error?: boolean }) {
   return <div className={`grid h-full place-items-center px-6 text-center text-sm ${error ? "text-red" : "text-muted"}`}>{children}</div>;
 }
 
-function Welcome({ count, changed, onFirst }: { count: number; changed: number; onFirst: () => void }) {
+function Welcome({
+  count,
+  threads,
+  waiting,
+  changed,
+  onFirst,
+  onThreads,
+}: {
+  count: number;
+  threads: number;
+  waiting: number;
+  changed: number;
+  onFirst: () => void;
+  onThreads: () => void;
+}) {
   return (
     <div className="grid h-full place-items-center px-6">
       <div className="max-w-md space-y-4 text-sm text-muted">
@@ -975,10 +1099,19 @@ function Welcome({ count, changed, onFirst }: { count: number; changed: number; 
         </p>
         <ul className="list-disc space-y-1 pl-5">
           <li>Select code and press C, or click a line number, to comment on it.</li>
-          <li>Comments collect in the review on the right; send them to the agent as one message.</li>
+          <li>Comments collect in the review on the right; send them to the agent as one message. Or choose Ask the agent to talk it through in a thread.</li>
+          <li>An agent reviewing a pull request files its findings as threads under the code. Reply under one to ask why or push back.</li>
           <li>Edit a file with the Edit button and save with Ctrl S.</li>
         </ul>
         {count > 0 && <p className="text-amber">You have {count} comment{count === 1 ? "" : "s"} drafted.</p>}
+        {threads > 0 && (
+          <p>
+            <button onClick={onThreads} className="text-accent hover:underline">
+              {threads} open thread{threads === 1 ? "" : "s"}
+            </button>
+            {waiting > 0 && `, ${waiting} awaiting the agent's answer`}.
+          </p>
+        )}
       </div>
     </div>
   );
