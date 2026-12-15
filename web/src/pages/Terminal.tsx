@@ -42,6 +42,22 @@ export default function TerminalPage() {
   const { tree } = useLive();
   const agent = tree?.agents.find((a) => a.id === id);
 
+  return (
+    <div className="flex h-dvh flex-col">
+      <Header
+        back
+        title={agent && <SessionTitle agent={agent} />}
+        right={agent && <SessionMenu agent={agent} />}
+        below={<SessionTabs id={id} />}
+      />
+      <TerminalPane key={id} id={id} />
+    </div>
+  );
+}
+
+/** The session's live terminal, with a row of keys and a line to type into
+ * under it. It fills its flex-column parent. `fitTo` names what "fit" fits. */
+export function TerminalPane({ id, fitTo = "phone" }: { id: string; fitTo?: string }) {
   const host = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
@@ -149,13 +165,7 @@ export default function TerminalPage() {
   ];
 
   return (
-    <div className="flex h-dvh flex-col">
-      <Header
-        back
-        title={agent && <SessionTitle agent={agent} />}
-        right={agent && <SessionMenu agent={agent} />}
-        below={<SessionTabs id={id} />}
-      />
+    <>
       <div className="flex items-center gap-2 border-b border-line px-3 py-1.5 text-xs text-muted">
         <label className="flex items-center gap-1.5">
           <input
@@ -166,7 +176,7 @@ export default function TerminalPage() {
               setPref("term:fit", e.target.checked ? "1" : "0");
             }}
           />
-          Fit to phone
+          Fit to {fitTo}
         </label>
         <span className="truncate">{fit ? "· resizes it on your PC while open" : ""}</span>
         <span className="ml-auto flex gap-1">
@@ -245,6 +255,6 @@ export default function TerminalPage() {
           </button>
         </form>
       </div>
-    </div>
+    </>
   );
 }
