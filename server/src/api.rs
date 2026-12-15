@@ -74,6 +74,7 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/worktrees/{id}/check", get(check_worktree))
         .route("/worktrees/{id}/delete", post(delete_worktree))
         .route("/worktrees/{id}/changes", get(worktree_changes))
+        .route("/worktrees/{id}/diagram", get(worktree_diagram).post(draw_worktree_diagram))
         .route("/worktrees/{id}/pr", get(worktree_pr))
         .route("/worktrees/{id}/open", post(open_worktree))
         .route("/worktrees/{id}/files", get(worktree_files))
@@ -559,6 +560,7 @@ async fn delete_worktree(
         Some(_) => {}
     }
     launch::delete_worktree(&id, body.force).await.map_err(action_failed)?;
+    crate::diagram::forget(&id.to_string());
     tracing::info!(worktree = %id, force = body.force, "deleted a worktree");
     Ok(StatusCode::NO_CONTENT)
 }
@@ -578,18 +580,63 @@ fn checkouts(state: &AppState, id: String) -> ApiResult<(PathBuf, PathBuf)> {
     Ok((worktree.path, repo))
 }
 
-async fn worktree_changes(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Query(query): Query<ChangesQuery>,
-) -> ApiResult<Json<changes::Changes>> {
-    let (worktree, repo) = checkouts(&state, id)?;
+/// A worktree's changes as the query asks for them.
+async fn read_changes(state: &AppState, id: String, query: ChangesQuery) -> ApiResult<(PathBuf, changes::Changes)> {
+    let (worktree, repo) = checkouts(state, id)?;
     let base = match query.base.filter(|b| !b.is_empty()) {
         Some(b) if b.starts_with('-') || b.chars().any(char::is_whitespace) => return Err(bad("that's not a branch name")),
         Some(b) => Some(b),
         None => launch::base_branch(),
     };
-    Ok(Json(changes::read(&worktree, &repo, query.scope, base.as_deref()).await.map_err(|e| failed(format!("{e:#}")))?))
+    let changes = changes::read(&worktree, &repo, query.scope, base.as_deref()).await.map_err(|e| failed(format!("{e:#}")))?;
+    Ok((worktree, changes))
+}
+
+async fn worktree_changes(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<ChangesQuery>,
+) -> ApiResult<Json<changes::Changes>> {
+    Ok(Json(read_changes(&state, id, query).await?.1))
+}
+
+#[derive(Deserialize)]
+struct DiagramQuery {
+    scope: Scope,
+}
+
+/// The diagram drawn, or being drawn, of a worktree's changes in a scope.
+async fn worktree_diagram(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<DiagramQuery>,
+) -> ApiResult<Json<Option<crate::diagram::Diagram>>> {
+    checkouts(&state, id.clone())?;
+    Ok(Json(crate::diagram::get(&id, query.scope.as_str())))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct DrawDiagram {
+    /// Draw again even when the diagram of these changes is done.
+    redraw: bool,
+}
+
+/// Starts drawing a diagram of a worktree's changes, as they are now.
+async fn draw_worktree_diagram(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<ChangesQuery>,
+    Json(body): Json<DrawDiagram>,
+) -> ApiResult<Json<crate::diagram::Diagram>> {
+    let scope = query.scope.as_str();
+    let (worktree, changes) = read_changes(&state, id.clone(), query).await?;
+    if changes.files.is_empty() {
+        return Err(bad("there are no changes to draw"));
+    }
+    let diagram = crate::diagram::start(&id, scope, worktree, changes, body.redraw);
+    tracing::info!(worktree = %id, scope, state = diagram.state, "diagram asked for");
+    Ok(Json(diagram))
 }
 
 #[derive(Deserialize)]

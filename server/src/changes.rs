@@ -27,6 +27,15 @@ pub enum Scope {
     Branch,
 }
 
+impl Scope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Scope::Uncommitted => "uncommitted",
+            Scope::Branch => "branch",
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct Changes {
     /// What the files are compared with: `HEAD`, or the base the branch
@@ -38,6 +47,9 @@ pub struct Changes {
     /// The branch's commits the base lacks, newest first (branch scope).
     pub commits: Vec<Commit>,
     pub files: Vec<FileDiff>,
+    /// What these changes hold, hashed: a diagram drawn from them is known
+    /// to be out of date once it differs.
+    pub fingerprint: String,
 }
 
 #[derive(Serialize)]
@@ -162,7 +174,24 @@ pub async fn read(worktree: &Path, repo: &Path, scope: Scope, configured_base: O
     }
     // The empty tree has no files to read back.
     let from = if head.is_none() && matches!(scope, Scope::Uncommitted) { String::new() } else { from };
-    Ok(Changes { base, from, commits, files })
+    let fingerprint = fingerprint(&base, &from, &files);
+    Ok(Changes { base, from, commits, files, fingerprint })
+}
+
+fn fingerprint(base: &str, from: &str, files: &[FileDiff]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for part in [base, from] {
+        h.update(part.as_bytes());
+        h.update([0]);
+    }
+    for f in files {
+        for part in [f.path.as_str(), f.status, f.hash.as_str(), f.patch.as_str()] {
+            h.update(part.as_bytes());
+            h.update([0]);
+        }
+    }
+    hex::encode(&h.finalize()[..8])
 }
 
 /// A short hash of a file's bytes; empty when it can't be read.

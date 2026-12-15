@@ -59,6 +59,21 @@ rename, mute or remove a project. Archiving can be undone from the toast.
 Archived sessions are listed under **Archived** in a branch's or project's
 panel, where you can restore them or delete them for good.
 
+## How it works
+
+On a session's **Changes** (or the map's changes pane), **Draw a diagram**
+asks Claude Code, run headless on the PC in that worktree with read-only
+tools, to explain the changes: a short summary and a few Mermaid diagrams
+(the request's path, the data or state flow, how the parts relate). It
+takes a minute or less and keeps going if you leave; the diagram is there
+when you come back, and says so when the changes have moved on since. Boxes
+with an accent border stand for code: tap one to open that file at that
+line in the code view (file paths in the summary work the same way). Tap
+elsewhere on a diagram for full screen with zoom. Nothing in a diagram
+links outside the app. It uses `claude` from the service's
+PATH (or `NEBULA_REMOTE_CLAUDE`) and Sonnet (or
+`NEBULA_REMOTE_DIAGRAM_MODEL`).
+
 ## Groups
 
 Some features span several repos: an API and its web app, a library and the
