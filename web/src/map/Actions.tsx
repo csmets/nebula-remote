@@ -5,7 +5,8 @@ import { AddProjectForm, DeleteConfirm, NewWorktree } from "../pages/Projects";
 import { ArchivedList, archivable, archiveAll } from "./Archived";
 import { Dot, type Selection } from "./District";
 import { LabelEditor } from "./Filter";
-import { Confirm, Crumb, Crumbs, Menu, PanelHeader, RenameField } from "./panel";
+import { Confirm, Crumb, Crumbs, Menu, PanelHeader, RenameField, Tabs } from "./panel";
+import { NoteList, openCount, useNotes, type FromNote } from "../notes/Notes";
 
 /** Something just made from the map, to fly to once nebula reports it,
  * with a problem to show when it only partly worked. */
@@ -27,6 +28,7 @@ export function NewSessionPanel({
   tree,
   project,
   worktree,
+  fromNote,
   onCreated,
   onSelect,
   onClose,
@@ -34,6 +36,7 @@ export function NewSessionPanel({
   tree: Tree;
   project?: string;
   worktree?: string;
+  fromNote?: FromNote;
   onCreated: (made: Made) => void;
   onSelect: (sel: Selection) => void;
   onClose: () => void;
@@ -49,7 +52,7 @@ export function NewSessionPanel({
             <Plus />
           </span>
         }
-        title="New session"
+        title={fromNote ? "New session from a note" : "New session"}
         subtitle={
           p ? (
             <Crumbs>
@@ -71,9 +74,10 @@ export function NewSessionPanel({
       />
       <div className="flex-1 overflow-y-auto px-4 py-4">
         <NewSessionForm
-          key={`${projectId ?? ""}:${worktree ?? ""}`}
+          key={`${projectId ?? ""}:${worktree ?? ""}:${fromNote?.note ?? ""}:${fromNote?.prompt ?? ""}`}
           initialProject={projectId}
           initialWorktree={worktree}
+          fromNote={fromNote}
           autoFocus
           onAddProject={() => onSelect({ kind: "add-project" })}
           onStarted={(id) => onCreated({ kind: "agent", id })}
@@ -128,6 +132,9 @@ export function ProjectPanel({
   const sessions = tree.agents.filter((a) => worktrees.some((w) => w.id === a.worktree_id)).length;
   const group = tree.groups.find((g) => g.projects.includes(project.id));
   const done = archivable(tree.agents.filter((a) => worktrees.some((w) => w.id === a.worktree_id)));
+  const [tab, setTab] = useState<ProjectTab>(lastProjectTab);
+  const notes = useNotes(project.id);
+  const toDo = openCount(notes);
 
   return (
     <>
@@ -197,41 +204,69 @@ export function ProjectPanel({
           {error}
         </button>
       )}
-      <div className="flex-1 overflow-y-auto">
-        <div className="flex gap-2 px-4 pt-4 pb-3">
-          <button className={primary} onClick={() => onSelect({ kind: "new", project: project.id })}>
-            <Plus /> New session
-          </button>
-          <button className={secondary} onClick={() => setBranching(!branching)} aria-expanded={branching}>
-            <Plus /> New branch
-          </button>
+      <Tabs<ProjectTab>
+        value={tab}
+        onChange={(t) => {
+          lastProjectTab = t;
+          setTab(t);
+        }}
+        options={[
+          ["branches", "Branches"],
+          ["notes", toDo ? `Notes · ${toDo}` : "Notes"],
+        ]}
+      />
+      {tab === "notes" ? (
+        <div className="flex-1 overflow-y-auto px-4 pt-4">
+          <NoteList
+            projectId={project.id}
+            state={notes}
+            onStart={(fromNote) => onSelect({ kind: "new", project: project.id, fromNote })}
+            openSession={(id) => onSelect({ kind: "agent", id })}
+          />
+          <div className="h-4" />
         </div>
-        {branching && (
-          <div className="px-4 pb-3">
-            <NewWorktree
-              projectId={project.id}
-              onDone={(id) => {
-                setBranching(false);
-                if (id) onCreated({ kind: "worktree", id });
-              }}
-            />
+      ) : (
+        <div className="flex-1 overflow-y-auto">
+          <div className="flex gap-2 px-4 pt-4 pb-3">
+            <button className={primary} onClick={() => onSelect({ kind: "new", project: project.id })}>
+              <Plus /> New session
+            </button>
+            <button className={secondary} onClick={() => setBranching(!branching)} aria-expanded={branching}>
+              <Plus /> New branch
+            </button>
           </div>
-        )}
-        {labels && <LabelEditor labels={labels} known={knownLabels} onChange={onLabels} />}
-        {project.muted && <p className="px-4 pb-2 text-sm text-muted">Notifications are muted for this project.</p>}
-        <div className="px-4 pt-2 pb-1 text-xs font-semibold tracking-wide text-muted uppercase">
-          {worktrees.length === 1 ? "1 checkout" : `${worktrees.length} checkouts`} · {sessions === 1 ? "1 session" : `${sessions} sessions`}
+          {branching && (
+            <div className="px-4 pb-3">
+              <NewWorktree
+                projectId={project.id}
+                onDone={(id) => {
+                  setBranching(false);
+                  if (id) onCreated({ kind: "worktree", id });
+                }}
+              />
+            </div>
+          )}
+          {labels && <LabelEditor labels={labels} known={knownLabels} onChange={onLabels} />}
+          {project.muted && <p className="px-4 pb-2 text-sm text-muted">Notifications are muted for this project.</p>}
+          <div className="px-4 pt-2 pb-1 text-xs font-semibold tracking-wide text-muted uppercase">
+            {worktrees.length === 1 ? "1 checkout" : `${worktrees.length} checkouts`} · {sessions === 1 ? "1 session" : `${sessions} sessions`}
+          </div>
+          <ul className="divide-y divide-line">
+            {worktrees.map((w) => (
+              <WorktreeRow key={w.id} worktree={w} agents={agentsIn(w.id)} onSelect={onSelect} />
+            ))}
+          </ul>
+          <ArchivedList tree={tree} worktreeIds={worktrees.map((w) => w.id)} showBranch onRestored={(id) => onCreated({ kind: "agent", id })} />
         </div>
-        <ul className="divide-y divide-line">
-          {worktrees.map((w) => (
-            <WorktreeRow key={w.id} worktree={w} agents={agentsIn(w.id)} onSelect={onSelect} />
-          ))}
-        </ul>
-        <ArchivedList tree={tree} worktreeIds={worktrees.map((w) => w.id)} showBranch onRestored={(id) => onCreated({ kind: "agent", id })} />
-      </div>
+      )}
     </>
   );
 }
+
+type ProjectTab = "branches" | "notes";
+/** The tab a project's panel opens on: the one last picked, so notes stay
+ * up while you go from project to project. */
+let lastProjectTab: ProjectTab = "branches";
 
 function WorktreeRow({ worktree, agents, onSelect }: { worktree: Worktree; agents: Agent[]; onSelect: (sel: Selection) => void }) {
   return (

@@ -150,6 +150,24 @@ export function PullRequestIcon({ className }: { className?: string }) {
   );
 }
 
+/** A project's notes, to jot down what's next. */
+export function NotesLink() {
+  return (
+    <Link to="/notes" className="grid size-10 place-items-center rounded-full active:bg-surface-2" aria-label="Notes">
+      <NotesIcon className="size-5" />
+    </Link>
+  );
+}
+
+export function NotesIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M6 3h9l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z" />
+      <path d="M9 10h6M9 14h6M9 18h3" />
+    </svg>
+  );
+}
+
 /** The map of every project — made for the PC's big screen. */
 export function MapLink() {
   return (

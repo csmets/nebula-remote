@@ -1,4 +1,5 @@
 import { memo, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import type { FromNote } from "../notes/Notes";
 import { ago, type Agent } from "../api";
 import type { Detail } from "./camera";
 import { CARD_HEAD, HEAD, PAD, ROW_H, type CardBox, type DistrictBox, type Point } from "./layout";
@@ -9,7 +10,7 @@ export type Selection =
   | { kind: "worktree"; id: string }
   | { kind: "project"; id: string }
   /** The new-session form, for a project or a checkout. */
-  | { kind: "new"; project?: string; worktree?: string }
+  | { kind: "new"; project?: string; worktree?: string; fromNote?: FromNote }
   | { kind: "add-project" }
   /** A group: its orchestrator, projects and workers. */
   | { kind: "group"; id: string }

@@ -92,6 +92,7 @@ export function Inspector({
           tree={tree}
           project={selection.project}
           worktree={selection.worktree}
+          fromNote={selection.fromNote}
           onSelect={onSelect}
           onCreated={onCreated}
           onClose={onClose}
