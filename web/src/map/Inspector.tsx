@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { useNavigate } from "react-router";
-import { ago, api, errorText, placeOf, type Agent, type Transcript, type Tree, type Worktree } from "../api";
+import { ago, api, errorText, etaOf, placeOf, type Agent, type Transcript, type Tree, type Worktree } from "../api";
 import { Composer } from "../components/Composer";
 import { DialogPanel } from "../components/DialogPanel";
 import { Segmented } from "../components/form";
@@ -18,6 +18,7 @@ import type { Labels } from "./Filter";
 import { heatOf } from "./model";
 import { Crumb, Crumbs, Menu, PanelHeader, Tabs } from "./panel";
 import { issueNumber } from "../issues/Issues";
+import { OutcomeStrip } from "../outcome/OutcomeCard";
 
 // xterm is heavy; it loads the first time a terminal tab opens.
 const TerminalPane = lazy(() => import("../pages/Terminal").then((m) => ({ default: m.TerminalPane })));
@@ -196,6 +197,7 @@ function AgentPanel({
         onClose={onClose}
       />
       {actions.strip}
+      <OutcomeStrip agent={agent} onChanges={() => setTab("changes")} onArchived={() => onSelect({ kind: "worktree", id: worktree.id })} />
       <Tabs
         value={tab}
         options={[
@@ -292,14 +294,17 @@ export function ChatPane({ agent }: { agent: Agent }) {
 function StatusLine({ agent }: { agent: Agent }) {
   const now = useNow(15_000);
   const look = statusLook(agent.status, agent.unseen);
+  const eta = etaOf(agent, now);
   const text =
     agent.status === "needs_feedback"
       ? "Waiting for you"
       : agent.status === "running"
-        ? "Working…"
+        ? eta
+          ? `Working · ${eta.text}`
+          : "Working…"
         : `${look.label} · ${ago(agent.status_changed_at, now)}${agent.alive ? "" : " · not running"}`;
   return (
-    <div className={`flex items-center gap-2 text-xs ${look.text}`}>
+    <div className={`flex items-center gap-2 text-xs ${look.text}`} title={eta?.title}>
       <Dot agent={agent} />
       {text}
     </div>

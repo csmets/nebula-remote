@@ -11,11 +11,11 @@ import {
 import { Link, useSearchParams } from "react-router";
 import { api, type Tree } from "../api";
 import { useStoredWidth } from "../components/resize";
-import { useNow } from "../components/ui";
+import { HourglassIcon, useNow } from "../components/ui";
 import { useLive } from "../tree";
 import { detailAt, fit, useCamera, zoomAt, type Camera } from "./camera";
 import { Plus, type Made } from "./Actions";
-import { District, Dot, HEAT_LOOK, type OpenMenu, type Place, type Selection } from "./District";
+import { busyTitle, District, Dot, HEAT_LOOK, longRunning, type OpenMenu, type Place, type Selection } from "./District";
 import { restoreAll } from "./Archived";
 import { MapMenu, type MenuTarget } from "./MapMenu";
 import { GroupFrame, GroupIcon } from "./GroupFrame";
@@ -671,6 +671,7 @@ export function MapPage() {
     for (const n of shown) for (const h of Object.keys(t) as Heat[]) t[h] += n.counts[h];
     return t;
   }, [shown]);
+  const busy = useMemo(() => longRunning(shown.flatMap((n) => n.worktrees.flatMap((w) => w.agents)), now), [shown, now]);
 
   return (
     <div className="fixed inset-0 overflow-hidden bg-bg select-none">
@@ -739,6 +740,7 @@ export function MapPage() {
 
       <Hud
         totals={totals}
+        busy={busy}
         onJump={(h) => jump(1, h)}
         onSearch={() => setSearching(true)}
         onNewSession={() => newSession()}
@@ -890,6 +892,7 @@ function IconButton({ label, onClick, children }: { label: string; onClick: () =
 
 function Hud({
   totals,
+  busy,
   onJump,
   onSearch,
   onNewSession,
@@ -898,6 +901,8 @@ function Hud({
   filterButton,
 }: {
   totals: Record<Heat, number>;
+  /** Working sessions likely to keep at it for a while yet. */
+  busy: number;
   onJump: (h: Heat) => void;
   onSearch: () => void;
   onNewSession: () => void;
@@ -920,6 +925,14 @@ function Hud({
           <span className={`size-2.5 rounded-full ${HEAT_LOOK[h].dot} ${h === "running" ? "animate-pulse" : ""}`} />
           {totals[h]}
           <span className="hidden sm:inline">{HEAT_LOOK[h].label}</span>
+          {h === "running" && busy > 0 && (
+            <span className="flex items-center gap-0.5 font-normal opacity-85" title={busyTitle(busy)}>
+              <span className="text-muted">·</span>
+              <HourglassIcon className="size-3.5" />
+              {busy}
+              <span className="hidden sm:inline">for a while</span>
+            </span>
+          )}
         </button>
       ))}
       <span className="mx-1 h-5 w-px bg-line" />

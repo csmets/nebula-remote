@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
-import { ago, placeOf, type Agent, type Tree } from "../api";
+import { ago, etaOf, placeOf, type Agent, type Tree } from "../api";
 import { BellIcon, Button, GearLink, Header, IssuesLink, MapLink, NotesLink, ProjectsLink, PullRequestsLink, StatusDot, statusLook, useNow } from "../components/ui";
+import { DoneSection } from "../outcome/OutcomeCard";
 import { enablePush, pushState, type PushState } from "../push";
 import { useLive } from "../tree";
 import { TidyLink } from "../tidy/Tidy";
@@ -26,7 +27,7 @@ export function Inbox() {
           <p className="py-8 text-center text-sm text-muted">Nothing needs you. Everything is idle.</p>
         )}
         <Section title="Needs you" agents={needs} tree={tree} now={now} />
-        <Section title="Done" agents={done} tree={tree} now={now} />
+        <DoneSection agents={done} tree={tree} now={now} />
         <Section title="Working" agents={working} tree={tree} now={now} />
         <Idle agents={rest} tree={tree} now={now} />
       </main>
@@ -79,6 +80,7 @@ function Section({ title, agents, tree, now }: { title: string; agents: Agent[];
 
 function SessionCard({ agent, tree, now }: { agent: Agent; tree: Tree; now: number }) {
   const { project, branch, isMain, muted } = placeOf(tree, agent);
+  const eta = etaOf(agent, now);
   return (
     <Link
       to={`/s/${agent.id}`}
@@ -87,7 +89,11 @@ function SessionCard({ agent, tree, now }: { agent: Agent; tree: Tree; now: numb
       <div className="flex items-center gap-2">
         <StatusDot agent={agent} />
         <span className="truncate font-medium">{agent.name}</span>
-        <span className="ml-auto shrink-0 text-xs text-muted">{ago(agent.status_changed_at, now)}</span>
+        {eta ? (
+          <span className={`ml-auto shrink-0 text-xs ${eta.over ? "text-amber" : "text-muted"}`}>{eta.text}</span>
+        ) : (
+          <span className="ml-auto shrink-0 text-xs text-muted">{ago(agent.status_changed_at, now)}</span>
+        )}
       </div>
       <div className="mt-1 flex items-center gap-1 text-xs text-muted">
         <span className="truncate">

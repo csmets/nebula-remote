@@ -109,6 +109,7 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/push/subscribe", post(subscribe))
         .route("/push/unsubscribe", post(unsubscribe))
         .route("/push/test", post(test_push))
+        .merge(crate::outcome::routes())
         .merge(crate::tidy::routes())
         .route_layer(middleware::from_fn_with_state(state.clone(), require_device));
     let api = Router::new()

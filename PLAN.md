@@ -80,6 +80,7 @@ The server can drive agents that run shell commands, so:
 | 4. Polish | "At desk" mute, per-project mute, diff / PR view, Tailscale | ✅ — see Phase 4 findings |
 | 5. Review PRs | Open pull requests per project, a PR's diff, and PR sessions that review them | ✅ — see Phase 5 findings |
 | Groups | Projects grouped on the map, with an orchestrator that runs a feature across them | ✅ — see Groups findings |
+| Estimates | How long each session's current prompt is likely to take, on the map and the inbox | ✅ — see Estimates findings |
 | Next? | Voice replies (phone mic → text), read-aloud of answers | Not started |
 
 ## Phase 0 findings
@@ -293,3 +294,65 @@ sessions in an isolated nebula daemon on a shared clone of it.
   folder-trust prompt reaches the user (map, phone) but isn't queued as
   worker news: the orchestrator mustn't answer it, and its turn would only
   repeat what the user already sees.
+
+## Estimates findings
+
+- **Turns are lopsided.** Across ~1,600 of the user's Claude turns (prompt
+  to the agent's last reply): half are done in under 4 minutes, a quarter
+  take over 15, one in ten over 40. So a few coarse sizes are enough to
+  tell the quick fixes from the long hauls: quick (< 5 min), short (5–20),
+  medium (20–45), long (45+).
+- **The project's own history is the evidence.** Haiku alone sizes by how
+  big a task sounds, and over-guesses on a repo where agents finish
+  features in minutes. Shown that project's last 40 prompts with their real
+  times (and its counts per size), it goes with what similar prompts took.
+  Backtested by `examples/estimate.rs` on each project's last 40 turns,
+  sized from only the history before each: nebula-remote 24/40 exact, 37/40
+  within one size; clucking-mad 19/40 exact (always guessing its commonest
+  size: 15/40), 35/40 within one. Long game features are undershot, which
+  is why a turn that outruns its guess says so.
+- **Short answers need the question.** "Yes, let's build it" takes as long
+  as what it agrees to, so the agent's reply before the prompt goes along,
+  from the transcript (nebula keeps only a clipped line of the prompt).
+- **Transcripts are big.** One project here has 3.7 GB of them, and reading
+  it whole took minutes. Only the last 32 MB of each of the 80 newest
+  transcripts is read, message content stays unparsed JSON until a text
+  block is wanted, and an unchanged file isn't read again: 1.5 s the first
+  time. A transcript written to in the last 10 minutes may be mid-turn, so
+  its last turn isn't counted.
+- **Headless and bare.** `claude -p --tools "" --setting-sources ""
+  --strict-mcp-config --no-session-persistence`, from a temp folder, with
+  its own system prompt: no project CLAUDE.md or hooks, nothing written to
+  `~/.claude/projects` to skew later history. About 2 s an answer, three at
+  once at most. Only running sessions with a prompt from the last 6 hours
+  are sized, once per prompt, so a server restart re-asks only for what's
+  running.
+
+## Outcome cards findings
+
+- **What a Bash call's result says.** Claude marks a command that exited
+  non-zero `is_error: true`, with `Exit code N` as the result's first line.
+  An `is_error` without it is a refusal (a declined permission, a hook), so
+  no verdict. Many runs pipe through `tail` or `grep`, which hide the exit
+  code: there the verdict comes from the output (`test result: FAILED`,
+  `error[E…`, `npm ERR!`, `--- FAIL`, "Tests 2 failed", an echoed
+  `exit=101`). A grep that found nothing also exits 1, so a failed run with
+  empty output whose last stage is a grep isn't called a failure.
+- **Background runs settle later.** `run_in_background` answers at once
+  ("Command running in background with ID: …"). The end arrives as a user
+  message `<task-notification>` with `<tool-use-id>`, `<status>`
+  (completed, failed, killed), a `<summary>` ending "(exit code N)" and an
+  `<output-file>`. A large output comes back as `<persisted-output>` naming
+  the file it was saved to, read from its tail.
+- **One git and gh read per branch move.** A card's git and GitHub facts
+  are cached per session, keyed by its last status change and a stamp of
+  file sizes and mtimes (HEAD, index, reflog, packed-refs, the branch's ref
+  and origin's), so an inbox of 50 finished sessions costs one stat pass
+  each when nothing moved: 17 s cold, 0.3 s warm on this PC's 50. A
+  session's own edits are read when it finishes (its status changed), but
+  edits made after that, at the desk say, don't move the stamp until
+  something is staged, so the diffstat is also re-read after 15 minutes; a
+  PR in flux (checks running, no mergeable verdict yet) after 1 minute, an
+  open one after 10, none after 30.
+- **A detached HEAD has no PR.** `gh pr view` there says "not on any
+  branch"; it's read as no PR, not an error.

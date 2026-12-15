@@ -9,6 +9,7 @@ import { Inbox } from "./pages/Inbox";
 import { IssuePage, IssuesPage } from "./issues/Issues";
 import { NotesHome, NotesPage } from "./notes/Notes";
 import { NewSession } from "./pages/NewSession";
+import { TriagePage } from "./outcome/Triage";
 import { AddProject, ProjectPage, Projects } from "./pages/Projects";
 import { Pair } from "./pages/Pair";
 import { PullRequestPage, PullRequests } from "./pages/PullRequests";
@@ -86,6 +87,7 @@ function App() {
             </Suspense>
           }
         />
+        <Route path="/triage" element={<TriagePage />} />
         <Route path="/settings" element={<Settings />} />
         <Route path="/tidy" element={<TidyPage />} />
         <Route path="/new" element={<NewSession />} />
