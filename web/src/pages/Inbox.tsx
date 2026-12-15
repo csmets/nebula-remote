@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { ago, etaOf, placeOf, type Agent, type Tree } from "../api";
 import { BellIcon, Button, GearLink, Header, IssuesLink, MapLink, NotesLink, ProjectsLink, PullRequestsLink, StatusDot, statusLook, useNow } from "../components/ui";
+import { DoneSection } from "../outcome/OutcomeCard";
 import { enablePush, pushState, type PushState } from "../push";
 import { useLive } from "../tree";
 
@@ -25,7 +26,7 @@ export function Inbox() {
           <p className="py-8 text-center text-sm text-muted">Nothing needs you. Everything is idle.</p>
         )}
         <Section title="Needs you" agents={needs} tree={tree} now={now} />
-        <Section title="Done" agents={done} tree={tree} now={now} />
+        <DoneSection agents={done} tree={tree} now={now} />
         <Section title="Working" agents={working} tree={tree} now={now} />
         <Idle agents={rest} tree={tree} now={now} />
       </main>

@@ -18,6 +18,7 @@ import type { Labels } from "./Filter";
 import { heatOf } from "./model";
 import { Crumb, Crumbs, Menu, PanelHeader, Tabs } from "./panel";
 import { issueNumber } from "../issues/Issues";
+import { OutcomeStrip } from "../outcome/OutcomeCard";
 
 // xterm is heavy; it loads the first time a terminal tab opens.
 const TerminalPane = lazy(() => import("../pages/Terminal").then((m) => ({ default: m.TerminalPane })));
@@ -196,6 +197,7 @@ function AgentPanel({
         onClose={onClose}
       />
       {actions.strip}
+      <OutcomeStrip agent={agent} onChanges={() => setTab("changes")} onArchived={() => onSelect({ kind: "worktree", id: worktree.id })} />
       <Tabs
         value={tab}
         options={[
