@@ -4,6 +4,7 @@ import { Segmented, Switch } from "../components/form";
 import { Button, Card, Header } from "../components/ui";
 import { disablePush, enablePush, pushState, type PushState } from "../push";
 import { useLive } from "../tree";
+import { TidySettingsCard } from "../tidy/Tidy";
 import { CertSteps } from "./Pair";
 
 const DESK_TEXT: Record<Desk, string> = {
@@ -208,6 +209,8 @@ export function Settings() {
             </div>
           </Card>
         )}
+
+        <TidySettingsCard />
 
         {device && <AwayFromHome tailnetUrl={device.tailnet_url} />}
 

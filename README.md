@@ -82,6 +82,29 @@ rename, mute or remove a project. Archiving can be undone from the toast.
 Archived sessions are listed under **Archived** in a branch's or project's
 panel, where you can restore them or delete them for good.
 
+## Tidy
+
+**Tidy** (beside the inbox's Idle list, or on the map's top bar) lists what's
+done with, project by project, and what it has tidied:
+
+| | |
+|---|---|
+| **Merged** | The branch's pull request merged: its sessions are archived and nebula's own merged cleanup removes the worktree, after checking it's clean, still on the merged commit, and nothing runs in it |
+| **Stale** | A session you've read, with no pull request open, untouched for 3 days (or 1, 7, 14): archived, so it can be restored |
+| **Closed** | The pull request closed without merging: shows what deleting the worktree would lose |
+| **Empty** | No sessions left and nothing its base lacks |
+
+Tick what should go and tap **Tidy**. Stale sessions come back with **Undo**
+(or from **Archived**), and a removed worktree's sessions leave with it. It
+never touches a main checkout (only its stale sessions), a worktree with a
+session working or waiting on you, or a group orchestrator's folder.
+
+Merged worktrees and stale sessions can also go on their own, every hour:
+turn either on in **Settings → Tidy on its own**. Both are off until you do,
+and while both are off nothing runs in the background; the page looks things
+over when you open it. Asking GitHub is one `gh api graphql` query per
+project. What it did is kept in `~/.local/share/nebula-remote/tidy.json`.
+
 ## Notes
 
 Each project keeps notes: things to do next, jotted down on the phone while
