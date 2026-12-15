@@ -321,7 +321,7 @@ function ChangesPane({ worktree, agentId, refresh }: { worktree: Worktree; agent
         </button>
       </div>
       {error && <p className="rounded-lg bg-red/10 p-3 text-sm text-red">{error}</p>}
-      {changes && <ChangeList changes={changes} scope={scope} onOpenFile={open} />}
+      {changes && <ChangeList worktreeId={worktree.id} changes={changes} scope={scope} onOpenFile={open} />}
       {!changes && !error && <p className="py-8 text-center text-sm text-muted">Loading…</p>}
       {changes && changes.files.length > 0 && <p className="text-center text-xs text-muted">Click a line to open the file there, to read it whole and comment.</p>}
     </div>
