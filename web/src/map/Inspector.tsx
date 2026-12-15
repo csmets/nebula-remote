@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { useNavigate } from "react-router";
 import { ago, api, errorText, placeOf, type Agent, type Transcript, type Tree, type Worktree } from "../api";
 import { Composer } from "../components/Composer";
@@ -17,6 +17,9 @@ import { GroupPanel, NewGroupPanel } from "./GroupPanel";
 import type { Labels } from "./Filter";
 import { heatOf } from "./model";
 import { Crumb, Crumbs, Menu, PanelHeader, Tabs } from "./panel";
+
+// xterm is heavy; it loads the first time a terminal tab opens.
+const TerminalPane = lazy(() => import("../pages/Terminal").then((m) => ({ default: m.TerminalPane })));
 
 export const PANEL_DEFAULT = 480;
 const PANEL_MIN = 360;
@@ -143,7 +146,7 @@ function AgentPanel({
   onClose: () => void;
 }) {
   const { project, projectId, branch, isMain } = placeOf(tree, agent);
-  const [tab, setTab] = useState<"chat" | "changes">("chat");
+  const [tab, setTab] = useState<"chat" | "changes" | "terminal">("chat");
   const actions = useAgentActions(agent, () => onSelect({ kind: "worktree", id: worktree.id }));
 
   // Looking at it reads it, as it would in nebula.
@@ -187,10 +190,17 @@ function AgentPanel({
         options={[
           ["chat", "Chat"],
           ["changes", "Changes"],
+          ["terminal", "Terminal"],
         ]}
         onChange={setTab}
       />
-      {tab === "chat" ? <ChatPane agent={agent} /> : <ChangesPane worktree={worktree} agentId={agent.id} refresh={agent.status} />}
+      {tab === "chat" && <ChatPane agent={agent} />}
+      {tab === "changes" && <ChangesPane worktree={worktree} agentId={agent.id} refresh={agent.status} />}
+      {tab === "terminal" && (
+        <Suspense fallback={<p className="py-8 text-center text-sm text-muted">Loading…</p>}>
+          <TerminalPane key={agent.id} id={agent.id} fitTo="panel" />
+        </Suspense>
+      )}
     </>
   );
 }
