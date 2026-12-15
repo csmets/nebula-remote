@@ -120,6 +120,15 @@ export function BellIcon({ off, className }: { off?: boolean; className?: string
   );
 }
 
+export function HourglassIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M6 3h12M6 21h12" />
+      <path d="M7 3c0 5 10 6 10 9s-10 4-10 9M17 3c0 5-10 6-10 9s10 4 10 9" />
+    </svg>
+  );
+}
+
 export function ProjectsLink() {
   return (
     <Link to="/projects" className="grid size-10 place-items-center rounded-full active:bg-surface-2" aria-label="Projects">

@@ -10,11 +10,13 @@ import { Inbox } from "./pages/Inbox";
 import { IssuePage, IssuesPage } from "./issues/Issues";
 import { NotesHome, NotesPage } from "./notes/Notes";
 import { NewSession } from "./pages/NewSession";
+import { TriagePage } from "./outcome/Triage";
 import { AddProject, ProjectPage, Projects } from "./pages/Projects";
 import { Pair } from "./pages/Pair";
 import { PullRequestPage, PullRequests } from "./pages/PullRequests";
 import { Session } from "./pages/Session";
 import { Settings } from "./pages/Settings";
+import { TidyPage } from "./tidy/Tidy";
 import { refreshPush, serviceWorker } from "./push";
 import { TreeProvider } from "./tree";
 import "./index.css";
@@ -86,7 +88,9 @@ function App() {
             </Suspense>
           }
         />
+        <Route path="/triage" element={<TriagePage />} />
         <Route path="/settings" element={<Settings />} />
+        <Route path="/tidy" element={<TidyPage />} />
         <Route path="/new" element={<NewSession />} />
         <Route path="/projects" element={<Projects />} />
         <Route path="/projects/add" element={<AddProject />} />

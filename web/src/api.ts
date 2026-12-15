@@ -214,6 +214,11 @@ export interface Agent {
   model: string | null;
   alive: boolean;
   last_prompt: string | null;
+  /** Epoch ms the last prompt was sent: when the current turn began. */
+  prompt_at: number | null;
+  /** How long that turn is likely to take, judged from how long similar
+   * prompts took in this project. Null until sized. */
+  estimate: Size | null;
   /** An orchestrator coordinates other sessions; a worker does the work. */
   role: "worker" | "orchestrator";
   /** The GitHub issue it was started for. */
@@ -372,6 +377,53 @@ export async function setProjectMuted(id: string, muted: boolean) {
 
 export function errorText(e: unknown) {
   return e instanceof Error ? e.message : String(e);
+}
+
+/** A turn's likely length: under 5 minutes, 5–20, 20–45, or longer. */
+export type Size = "quick" | "short" | "medium" | "long";
+
+const SIZES: Record<Size, { guess: string; upTo: number; says: string }> = {
+  quick: { guess: "<5m", upTo: 5, says: "under 5 minutes" },
+  short: { guess: "~15m", upTo: 20, says: "5 to 20 minutes" },
+  medium: { guess: "~30m", upTo: 45, says: "20 to 45 minutes" },
+  long: { guess: "1h+", upTo: Infinity, says: "over 45 minutes" },
+};
+
+/** Working this long, a session counts as busy for a while. */
+const A_WHILE_MIN = 20;
+
+export interface Eta {
+  /** How long it has been working on this prompt, e.g. "12m". */
+  elapsed: string;
+  /** The guess, e.g. "~30m". */
+  guess: string;
+  /** "12m of ~30m", or "50m · past 45m" once it outruns the guess. */
+  text: string;
+  over: boolean;
+  /** Likely to keep going a while yet: 20 minutes or more all told. */
+  long: boolean;
+  /** The guess spelled out, for a tooltip. */
+  title: string;
+}
+
+/** How a working session's turn is going against its estimate; null while
+ * it isn't working or hasn't been sized. */
+export function etaOf(agent: Pick<Agent, "status" | "prompt_at" | "estimate">, now = Date.now()): Eta | null {
+  if (agent.status !== "running" || agent.prompt_at == null || !agent.estimate) return null;
+  const size = SIZES[agent.estimate];
+  const mins = Math.max(0, (now - agent.prompt_at) / 60_000);
+  const elapsed = mins < 1 ? "<1m" : mins < 60 ? `${Math.floor(mins)}m` : `${Math.floor(mins / 60)}h ${Math.floor(mins % 60)}m`;
+  const over = mins > size.upTo;
+  return {
+    elapsed,
+    guess: size.guess,
+    text: over ? `${elapsed} · past ${size.upTo}m` : `${elapsed} of ${size.guess}`,
+    over,
+    long: agent.estimate === "medium" || agent.estimate === "long" || mins >= A_WHILE_MIN,
+    title: over
+      ? `Working ${elapsed}: longer than the ${size.says} guessed`
+      : `Likely ${size.says}, going by how long similar prompts took in this project`,
+  };
 }
 
 export function ago(ms: number, now = Date.now()) {

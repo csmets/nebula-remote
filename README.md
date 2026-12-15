@@ -49,6 +49,29 @@ the desk in the meantime is never sent. Change the delay, or turn this off, in
 **Settings**. Mute a noisy project from its page (the bell) or in
 **Settings → Muted projects**.
 
+## What a finished session did
+
+Each finished session in the inbox's **Done** is a card with what it did,
+so you can decide without opening it: what it **said** (its last message's
+first sentence or two), the question it **asks** if it ended on one, its
+**PR** (state, checks, review, conflicts), what **changed** on its branch
+(files and lines against the base, commits, uncommitted and unpushed work)
+and what it **checked**: the tests, builds and linters it ran this turn and
+whether they passed, read from its transcript. Archive it (with undo), reply
+in place, or open the PR or the changes. A session selected on the map shows
+the same facts at the top of its panel.
+
+**Triage all** steps through the Done cards one at a time: archive, keep
+(marks it read), reply, open the PR or the changes, or skip. At the PC the
+keys are a, m, r, o, c and j / k. When nothing is unread but finished
+sessions you've already read are still open, the inbox offers to step
+through those instead.
+
+A finish notification carries the card on one line ("Done — PR #184 open,
+checks passing, 6 files +210 −14"). Back at the PC after half an hour or
+more away, one notification sums up what happened meanwhile ("6 finished,
+3 PRs ready, 1 needs you") and opens triage.
+
 ## Tidying up on the map
 
 Right-click a session, a branch or a project on the map (long-press on the
@@ -58,6 +81,29 @@ finished sessions at once, delete a worktree (after a check for unsaved work),
 rename, mute or remove a project. Archiving can be undone from the toast.
 Archived sessions are listed under **Archived** in a branch's or project's
 panel, where you can restore them or delete them for good.
+
+## Tidy
+
+**Tidy** (beside the inbox's Idle list, or on the map's top bar) lists what's
+done with, project by project, and what it has tidied:
+
+| | |
+|---|---|
+| **Merged** | The branch's pull request merged: its sessions are archived and nebula's own merged cleanup removes the worktree, after checking it's clean, still on the merged commit, and nothing runs in it |
+| **Stale** | A session you've read, with no pull request open, untouched for 3 days (or 1, 7, 14): archived, so it can be restored |
+| **Closed** | The pull request closed without merging: shows what deleting the worktree would lose |
+| **Empty** | No sessions left and nothing its base lacks |
+
+Tick what should go and tap **Tidy**. Stale sessions come back with **Undo**
+(or from **Archived**), and a removed worktree's sessions leave with it. It
+never touches a main checkout (only its stale sessions), a worktree with a
+session working or waiting on you, or a group orchestrator's folder.
+
+Merged worktrees and stale sessions can also go on their own, every hour:
+turn either on in **Settings → Tidy on its own**. Both are off until you do,
+and while both are off nothing runs in the background; the page looks things
+over when you open it. Asking GitHub is one `gh api graphql` query per
+project. What it did is kept in `~/.local/share/nebula-remote/tidy.json`.
 
 ## Notes
 
@@ -100,6 +146,24 @@ elsewhere on a diagram for full screen with zoom. Nothing in a diagram
 links outside the app. It uses `claude` from the service's
 PATH (or `NEBULA_REMOTE_CLAUDE`) and Sonnet (or
 `NEBULA_REMOTE_DIAGRAM_MODEL`).
+
+## How long it'll take
+
+Each prompt a session starts working on gets a rough size: under 5 minutes,
+~15, ~30, or an hour or more. A working session shows how it's going against
+that ("12m of ~30m"), and "past 45m" in amber once it outruns the guess. On
+the map, a project's header and the bar at the top count the sessions likely
+to be busy for 20 minutes or more (⧗), so you can tell at a glance when it's
+time to go do something else.
+
+The guess comes from Claude Code run headless on the PC with no tools, on
+Haiku (or `NEBULA_REMOTE_ESTIMATE_MODEL`). It's shown the prompt, what the
+agent said just before it (so "yes, build it" is sized as the build), and
+that project's recent prompts with how long each really took, timed from
+the transcripts in `~/.claude/projects`. It takes a couple of seconds, once
+per prompt. It's a size, not a clock: right about half the time and within
+one size nine times in ten on this repo's own history
+(`cargo run --example estimate -- <repo> [turns]` replays it).
 
 ## Talking a review through with the agent
 
