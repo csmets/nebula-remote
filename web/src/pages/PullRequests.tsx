@@ -262,7 +262,14 @@ function templateText(template: Template, pr: OpenPr) {
       return [
         `Review pull request ${who}, into ${pr.base}.`,
         `Read its description and the whole diff (gh pr view ${pr.number}, gh pr diff ${pr.number}), and open the code around each change wherever the diff alone doesn't tell you enough. Look for bugs, unhandled edge cases, security problems, missing or weak tests, and anything that goes against this codebase's conventions.`,
-        "List what you find, most serious first, each with file:line, why it matters and a suggested fix. Don't change any code, push, or post to GitHub unless I ask.",
+        "File each finding in nebula-remote's code view, under the lines it's about, so I can read it beside the code and talk it through with you there. One command per finding:",
+        [
+          "nebula-remote review comment --file path/to/file.ts --line 42-48 --severity high --title \"One-line summary\" <<'EOF'",
+          "Why it matters, and a suggested fix (Markdown).",
+          "EOF",
+        ].join("\n"),
+        "Line numbers are for the files as they are in this worktree, which is the pull request's head: comment on the new code, or leave out --line for a file as a whole. Severity is high, medium, low, nit or question. Once you've filed them all, give me a short summary here: how many of each severity, and your overall take.",
+        "When I reply in a thread, a message starting with [code review] tells you which; answer with `nebula-remote review reply <thread>` as it says. Don't change any code, push, or post anything to GitHub unless I ask.",
       ].join("\n\n");
     case "explain":
       return `Walk me through pull request ${who}, into ${pr.base}: what it changes and why, how the pieces fit together, and the order to read the files in. Point out anything that looks risky or that you'd question. Don't change any code or post to GitHub.`;
@@ -312,6 +319,7 @@ export function PullRequestPage() {
         }
       : null;
   const { worktree, agents } = pr ? sessionsOn(tree, projectId, pr.head) : { worktree: undefined, agents: [] };
+  const threads = useOpenThreads(worktree?.id, agents.map((a) => `${a.status}${a.status_changed_at}`).join());
 
   return (
     <>
@@ -365,7 +373,7 @@ export function PullRequestPage() {
                     Sessions on it <span className="font-normal">{agents.length}</span>
                   </h2>
                   <Link to={codeUrl(worktree.id)} className="ml-auto text-xs font-medium text-accent">
-                    Browse the code
+                    {threads ? `Browse the code · ${threads} open thread${threads === 1 ? "" : "s"}` : "Browse the code"}
                   </Link>
                 </div>
                 <div className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
@@ -392,6 +400,24 @@ export function PullRequestPage() {
       </main>
     </>
   );
+}
+
+/** How many review threads are open on a worktree, asked again as its
+ * sessions move. */
+function useOpenThreads(worktreeId: string | undefined, activity: string) {
+  const [open, setOpen] = useState(0);
+  useEffect(() => {
+    if (!worktreeId) return setOpen(0);
+    let live = true;
+    api<{ threads: { resolved: boolean }[] }>(`/api/worktrees/${worktreeId}/discussion`).then(
+      (d) => live && setOpen((d.threads ?? []).filter((t) => !t.resolved).length),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [worktreeId, activity]);
+  return open;
 }
 
 function StartReview({

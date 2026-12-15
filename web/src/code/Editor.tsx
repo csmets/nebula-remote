@@ -18,7 +18,8 @@ import {
   type Tooltip,
 } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { languageFor } from "./files";
 import { lineDiff } from "./linediff";
 
@@ -29,6 +30,15 @@ export interface Mark {
   end: number;
   body: string;
   outdated?: boolean;
+}
+
+/** A conversation with the agent, drawn under its lines. `key` changes
+ * whenever what it shows does. */
+export interface ThreadMark {
+  id: string;
+  start: number;
+  end: number;
+  key: string;
 }
 
 /** The comment being written (a new one, or `id` being edited). */
@@ -46,7 +56,12 @@ export interface EditorHandlers {
   removeComment(id: string): void;
   draft(body: string): void;
   submit(body: string): void;
+  /** Sends what's written to the agent at once, as a question in a thread
+   * of its own. Undefined when there's no one to ask. */
+  ask?(body: string): void;
   cancel(): void;
+  /** A thread's card, drawn inside the code. */
+  renderThread(id: string): ReactNode;
   /** An edit moved commented lines. */
   moved(marks: { id: string; start: number; end: number }[], composing: { start: number; end: number } | null): void;
   /** Typed into, while editing. */
@@ -56,7 +71,7 @@ export interface EditorHandlers {
 
 // -- comments in the text --
 
-const setMarks = StateEffect.define<{ marks: Mark[]; composing: Composing | null }>();
+const setMarks = StateEffect.define<{ marks: Mark[]; threads: ThreadMark[]; composing: Composing | null }>();
 /** A change that came from disk, not from typing. */
 const fromDisk = Annotation.define<boolean>();
 
@@ -69,6 +84,7 @@ interface Placed<T> {
 
 interface MarksState {
   marks: Placed<Mark>[];
+  threads: Placed<ThreadMark>[];
   composing: Placed<Composing> | null;
 }
 
@@ -81,19 +97,20 @@ function place<T extends { start: number; end: number }>(doc: Text, item: T): Pl
 }
 
 const marksField = StateField.define<MarksState>({
-  create: () => ({ marks: [], composing: null }),
+  create: () => ({ marks: [], threads: [], composing: null }),
   update(value, tr) {
     for (const e of tr.effects) {
       if (e.is(setMarks)) {
         return {
           marks: e.value.marks.filter((m) => m.start > 0).map((m) => place(tr.state.doc, m)),
+          threads: e.value.threads.filter((m) => m.start > 0).map((m) => place(tr.state.doc, m)),
           composing: e.value.composing ? place(tr.state.doc, e.value.composing) : null,
         };
       }
     }
     if (!tr.docChanged) return value;
     const map = <T,>(p: Placed<T>): Placed<T> => ({ ...p, from: tr.changes.mapPos(p.from, 1), to: tr.changes.mapPos(p.to, 1) });
-    return { marks: value.marks.map(map), composing: value.composing && map(value.composing) };
+    return { marks: value.marks.map(map), threads: value.threads.map(map), composing: value.composing && map(value.composing) };
   },
 });
 
@@ -147,6 +164,55 @@ class CommentWidget extends WidgetType {
   }
 }
 
+/** A thread, drawn by React inside the code: its reply box keeps what's
+ * typed while the thread's messages change around it. */
+class ThreadWidget extends WidgetType {
+  constructor(
+    readonly mark: ThreadMark,
+    readonly h: { current: EditorHandlers },
+  ) {
+    super();
+  }
+  eq(o: ThreadWidget) {
+    return o.mark.id === this.mark.id && o.mark.key === this.mark.key;
+  }
+  toDOM(view: EditorView) {
+    const outer = el("div", "cm-review-wrap");
+    const host = el("div", "");
+    outer.append(host);
+    // Keys typed into the card are the card's, not the editor's.
+    outer.addEventListener("keydown", (e) => e.stopPropagation());
+    const root = createRoot(host);
+    const resized = new ResizeObserver(() => view.requestMeasure());
+    resized.observe(outer);
+    roots.set(outer, { root, resized });
+    root.render(this.h.current.renderThread(this.mark.id));
+    return outer;
+  }
+  updateDOM(dom: HTMLElement) {
+    const r = roots.get(dom);
+    if (!r) return false;
+    r.root.render(this.h.current.renderThread(this.mark.id));
+    return true;
+  }
+  destroy(dom: HTMLElement) {
+    const r = roots.get(dom);
+    if (!r) return;
+    roots.delete(dom);
+    r.resized.disconnect();
+    // Not while React may be rendering another root.
+    setTimeout(() => r.root.unmount());
+  }
+  get estimatedHeight() {
+    return 120;
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
+const roots = new WeakMap<HTMLElement, { root: Root; resized: ResizeObserver }>();
+
 class ComposerWidget extends WidgetType {
   constructor(
     readonly c: Composing,
@@ -190,9 +256,17 @@ class ComposerWidget extends WidgetType {
     actions.append(el("span", "cm-review-hint", "Ctrl+Enter to add · Esc to cancel"));
     const cancel = el("button", "cm-review-btn", "Cancel");
     cancel.onclick = () => this.h.current.cancel();
-    const ok = el("button", "cm-review-btn cm-review-primary", this.c.id ? "Update" : "Add comment");
+    const ok = el("button", "cm-review-btn cm-review-primary", this.c.id ? "Update" : "Add to review");
+    ok.title = "Collect it in your review, to send to the agent with the rest";
     ok.onclick = () => area.value.trim() && this.h.current.submit(area.value);
-    actions.append(cancel, ok);
+    actions.append(cancel);
+    if (!this.c.id && this.h.current.ask) {
+      const ask = el("button", "cm-review-btn cm-review-ask", "Ask the agent");
+      ask.title = "Send it now as a question, and talk it through in a thread here";
+      ask.onclick = () => area.value.trim() && this.h.current.ask?.(area.value);
+      actions.append(ask);
+    }
+    actions.append(ok);
     box.append(head, area, actions);
     const outer = wrap(box);
     requestAnimationFrame(() => {
@@ -208,11 +282,12 @@ class ComposerWidget extends WidgetType {
 }
 
 const commentedLine = Decoration.line({ class: "cm-reviewed" });
+const threadLine = Decoration.line({ class: "cm-threaded" });
 const composingLine = Decoration.line({ class: "cm-reviewing" });
 
 function commentDecorations(h: { current: EditorHandlers }) {
   return EditorView.decorations.compute([marksField], (state): DecorationSet => {
-    const { marks, composing } = state.field(marksField);
+    const { marks, threads, composing } = state.field(marksField);
     const doc = state.doc;
     const out: Range<Decoration>[] = [];
     const lines = (from: number, to: number, deco: Decoration) => {
@@ -223,6 +298,10 @@ function commentDecorations(h: { current: EditorHandlers }) {
       const start = doc.lineAt(p.from).number;
       const end = doc.lineAt(p.to).number;
       out.push(Decoration.widget({ widget: new CommentWidget(p.item, start, end, h), block: true, side: 1 }).range(doc.lineAt(p.to).to));
+    }
+    for (const p of threads) {
+      lines(p.from, p.to, threadLine);
+      out.push(Decoration.widget({ widget: new ThreadWidget(p.item, h), block: true, side: 1 }).range(doc.lineAt(p.to).to));
     }
     if (composing) {
       lines(composing.from, composing.to, composingLine);
@@ -380,6 +459,7 @@ const theme = EditorView.theme({
   ".cm-deletedLineGutter": { backgroundColor: "var(--red)" },
   ".cm-reviewed": { backgroundColor: "color-mix(in srgb, var(--amber) 9%, transparent)" },
   ".cm-reviewing": { backgroundColor: "color-mix(in srgb, var(--accent) 14%, transparent)" },
+  ".cm-threaded": { backgroundColor: "color-mix(in srgb, var(--accent) 7%, transparent)" },
 });
 
 function isDark() {
@@ -419,6 +499,7 @@ export function CodeEditor({
   editable,
   commentable,
   marks,
+  threads = [],
   composing,
   jump,
   handlers,
@@ -432,6 +513,7 @@ export function CodeEditor({
   editable: boolean;
   commentable: boolean;
   marks: Mark[];
+  threads?: ThreadMark[];
   composing: Composing | null;
   jump: Jump | null;
   handlers: EditorHandlers;
@@ -507,7 +589,7 @@ export function CodeEditor({
     });
     const v = new EditorView({ state, parent: host.current! });
     view.current = v;
-    v.dispatch({ effects: setMarks.of({ marks, composing }) });
+    v.dispatch({ effects: setMarks.of({ marks, threads, composing }) });
 
     let cancelled = false;
     languageFor(path).then((lang) => {
@@ -552,8 +634,8 @@ export function CodeEditor({
   }, [editable]);
 
   useEffect(() => {
-    view.current?.dispatch({ effects: setMarks.of({ marks, composing }) });
-  }, [marks, composing]);
+    view.current?.dispatch({ effects: setMarks.of({ marks, threads, composing }) });
+  }, [marks, threads, composing]);
 
   useEffect(() => {
     const v = view.current;

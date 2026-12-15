@@ -35,6 +35,7 @@ export const ICONS = {
   check: "M20 6L9 17l-5-5",
   trash: "M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14",
   send: "M22 2L11 13M22 2l-7 20-4-9-9-4z",
+  thread: "M7 8h10M7 12h6M21 12a9 9 0 0 1-13.5 7.8L3 21l1.2-4.5A9 9 0 1 1 21 12z",
 };
 
 /** A path shown as a dimmed folder and a bold name. */
@@ -116,6 +117,7 @@ export function ChangedList({
   files,
   current,
   counts,
+  threads,
   dirty,
   reviewed,
   onReviewed,
@@ -124,6 +126,8 @@ export function ChangedList({
   files: FileDiff[];
   current: string | null;
   counts: Map<string, number>;
+  /** Open threads with the agent, by path. */
+  threads?: Map<string, number>;
   dirty: Set<string>;
   reviewed: (f: FileDiff) => boolean;
   onReviewed: (files: FileDiff[], on: boolean) => void;
@@ -181,6 +185,12 @@ export function ChangedList({
             <span className="flex shrink-0 items-center gap-0.5 text-[11px] text-amber" title="Your comments">
               <Icon d={ICONS.comment} className="size-3" />
               {counts.get(f.path)}
+            </span>
+          )}
+          {(threads?.get(f.path) ?? 0) > 0 && (
+            <span className="flex shrink-0 items-center gap-0.5 text-[11px] text-accent" title="Open threads with the agent">
+              <Icon d={ICONS.thread} className="size-3" />
+              {threads?.get(f.path)}
             </span>
           )}
           <span className="shrink-0 font-mono text-[11px] tabular-nums">
@@ -277,12 +287,14 @@ export function FileTree({
   current,
   changed,
   counts,
+  threads,
   onOpen,
 }: {
   files: string[];
   current: string | null;
   changed: Map<string, FileDiff>;
   counts: Map<string, number>;
+  threads?: Map<string, number>;
   onOpen: (path: string) => void;
 }) {
   const [filter, setFilter] = useState("");
@@ -321,6 +333,7 @@ export function FileTree({
         <Icon d={ICONS.file} className="size-3.5 shrink-0 text-muted" />
         <span className={`min-w-0 flex-1 truncate ${look ? look.className : ""}`}>{label}</span>
         {(counts.get(f) ?? 0) > 0 && <Icon d={ICONS.comment} className="size-3 shrink-0 text-amber" />}
+        {(threads?.get(f) ?? 0) > 0 && <Icon d={ICONS.thread} className="size-3 shrink-0 text-accent" />}
         {look && <span className={`font-mono text-[10px] font-bold ${look.className}`}>{look.letter}</span>}
       </button>
     );

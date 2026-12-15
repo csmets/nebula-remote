@@ -707,6 +707,12 @@ impl Hub {
         tree.worktrees.values().find(|w| &w.project_id == project && w.branch == branch).map(|w| w.id.clone())
     }
 
+    /// A worktree's sessions, archived ones included.
+    pub fn agents_in(&self, worktree: &WorktreeId) -> Vec<Agent> {
+        let tree = self.tree.read();
+        tree.agents.values().filter(|a| &a.worktree_id == worktree).cloned().collect()
+    }
+
     /// Session names in use in a worktree, archived ones included.
     pub fn names_in(&self, worktree: &WorktreeId) -> Vec<String> {
         let tree = self.tree.read();

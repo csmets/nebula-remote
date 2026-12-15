@@ -269,6 +269,14 @@ body {
   gap: 6px;
   padding: 8px 10px 10px;
 }
+.cm-review-ask {
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--accent);
+}
+.cm-review-ask:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
 .cm-review-hint {
   flex: 1;
   font-size: 11px;
