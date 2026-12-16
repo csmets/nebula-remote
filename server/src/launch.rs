@@ -285,6 +285,35 @@ pub async fn start(request: NewSession, issue_url: Option<String>, taken: impl F
     Ok(Started { agent_id: agent.to_string(), worktree_id: worktree.to_string() })
 }
 
+/// Starts a session in a worktree that's already there, on nebula's
+/// default harness, with `prompt` as its first message; it titles itself.
+/// Answers its id.
+pub async fn start_in(worktree: WorktreeId, prompt: &str, taken: &[String]) -> Result<String> {
+    if prompt.len() > MAX_PROMPT_BYTES {
+        return Err(Conflict("the prompt is over 16 KB".into()).into());
+    }
+    let (kind, custom_harness, model, effort) = default_harness();
+    let (name, auto_title) = session_name("", taken);
+    let req = ClientRequest::CreateAgent {
+        req_id: 1,
+        worktree,
+        name,
+        kind,
+        custom_harness,
+        model,
+        effort,
+        auto_title,
+        cloud_prompt: None,
+        starting_prompt: Some(prompt.to_string()),
+        issue_url: None,
+        role: AgentRole::Worker,
+    };
+    match created(req, SPAWN_TIMEOUT).await? {
+        EntityId::Agent(id) => Ok(id.to_string()),
+        other => bail!("nebula created {other:?}, not a session"),
+    }
+}
+
 /// A session on a pull request: how to run it, and its first prompt.
 #[derive(Deserialize)]
 pub struct PrSession {

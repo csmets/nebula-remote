@@ -60,6 +60,9 @@ pub struct Thread {
     /// user's question went to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// The session started to fix it, from the thread's Fix it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixer: Option<String>,
     pub at: i64,
     pub messages: Vec<Message>,
 }
@@ -232,6 +235,7 @@ pub fn open(worktree: &str, o: Opening) -> Result<Thread> {
             title: clean_title(o.title.as_deref()),
             resolved: false,
             agent: o.agent.clone(),
+            fixer: None,
             at,
             messages: vec![Message {
                 id: message_id(),
@@ -287,6 +291,16 @@ pub fn assign(worktree: &str, thread: &str, agent: &str) -> Result<()> {
     modify(worktree, |d| {
         find(d, thread)?.agent = Some(agent.to_string());
         Ok(())
+    })
+}
+
+/// Hands a thread to the session started to fix it: it answers from now on.
+pub fn hand_to_fixer(worktree: &str, thread: &str, agent: &str) -> Result<Thread> {
+    modify(worktree, |d| {
+        let t = find(d, thread)?;
+        t.agent = Some(agent.to_string());
+        t.fixer = Some(agent.to_string());
+        Ok(t.clone())
     })
 }
 
@@ -369,6 +383,72 @@ pub fn question_message(thread: &Thread) -> String {
         out.push_str(&format!("\n{code}"));
     }
     out.push_str(&format!("\n\n{}\n\n{}", quoted(body.trim()), how_to_answer(thread)));
+    out
+}
+
+/// What a fix's first prompt quotes of the thread, at most: the session
+/// reads the rest with `review show`.
+const FIX_CONVERSATION_BYTES: usize = 10 * 1024;
+
+/// The first prompt of a session started to fix a thread: the finding, the
+/// code it's on, what's been said about it, and how to report back.
+/// `note` is what the user added for it.
+pub fn fix_message(thread: &Thread, note: Option<&str>) -> String {
+    let what = match (thread.messages.first().map(|m| m.from), &thread.severity) {
+        (Some(Author::You), _) => "a point the user raised in review".to_string(),
+        (_, Some(severity)) => format!("a {severity}-severity review finding"),
+        _ => "a review finding".to_string(),
+    };
+    let mut out = format!("{TAG} Fix {what} on this branch: thread {} on {}.", thread.id, thread.place());
+    if let Some(title) = &thread.title {
+        out.push_str(&format!("\n\n**{title}**"));
+    }
+    if let Some(code) = code(thread) {
+        out.push_str(&format!("\n\nThe code it's on, as it read when the thread began (it may have moved since):\n{code}"));
+    }
+
+    // The opening message and the latest ones, as many as fit.
+    let said: Vec<String> = thread
+        .messages
+        .iter()
+        .map(|m| {
+            let who = if m.from == Author::You { "The user" } else { "The reviewer" };
+            format!("{who}:\n{}", quoted(m.body.trim()))
+        })
+        .collect();
+    if let Some((first, rest)) = said.split_first() {
+        let mut kept: Vec<&String> = Vec::new();
+        let mut size = first.len();
+        for m in rest.iter().rev() {
+            if size + m.len() > FIX_CONVERSATION_BYTES {
+                break;
+            }
+            size += m.len();
+            kept.push(m);
+        }
+        out.push_str("\n\nThe thread so far:\n\n");
+        out.push_str(first);
+        let skipped = rest.len() - kept.len();
+        if skipped > 0 {
+            out.push_str(&format!("\n\n… {skipped} more messages (`nebula-remote review show {}` has them)", thread.id));
+        }
+        for m in kept.into_iter().rev() {
+            out.push_str("\n\n");
+            out.push_str(m);
+        }
+    }
+    if let Some(note) = note.map(str::trim).filter(|n| !n.is_empty()) {
+        out.push_str(&format!("\n\nThe user's instructions for this fix:\n{}", quoted(note)));
+    }
+    out.push_str(&format!(
+        "\n\nMake the fix here, in this worktree, keeping to this one finding. When it's done, say in the thread what you \
+         changed (Markdown is fine), then resolve it:\n\n\
+         nebula-remote review reply {id} <<'EOF'\nwhat you changed\nEOF\n\
+         nebula-remote review resolve {id}\n\n\
+         If you find it shouldn't change, or you need the user to decide, say why in the thread and leave it open. \
+         Don't post anything to GitHub.",
+        id = thread.id
+    ));
     out
 }
 
@@ -668,6 +748,7 @@ mod tests {
             title: Some("Panics on empty input".into()),
             resolved: false,
             agent: Some("A1".into()),
+            fixer: None,
             at: 0,
             messages: vec![Message { id: "m".into(), from: first, body: "Why unwrap?".into(), at: 0, agent: None }],
         }
@@ -683,6 +764,27 @@ mod tests {
         let ask = question_message(&thread(Author::You));
         assert!(ask.starts_with("[code review] The user asks about src/a.rs lines 3–4 (thread t1a2b3c):"), "{ask}");
         assert!(ask.contains("> Why unwrap?"), "{ask}");
+    }
+
+    #[test]
+    fn tells_a_fixer_what_to_fix_and_how_to_report() {
+        let mut t = thread(Author::Agent);
+        t.messages.push(Message { id: "n".into(), from: Author::You, body: "Only on the API path?".into(), at: 0, agent: None });
+        let msg = fix_message(&t, Some("Return an error instead."));
+        assert!(msg.starts_with("[code review] Fix a high-severity review finding on this branch: thread t1a2b3c on src/a.rs lines 3–4."), "{msg}");
+        assert!(msg.contains("**Panics on empty input**"), "{msg}");
+        assert!(msg.contains("The reviewer:\n> Why unwrap?\n\nThe user:\n> Only on the API path?"), "{msg}");
+        assert!(msg.contains("The user's instructions for this fix:\n> Return an error instead."), "{msg}");
+        assert!(msg.contains("nebula-remote review resolve t1a2b3c"), "{msg}");
+
+        // A long thread keeps its opening and the latest messages.
+        for i in 0..40 {
+            t.messages.push(Message { id: format!("m{i}"), from: Author::You, body: format!("{i} {}", "x".repeat(600)), at: 0, agent: None });
+        }
+        let msg = fix_message(&t, None);
+        assert!(msg.contains("> Why unwrap?") && msg.contains("> 39 x") && !msg.contains("> 0 x"), "kept the ends");
+        assert!(msg.contains("more messages (`nebula-remote review show t1a2b3c` has them)"));
+        assert!(!msg.contains("instructions for this fix"));
     }
 
     #[test]

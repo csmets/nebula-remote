@@ -98,6 +98,7 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/worktrees/{id}/discussion/{thread}/reply", post(reply_in_thread))
         .route("/worktrees/{id}/discussion/{thread}/resolve", post(resolve_thread))
         .route("/worktrees/{id}/discussion/{thread}/delete", post(delete_thread))
+        .route("/worktrees/{id}/discussion/{thread}/fix", post(fix_thread))
         .route("/map/layout", get(map_layout).post(save_map_layout))
         .route("/groups", post(new_group))
         .route("/groups/{id}", post(edit_group))
@@ -900,6 +901,47 @@ async fn reply_in_thread(
     let mine = updated.messages.last().map(|m| m.id.clone()).unwrap_or_default();
     deliver(&id, &thread, &mine, &to, &discussion::reply_message(&updated, &reply.body), reply.dismiss).await?;
     Ok(Json(updated))
+}
+
+#[derive(Deserialize)]
+struct Fix {
+    /// What the user adds for the fix, if anything.
+    #[serde(default)]
+    note: String,
+}
+
+/// Starts a session in the worktree to fix what a thread is about, and
+/// hands the thread to it: it reports back and resolves it there.
+async fn fix_thread(
+    State(state): State<AppState>,
+    Path((id, thread)): Path<(String, String)>,
+    Json(fix): Json<Fix>,
+) -> ApiResult<Json<launch::Started>> {
+    known_worktree(&state, &id)?;
+    let existing = discussion::load(&id).map_err(failed)?;
+    let current = existing.threads.iter().find(|t| t.id == thread).ok_or((StatusCode::NOT_FOUND, "no such thread".into()))?;
+    if current.resolved {
+        return Err((StatusCode::CONFLICT, "That thread is resolved: reopen it first.".into()));
+    }
+    let note = Some(fix.note.trim()).filter(|n| !n.is_empty());
+    let prompt = discussion::fix_message(current, note);
+    // What the thread shows of it, taken back out if the session can't start.
+    let asked = discussion::reply(&id, &thread, Author::You, None, note.unwrap_or("Fix this in a new session."))
+        .map_err(action_failed)?;
+    let mine = asked.messages.last().map(|m| m.id.clone()).unwrap_or_default();
+    let worktree = WorktreeId::from(id.clone());
+    let agent = match launch::start_in(worktree.clone(), &prompt, &state.hub.names_in(&worktree)).await {
+        Ok(agent) => agent,
+        Err(e) => {
+            if let Err(undo) = discussion::unsend(&id, &thread, &mine) {
+                tracing::warn!(error = %format!("{undo:#}"), "couldn't take back a fix that didn't start");
+            }
+            return Err(action_failed(e));
+        }
+    };
+    discussion::hand_to_fixer(&id, &thread, &agent).map_err(action_failed)?;
+    tracing::info!(%agent, worktree = %id, %thread, "started a session to fix a review thread");
+    Ok(Json(launch::Started { agent_id: agent, worktree_id: id }))
 }
 
 #[derive(Deserialize)]

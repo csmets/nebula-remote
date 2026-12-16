@@ -179,6 +179,13 @@ thread (`nebula-remote review reply`). Resolve a thread once it's settled.
 To ask about any code yourself, select it and choose **Ask the agent**
 instead of **Add to review**. That starts a thread of its own.
 
+**Fix it** on an open thread starts a new session on the same branch to fix
+just that finding. Its first prompt is the finding, the code it's on and the
+conversation so far. Type something in the reply box first and use **Fix
+with this** to give the session instructions of its own. The thread goes to
+that session: it says in the thread what it changed, then resolves it.
+**Open session** on the thread takes you to it.
+
 Threads are kept on the PC, in `~/.local/share/nebula-remote/discussions/`.
 Nothing is posted to GitHub. The first time an agent runs
 `nebula-remote review`, Claude asks permission. Allow it for the session, or

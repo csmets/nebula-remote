@@ -297,10 +297,11 @@ export default function CodePage() {
       reply: talk.reply,
       resolve: talk.resolve,
       remove: talk.remove,
+      fix: talk.fix,
       agentName: (t) => answerer(t)?.name,
       agentBusy: (t) => answerer(t)?.status === "running",
     }),
-    [talk.reply, talk.resolve, talk.remove, answerer],
+    [talk.reply, talk.resolve, talk.remove, talk.fix, answerer],
   );
   const openThreads = useMemo(() => {
     const m = new Map<string, number>();
