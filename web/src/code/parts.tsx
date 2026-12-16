@@ -36,6 +36,7 @@ export const ICONS = {
   trash: "M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14",
   send: "M22 2L11 13M22 2l-7 20-4-9-9-4z",
   thread: "M7 8h10M7 12h6M21 12a9 9 0 0 1-13.5 7.8L3 21l1.2-4.5A9 9 0 1 1 21 12z",
+  wrench: "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z",
 };
 
 /** A path shown as a dimmed folder and a bold name. */

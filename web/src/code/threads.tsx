@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { Link } from "react-router";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ago } from "../api";
@@ -38,6 +39,7 @@ export function ThreadCard({ placed, actions }: { placed: PlacedThread; actions:
   const [error, setError] = useState<SendError | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
+  const [fixing, setFixing] = useState(false);
   const agentName = actions.agentName(t) ?? "the agent";
   const busy = actions.agentBusy(t);
   const isWaiting = waiting(t);
@@ -56,6 +58,24 @@ export function ThreadCard({ placed, actions }: { placed: PlacedThread; actions:
       setSending(false);
     }
   };
+
+  /** A new session in the worktree takes it on, with the draft as
+   * instructions for it. */
+  const fix = async () => {
+    if (fixing) return;
+    setFixing(true);
+    setError(null);
+    try {
+      await actions.fix(t.id, draft);
+      setDraft("");
+      setOpen(true);
+    } catch (e) {
+      setError({ message: (e as SendError).message, question: false });
+    } finally {
+      setFixing(false);
+    }
+  };
+  const fixedBy = t.fixer && t.fixer === t.agent ? agentName : null;
 
   const del = () => {
     if (!confirmDelete) {
@@ -84,6 +104,17 @@ export function ThreadCard({ placed, actions }: { placed: PlacedThread; actions:
           </span>
         )}
         <span className="flex-1" />
+        {!t.resolved && (
+          <button
+            onClick={fix}
+            disabled={fixing}
+            className="flex items-center gap-1 rounded-md px-2 py-0.5 font-medium text-accent hover:bg-accent/10 disabled:opacity-50"
+            title={draft.trim() ? "Start a new session on this branch to fix this, with what you've typed as its instructions" : "Start a new session on this branch to fix this"}
+          >
+            {fixing ? <span className="size-3 animate-spin rounded-full border-2 border-current border-t-transparent" /> : <Icon d={ICONS.wrench} className="size-3" />}
+            {fixing ? "Starting…" : t.fixer ? "Fix again" : "Fix it"}
+          </button>
+        )}
         <button onClick={() => actions.resolve(t.id, !t.resolved).catch(() => {})} className="rounded-md px-2 py-0.5 font-medium hover:bg-surface-2 hover:text-text">
           {t.resolved ? "Reopen" : "Resolve"}
         </button>
@@ -133,7 +164,20 @@ export function ThreadCard({ placed, actions }: { placed: PlacedThread; actions:
           {isWaiting && (
             <div className="flex items-center gap-2 border-t border-line/70 px-3 py-1.5 text-[11px] text-muted">
               {busy && <span className="size-3 animate-spin rounded-full border-2 border-current border-t-transparent" />}
-              {busy ? `${agentName} is answering…` : `Sent to ${agentName}. Its answer lands here.`}
+              <span className="flex-1">
+                {fixedBy
+                  ? busy
+                    ? `${fixedBy} is fixing it…`
+                    : `${fixedBy} was started to fix it. What it changed lands here.`
+                  : busy
+                    ? `${agentName} is answering…`
+                    : `Sent to ${agentName}. Its answer lands here.`}
+              </span>
+              {fixedBy && (
+                <Link to={`/s/${t.fixer}`} className="rounded px-1.5 py-0.5 font-medium text-accent hover:bg-accent/10">
+                  Open session
+                </Link>
+              )}
             </div>
           )}
           <div className="border-t border-line/70 p-2">
@@ -174,6 +218,17 @@ export function ThreadCard({ placed, actions }: { placed: PlacedThread; actions:
                 <button onClick={() => setDraft("")} className="rounded-md px-2.5 py-1 text-muted hover:bg-surface-2">
                   Cancel
                 </button>
+                {!t.resolved && (
+                  <button
+                    onClick={fix}
+                    disabled={fixing}
+                    className="flex items-center gap-1.5 rounded-md border border-accent/40 px-2.5 py-1 font-medium text-accent hover:bg-accent/10 disabled:opacity-50"
+                    title="Start a new session on this branch to fix this, with what you've typed as its instructions"
+                  >
+                    <Icon d={ICONS.wrench} className="size-3" />
+                    {fixing ? "Starting…" : "Fix with this"}
+                  </button>
+                )}
                 <button
                   onClick={() => send()}
                   disabled={sending}
@@ -298,7 +353,7 @@ export function ThreadsPanel({
                             ) : w ? (
                               <span className="flex items-center gap-1 text-accent">
                                 {actions.agentBusy(t) && <span className="size-2.5 animate-spin rounded-full border-2 border-current border-t-transparent" />}
-                                awaiting answer
+                                {t.fixer && t.fixer === t.agent ? "being fixed" : "awaiting answer"}
                               </span>
                             ) : (
                               t.messages.length > 1 && (

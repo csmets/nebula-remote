@@ -27,6 +27,8 @@ export interface Thread {
   resolved: boolean;
   /** The session that answers it. */
   agent?: string;
+  /** The session started to fix it. */
+  fixer?: string;
   at: number;
   messages: ThreadMessage[];
 }
@@ -146,9 +148,20 @@ export function useDiscussion(worktreeId: string, target: () => string | undefin
   );
   const resolve = useCallback((thread: string, resolved: boolean) => act(() => api(`${base}/${thread}/resolve`, { body: { resolved } })), [act, base]);
   const remove = useCallback((thread: string) => act(() => api(`${base}/${thread}/delete`, { body: {} })), [act, base]);
+  /** Starts a session in the worktree to fix it; answers the session's id. */
+  const fix = useCallback(
+    async (thread: string, note: string) => {
+      let agent = "";
+      await act(async () => {
+        agent = (await api<{ agent_id: string }>(`${base}/${thread}/fix`, { body: { note } })).agent_id;
+      });
+      return agent;
+    },
+    [act, base],
+  );
   const clear = useCallback((resolvedOnly: boolean) => act(() => api(`${base}/clear`, { body: { resolved_only: resolvedOnly } })), [act, base]);
 
-  return { threads: discussion.threads, error, reply, ask, resolve, remove, clear, refresh: pull };
+  return { threads: discussion.threads, error, reply, ask, resolve, remove, fix, clear, refresh: pull };
 }
 
 /** What a thread's actions need, for the cards that show it. */
@@ -156,6 +169,9 @@ export interface ThreadActions {
   reply(thread: string, body: string, dismiss?: boolean): Promise<void>;
   resolve(thread: string, resolved: boolean): Promise<void>;
   remove(thread: string): Promise<void>;
+  /** Starts a session to fix it, with `note` as extra instructions;
+   * answers the session's id. */
+  fix(thread: string, note: string): Promise<string>;
   /** The name of the session a thread's messages go to. */
   agentName(thread: Thread): string | undefined;
   /** It's at work on something. */
