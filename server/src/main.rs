@@ -3,6 +3,7 @@ use clap::{Parser, Subcommand};
 use nebula_remote::api::{self, AppState};
 use nebula_remote::auth::Auth;
 use nebula_remote::cert::{self, CertPaths};
+use nebula_remote::colors;
 use nebula_remote::config;
 use nebula_remote::discussion;
 use nebula_remote::groups::{self, GroupStore};
@@ -67,6 +68,57 @@ enum Command {
     /// finding under the lines it's about, and answer the user's replies.
     /// Nothing is posted to GitHub.
     Review(ReviewArgs),
+    /// A worktree's color on the map, so the worktrees that belong
+    /// together (one feature across a group's projects) read as one.
+    #[command(subcommand)]
+    Color(ColorCommand),
+}
+
+#[derive(Subcommand)]
+enum ColorCommand {
+    /// Color worktrees: a name `color list` shows (teal, pink…) or a hex
+    /// color like #e5484d. Without a target, the calling session's worktree.
+    Set {
+        color: String,
+        #[command(flatten)]
+        target: ColorTarget,
+    },
+    /// Take worktrees' color off. Without a target, the calling session's
+    /// worktree.
+    Clear {
+        #[command(flatten)]
+        target: ColorTarget,
+    },
+    /// The worktrees with a color, and the names to pick from (free ones
+    /// first).
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(clap::Args)]
+struct ColorTarget {
+    /// A session: its worktree. Repeat for several.
+    #[arg(long = "session", value_name = "ID")]
+    sessions: Vec<String>,
+    /// A worktree, by id. Repeat for several.
+    #[arg(long = "worktree", value_name = "ID")]
+    worktrees: Vec<String>,
+    /// Every worktree on this branch: in --project, else (from a group's
+    /// orchestrator) the group's projects, else every project. Repeat for
+    /// several.
+    #[arg(long = "branch", value_name = "NAME")]
+    branches: Vec<String>,
+    /// Where --branch looks: a project's name or id.
+    #[arg(long)]
+    project: Option<String>,
+}
+
+impl From<ColorTarget> for colors::Targets {
+    fn from(t: ColorTarget) -> Self {
+        Self { sessions: t.sessions, worktrees: t.worktrees, branches: t.branches, project: t.project }
+    }
 }
 
 #[derive(clap::Args)]
@@ -152,6 +204,10 @@ enum GroupCommand {
         /// The session's name (default: it titles itself).
         #[arg(long)]
         name: Option<String>,
+        /// Color its worktree on the map (a name `nebula-remote color
+        /// list` shows, or #rrggbb): give one feature's workers one color.
+        #[arg(long)]
+        color: Option<String>,
         /// The task; several words need no quotes.
         #[arg(required = true, trailing_var_arg = true)]
         task: Vec<String>,
@@ -258,14 +314,18 @@ async fn main() -> Result<()> {
             let group = groups::resolve(args.group.as_deref())?;
             match args.command {
                 GroupCommand::Show { json } => groups::show(&group, json).await,
-                GroupCommand::Spawn { project, branch, name, task } => {
-                    groups::spawn(&group, &project, branch.as_deref(), name.as_deref(), &task.join(" ")).await
+                GroupCommand::Spawn { project, branch, name, color, task } => {
+                    let spawn = groups::Spawn { project: &project, branch: branch.as_deref(), name: name.as_deref(), color: color.as_deref() };
+                    groups::spawn(&group, spawn, &task.join(" ")).await
                 }
                 GroupCommand::Adopt { session } => groups::adopt(&group, &session).await,
                 GroupCommand::Release { session } => groups::release_cli(&group, &session),
             }
         }
         Command::Overlaps { project, json } => nebula_remote::overlaps::cli(project.as_deref(), json).await,
+        Command::Color(ColorCommand::Set { color, target }) => colors::set_cli(Some(&color), &target.into()).await,
+        Command::Color(ColorCommand::Clear { target }) => colors::set_cli(None, &target.into()).await,
+        Command::Color(ColorCommand::List { json }) => colors::list_cli(json).await,
         Command::Review(args) => {
             let wt = args.worktree.as_deref();
             match args.command {
@@ -326,6 +386,7 @@ async fn serve(args: ServeArgs) -> Result<()> {
     tokio::spawn(hub.clone().release_held());
     tokio::spawn(hub.clone().deliver_notes());
     tokio::spawn(hub.clone().scan_overlaps());
+    tokio::spawn(hub.clone().watch_colors());
     tokio::spawn(nebula_remote::outcome::digest::watch(hub.clone(), notifier.clone(), auth.clone()));
     tokio::spawn(nebula_remote::tidy::run());
 

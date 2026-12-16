@@ -24,11 +24,18 @@ nebula sessions                          # every session, one line each
 nebula read <session> [--lines N]        # a session's recent conversation (cleaner than orchestrator read)
 nebula ask <session> "<question>"        # ask a session; waits for its answer and prints it
 nebula-remote overlaps [--project <name-or-id>] [--json]   # files the branches in flight change, and which ones collide
+nebula-remote color list                 # worktrees with a color on the map, and the color names still free
+nebula-remote color set <color> --session <id>   # color a session's worktree (or --worktree, --branch <b> [--project <p>])
 ```
 
 - Run `list --json` before acting, so you use real ids and current status.
   Never guess an id.
 - `send` and `spawn` only for what the user asked you to do or delegate.
+- When one task spans several worktrees (sessions you spawn in different
+  projects for it), give them one color on the map, so the user sees
+  which belong together: `nebula-remote color set <color> --session <id>`
+  for each, with a color `nebula-remote color list` shows free. If the
+  user names a color, use theirs; they can also change it on the map.
 - Before you `spawn` in a project, run `nebula-remote overlaps --project
   <project>`. It lists the files each live branch changes and which
   branches (or main, since they branched) change the same ones. If the new

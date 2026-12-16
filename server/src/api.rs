@@ -85,6 +85,7 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/worktrees/{id}/diagram", get(worktree_diagram).post(draw_worktree_diagram))
         .route("/worktrees/{id}/pr", get(worktree_pr))
         .route("/worktrees/{id}/open", post(open_worktree))
+        .route("/worktrees/{id}/color", post(color_worktree))
         .route("/worktrees/{id}/files", get(worktree_files))
         .route(
             "/worktrees/{id}/file",
@@ -694,6 +695,23 @@ async fn draw_worktree_diagram(
     let diagram = crate::diagram::start(&id, scope, worktree, changes, body.redraw);
     tracing::info!(worktree = %id, scope, state = diagram.state, "diagram asked for");
     Ok(Json(diagram))
+}
+
+#[derive(Deserialize)]
+struct ColorBody {
+    /// A palette name or a hex color; none takes the color off.
+    color: Option<String>,
+}
+
+/// Colors a worktree on the map, or takes its color off.
+async fn color_worktree(State(state): State<AppState>, Path(id): Path<String>, Json(body): Json<ColorBody>) -> ApiResult<StatusCode> {
+    let id = WorktreeId::from(id);
+    if state.hub.worktree(&id).is_none() {
+        return Err((StatusCode::NOT_FOUND, "no such worktree".into()));
+    }
+    let color = body.color.as_deref().filter(|c| !c.trim().is_empty()).map(crate::colors::parse).transpose().map_err(bad)?;
+    state.hub.set_color(&id, color).map_err(failed)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

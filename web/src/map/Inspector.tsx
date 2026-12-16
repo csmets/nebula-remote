@@ -15,6 +15,7 @@ import { AddProjectPanel, NewSessionPanel, Plus, ProjectPanel, useAgentActions, 
 import { Dot, HEAT_LOOK, type Selection } from "./District";
 import { GroupPanel, NewGroupPanel } from "./GroupPanel";
 import type { Labels } from "./Filter";
+import { ColorDot, ColorPopover } from "./colors";
 import { heatOf } from "./model";
 import { Crumb, Crumbs, Menu, PanelHeader, Tabs } from "./panel";
 import { issueNumber } from "../issues/Issues";
@@ -169,6 +170,7 @@ function AgentPanel({
             <Crumbs>
               {projectId ? <Crumb onClick={() => onSelect({ kind: "project", id: projectId })}>{project}</Crumb> : <span>{project}</span>}
               <span>·</span>
+              <ColorDot color={worktree.color} className="size-2 self-center" />
               <Crumb mono={!isMain} onClick={() => onSelect({ kind: "worktree", id: worktree.id })}>
                 {isMain ? "root" : branch}
               </Crumb>
@@ -390,6 +392,7 @@ function WorktreePanel({
         }
         actions={
           <>
+            <ColorPopover tree={tree} worktreeId={worktree.id} />
             <CodeButton worktreeId={worktree.id} />
             <Menu
               label="Branch actions"

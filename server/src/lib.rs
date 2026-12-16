@@ -2,6 +2,7 @@ pub mod api;
 pub mod auth;
 pub mod cert;
 pub mod changes;
+pub mod colors;
 pub mod config;
 pub mod daemon;
 pub mod decisions;

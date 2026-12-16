@@ -15,6 +15,7 @@
 //!   by `nebula-remote group spawn`. A file each, so the orchestrator can
 //!   start several at once without racing a shared file.
 
+use crate::colors;
 use crate::config::{data_dir, now_ms, write_private};
 use crate::daemon;
 use crate::launch::{self, created, WORKTREE_TIMEOUT};
@@ -280,7 +281,7 @@ fn group_md(group: &Group, members: &[Member], exe: Option<&str>) -> String {
         out.push_str(&format!(
             "The nebula-remote that manages this group is `{exe}`. If `nebula-remote group` isn't a \
              command where you are (an older build comes first on PATH), run `{exe} group ...` instead \
-             (and `{exe} overlaps ...`).\n\n"
+             (and `{exe} overlaps ...`, `{exe} color ...`).\n\n"
         ));
     }
     if members.is_empty() {
@@ -302,6 +303,7 @@ fn settings_json(members: &[Member], exe: Option<&str>) -> Result<String> {
     let mut allow: Vec<String> = [
         "Bash(nebula-remote group:*)",
         "Bash(nebula-remote overlaps:*)",
+        "Bash(nebula-remote color:*)",
         "Bash(nebula orchestrator list:*)",
         "Bash(nebula orchestrator read:*)",
         "Bash(nebula orchestrator send:*)",
@@ -318,8 +320,9 @@ fn settings_json(members: &[Member], exe: Option<&str>) -> Result<String> {
     .map(String::from)
     .into();
     if let Some(exe) = exe {
-        allow.insert(2, format!("Bash({exe} group:*)"));
-        allow.insert(3, format!("Bash({exe} overlaps:*)"));
+        allow.insert(3, format!("Bash({exe} group:*)"));
+        allow.insert(4, format!("Bash({exe} overlaps:*)"));
+        allow.insert(5, format!("Bash({exe} color:*)"));
     }
     let dirs: Vec<String> = members.iter().map(|m| m.path.display().to_string()).collect();
     let settings = serde_json::json!({
@@ -578,14 +581,28 @@ fn member<'a>(members: &'a [Member], raw: &str) -> Result<&'a Member> {
     }
 }
 
+/// Where a worker starts, and how it's named and colored.
+pub struct Spawn<'a> {
+    /// A member's name or id.
+    pub project: &'a str,
+    pub branch: Option<&'a str>,
+    pub name: Option<&'a str>,
+    /// Its worktree's color on the map, as given.
+    pub color: Option<&'a str>,
+}
+
 /// `nebula-remote group spawn`: a worker in one of the group's projects,
 /// on `branch` (found or cut) or in the root checkout, tracked so the
 /// orchestrator hears when it finishes.
-pub async fn spawn(group: &Group, project: &str, branch: Option<&str>, name: Option<&str>, task: &str) -> Result<()> {
+pub async fn spawn(group: &Group, how: Spawn<'_>, task: &str) -> Result<()> {
+    let Spawn { project, branch, name, color } = how;
     let task = task.trim();
     if task.is_empty() {
         bail!("give the worker a task");
     }
+    // Checked first: a color that won't parse shouldn't leave a worker
+    // started and uncolored.
+    let color = color.map(colors::parse).transpose()?;
     let t = tree().await?;
     let members = resolve_members(group, &t.projects, &t.worktrees);
     let m = member(&members, project)?;
@@ -622,6 +639,17 @@ pub async fn spawn(group: &Group, project: &str, branch: Option<&str>, name: Opt
     track(&group.id, agent.as_str())?;
     let place = branch.map_or_else(|| "its root checkout".to_string(), |b| format!("branch {b}"));
     println!("started worker {agent} in {} on {place}", m.name);
+    if let Some(color) = color {
+        // The session is new: its worktree, cut for it or not, is in a fresh snapshot.
+        let (_, _, agents) = daemon::snapshot().await?;
+        match agents.iter().find(|a| a.id == agent) {
+            Some(a) => {
+                colors::set(a.worktree_id.as_str(), Some(&color))?;
+                println!("colored its worktree {}", colors::describe(&color));
+            }
+            None => println!("couldn't color its worktree: run `nebula-remote color set {color} --session {agent}`"),
+        }
+    }
     println!("you'll get a {GROUP_TAG} message when it finishes a turn or needs the user");
     Ok(())
 }
@@ -734,5 +762,6 @@ mod tests {
         assert!(allow.iter().any(|a| a == "Bash(nebula-remote group:*)"));
         assert!(allow.iter().any(|a| a == "Bash(/opt/nr/nebula-remote group:*)"));
         assert!(allow.iter().any(|a| a == "Bash(/opt/nr/nebula-remote overlaps:*)"));
+        assert!(allow.iter().any(|a| a == "Bash(/opt/nr/nebula-remote color:*)"));
     }
 }
