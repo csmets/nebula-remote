@@ -1,8 +1,8 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { bracketMatching, foldGutter, foldKeymap, HighlightStyle, indentOnInput, syntaxHighlighting } from "@codemirror/language";
-import { goToNextChunk, goToPreviousChunk, unifiedMergeView } from "@codemirror/merge";
+import { goToNextChunk, goToPreviousChunk, MergeView, unifiedMergeView } from "@codemirror/merge";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
-import { Annotation, Compartment, EditorState, StateEffect, StateField, type Extension, type Range, type Text } from "@codemirror/state";
+import { Annotation, Compartment, EditorSelection, EditorState, StateEffect, StateField, type Extension, type Range, type Text } from "@codemirror/state";
 import {
   Decoration,
   drawSelection,
@@ -456,6 +456,11 @@ const theme = EditorView.theme({
   },
   ".cm-changeGutter": { width: "3px", paddingLeft: "0" },
   ".cm-changedLineGutter": { backgroundColor: "var(--green)" },
+  // Split: the old side, on the left, in red.
+  "&.cm-merge-a .cm-changedLine": { backgroundColor: "color-mix(in srgb, var(--red) 9%, transparent) !important" },
+  "&.cm-merge-a .cm-changedText": { background: "color-mix(in srgb, var(--red) 22%, transparent) !important" },
+  "&.cm-merge-a .cm-changedLineGutter": { backgroundColor: "var(--red)" },
+  ".cm-mergeSpacer": { backgroundColor: "color-mix(in srgb, var(--surface-2) 40%, transparent)" },
   ".cm-deletedLineGutter": { backgroundColor: "var(--red)" },
   ".cm-reviewed": { backgroundColor: "color-mix(in srgb, var(--amber) 9%, transparent)" },
   ".cm-reviewing": { backgroundColor: "color-mix(in srgb, var(--accent) 14%, transparent)" },
@@ -466,6 +471,8 @@ function isDark() {
   return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? true;
 }
 
+const COLLAPSE = { margin: 4, minSize: 8 };
+
 /** The diff against `original`, unchanged stretches folded away. */
 function mergeView(original: string | null): Extension {
   if (original === null) return [];
@@ -475,9 +482,26 @@ function mergeView(original: string | null): Extension {
     gutter: true,
     highlightChanges: true,
     syntaxHighlightDeletions: true,
-    collapseUnchanged: { margin: 4, minSize: 8 },
+    collapseUnchanged: COLLAPSE,
     diffConfig: { override: lineDiff },
   });
+}
+
+/** The old side of a split diff: read-only, no comments. */
+function originalSide(dark: Compartment, language: Compartment): Extension {
+  return [
+    lineNumbers(),
+    highlightSpecialChars(),
+    foldGutter({ openText: "▾", closedText: "▸" }),
+    drawSelection(),
+    syntaxHighlighting(highlight),
+    highlightSelectionMatches(),
+    EditorView.lineWrapping,
+    EditorState.readOnly.of(true),
+    theme,
+    dark.of(EditorView.darkTheme.of(isDark())),
+    language.of([]),
+  ];
 }
 
 // -- the component --
@@ -489,13 +513,15 @@ export interface Jump {
 }
 
 /** A CodeMirror view of one file: read-only unless `editable`, as a diff
- * against `original` when given, with review comments in line. Change
- * `key` to open another file. */
+ * against `original` when given (in one column, or side by side when
+ * `split`), with review comments in line. Change `key` to open another
+ * file. */
 export function CodeEditor({
   path,
   text,
   revision,
   original,
+  split = false,
   editable,
   commentable,
   marks,
@@ -510,6 +536,8 @@ export function CodeEditor({
   /** Bumped to force `text` back in (a discarded edit). */
   revision: number;
   original: string | null;
+  /** The diff side by side, old on the left, rather than in one column. */
+  split?: boolean;
   editable: boolean;
   commentable: boolean;
   marks: Mark[];
@@ -519,7 +547,10 @@ export function CodeEditor({
   handlers: EditorHandlers;
 }) {
   const host = useRef<HTMLDivElement>(null);
+  /** The file's editor (the right side, when split). */
   const view = useRef<EditorView | null>(null);
+  /** The old side, when split. */
+  const side = useRef<EditorView | null>(null);
   const h = useRef(handlers);
   h.current = handlers;
   const parts = useRef({
@@ -529,10 +560,23 @@ export function CodeEditor({
     dark: new Compartment(),
     comments: new Compartment(),
   });
+  const sideBySide = split && original !== null;
+  // What a rebuild starts from: the props as they are now.
+  const latest = useRef({ text, original, editable, commentable, marks, threads, composing });
+  latest.current = { text, original, editable, commentable, marks, threads, composing };
+  /** The `original` the diff was last drawn against. */
+  const drawnAgainst = useRef<string | null>(null);
+  /** Carried from one layout to the next: what's typed, the selection,
+   * and the line in view. */
+  const carried = useRef<{ doc: string; selection: EditorSelection; line: number } | null>(null);
 
-  // Built once per file (the parent keys on the path).
+  // Built once per file (the parent keys on the path), and again when the
+  // diff goes from one column to two or back.
   useEffect(() => {
     const p = parts.current;
+    const now = latest.current;
+    const carry = carried.current;
+    carried.current = null;
     const commentExt = (on: boolean): Extension =>
       on
         ? [
@@ -541,71 +585,105 @@ export function CodeEditor({
             keymap.of([{ key: "c", run: (v) => v.state.readOnly && !v.state.selection.main.empty && startComment(v, h) }]),
           ]
         : [];
-    const state = EditorState.create({
-      doc: text,
-      extensions: [
-        marksField,
-        lineNumberSelect,
-        highlightActiveLineGutter(),
-        highlightSpecialChars(),
-        history(),
-        foldGutter({ openText: "▾", closedText: "▸" }),
-        drawSelection(),
-        indentOnInput(),
-        syntaxHighlighting(highlight),
-        bracketMatching(),
-        highlightActiveLine(),
-        highlightSelectionMatches(),
-        search({ top: true }),
-        keymap.of([
-          { key: "Mod-s", preventDefault: true, run: () => (h.current.save(), true) },
-          { key: "Alt-ArrowDown", run: goToNextChunk },
-          { key: "Alt-ArrowUp", run: goToPreviousChunk },
-          ...searchKeymap,
-          ...foldKeymap,
-          ...historyKeymap,
-          ...defaultKeymap,
-          indentWithTab,
-        ]),
-        theme,
-        p.dark.of(EditorView.darkTheme.of(isDark())),
-        p.readOnly.of(EditorState.readOnly.of(!editable)),
-        p.language.of([]),
-        p.merge.of(mergeView(original)),
-        p.comments.of(commentExt(commentable)),
-        EditorView.updateListener.of((u) => {
-          if (!u.docChanged || u.transactions.some((tr) => tr.annotation(fromDisk))) return;
-          h.current.changed(u.state.doc.toString());
-          const f = u.state.field(marksField);
-          const lineOf = (pos: number) => u.state.doc.lineAt(pos).number;
-          if (f.marks.length || f.composing) {
-            h.current.moved(
-              f.marks.map((m) => ({ id: m.item.id, start: lineOf(m.from), end: lineOf(m.to) })),
-              f.composing && { start: lineOf(f.composing.from), end: lineOf(f.composing.to) },
-            );
-          }
-        }),
-      ],
-    });
-    const v = new EditorView({ state, parent: host.current! });
+    const extensions: Extension = [
+      marksField,
+      lineNumberSelect,
+      highlightActiveLineGutter(),
+      highlightSpecialChars(),
+      history(),
+      foldGutter({ openText: "▾", closedText: "▸" }),
+      drawSelection(),
+      indentOnInput(),
+      syntaxHighlighting(highlight),
+      bracketMatching(),
+      highlightActiveLine(),
+      highlightSelectionMatches(),
+      search({ top: true }),
+      keymap.of([
+        { key: "Mod-s", preventDefault: true, run: () => (h.current.save(), true) },
+        { key: "Alt-ArrowDown", run: goToNextChunk },
+        { key: "Alt-ArrowUp", run: goToPreviousChunk },
+        ...searchKeymap,
+        ...foldKeymap,
+        ...historyKeymap,
+        ...defaultKeymap,
+        indentWithTab,
+      ]),
+      theme,
+      p.dark.of(EditorView.darkTheme.of(isDark())),
+      p.readOnly.of(EditorState.readOnly.of(!now.editable)),
+      p.language.of([]),
+      p.merge.of(sideBySide ? [] : mergeView(now.original)),
+      p.comments.of(commentExt(now.commentable)),
+      // Two columns are too narrow to scroll sideways each on its own.
+      sideBySide ? EditorView.lineWrapping : [],
+      EditorView.updateListener.of((u) => {
+        if (!u.docChanged || u.transactions.some((tr) => tr.annotation(fromDisk))) return;
+        h.current.changed(u.state.doc.toString());
+        const f = u.state.field(marksField);
+        const lineOf = (pos: number) => u.state.doc.lineAt(pos).number;
+        if (f.marks.length || f.composing) {
+          h.current.moved(
+            f.marks.map((m) => ({ id: m.item.id, start: lineOf(m.from), end: lineOf(m.to) })),
+            f.composing && { start: lineOf(f.composing.from), end: lineOf(f.composing.to) },
+          );
+        }
+      }),
+    ];
+    const doc = carry?.doc ?? now.text;
+    const selection = carry?.selection;
+    let v: EditorView;
+    let merge: MergeView | null = null;
+    if (sideBySide) {
+      merge = new MergeView({
+        a: { doc: now.original!, extensions: originalSide(p.dark, p.language) },
+        b: { doc, selection, extensions },
+        parent: host.current!,
+        gutter: true,
+        highlightChanges: true,
+        collapseUnchanged: COLLAPSE,
+        diffConfig: { override: lineDiff },
+      });
+      merge.dom.style.height = "100%";
+      v = merge.b;
+      side.current = merge.a;
+    } else {
+      v = new EditorView({ state: EditorState.create({ doc, selection, extensions }), parent: host.current! });
+    }
     view.current = v;
-    v.dispatch({ effects: setMarks.of({ marks, threads, composing }) });
+    drawnAgainst.current = now.original;
+    const views = merge ? [v, merge.a] : [v];
+    v.dispatch({ effects: setMarks.of({ marks: now.marks, threads: now.threads, composing: now.composing }) });
+    if (carry) {
+      const at = v.state.doc.line(Math.min(carry.line, v.state.doc.lines)).from;
+      // Once the two sides are lined up.
+      requestAnimationFrame(() => view.current === v && v.dispatch({ effects: EditorView.scrollIntoView(at, { y: "center" }) }));
+    }
 
     let cancelled = false;
     languageFor(path).then((lang) => {
-      if (!cancelled && lang) v.dispatch({ effects: p.language.reconfigure(lang) });
+      if (!cancelled && lang) for (const x of views) x.dispatch({ effects: p.language.reconfigure(lang) });
     });
     const media = window.matchMedia?.("(prefers-color-scheme: dark)");
-    const onScheme = () => v.dispatch({ effects: p.dark.reconfigure(EditorView.darkTheme.of(isDark())) });
+    const onScheme = () => {
+      for (const x of views) x.dispatch({ effects: p.dark.reconfigure(EditorView.darkTheme.of(isDark())) });
+    };
     media?.addEventListener("change", onScheme);
     return () => {
       cancelled = true;
       media?.removeEventListener("change", onScheme);
-      v.destroy();
+      // The line in the middle of what's in view, to come back to.
+      const scroller = merge ? merge.dom : v.scrollDOM;
+      const box = scroller.getBoundingClientRect();
+      const block = v.lineBlockAtHeight(box.top + box.height / 2 - v.documentTop);
+      carried.current = { doc: v.state.doc.toString(), selection: v.state.selection, line: v.state.doc.lineAt(block.from).number };
+      if (merge) merge.destroy();
+      else v.destroy();
       view.current = null;
+      side.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [sideBySide]);
 
   // What's on disk changed: change only the part that differs, so the
   // scroll, the selection and the comments stay put.
@@ -624,9 +702,11 @@ export function CodeEditor({
 
   useEffect(() => {
     const v = view.current;
-    if (!v) return;
-    const p = parts.current;
-    v.dispatch({ effects: p.merge.reconfigure(mergeView(original)) });
+    if (!v || original === drawnAgainst.current) return;
+    drawnAgainst.current = original;
+    const a = side.current;
+    if (a) a.dispatch({ changes: { from: 0, to: a.state.doc.length, insert: original ?? "" } });
+    else v.dispatch({ effects: parts.current.merge.reconfigure(mergeView(original)) });
   }, [original]);
 
   useEffect(() => {
