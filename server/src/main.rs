@@ -52,6 +52,17 @@ enum Command {
     /// worker in one of them, and hear when it finishes. Groups themselves
     /// are made on the map.
     Group(GroupArgs),
+    /// The files parallel checkouts of a project both change, and what the
+    /// base changed under a branch since it left. Run it before starting
+    /// workers, to keep their tasks off each other's files.
+    Overlaps {
+        /// The project's name or id (default: the calling session's; from an
+        /// orchestrator, its group's projects, or every project).
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Review threads in the code view, for an agent to run: file a
     /// finding under the lines it's about, and answer the user's replies.
     /// Nothing is posted to GitHub.
@@ -254,6 +265,7 @@ async fn main() -> Result<()> {
                 GroupCommand::Release { session } => groups::release_cli(&group, &session),
             }
         }
+        Command::Overlaps { project, json } => nebula_remote::overlaps::cli(project.as_deref(), json).await,
         Command::Review(args) => {
             let wt = args.worktree.as_deref();
             match args.command {
@@ -313,6 +325,7 @@ async fn serve(args: ServeArgs) -> Result<()> {
     tokio::spawn(hub.clone().run());
     tokio::spawn(hub.clone().release_held());
     tokio::spawn(hub.clone().deliver_notes());
+    tokio::spawn(hub.clone().scan_overlaps());
     tokio::spawn(nebula_remote::outcome::digest::watch(hub.clone(), notifier.clone(), auth.clone()));
     tokio::spawn(nebula_remote::tidy::run());
 

@@ -21,6 +21,31 @@ export interface WorktreeNode {
   /** In the order they were made, so rows don't shuffle as statuses change. */
   agents: Agent[];
   heat: Heat;
+  /** Files it changes that another live branch, or its base since it
+   * branched, changes too. */
+  shared: number;
+  /** Whether another branch shares any, not only the base. */
+  sharedWithBranches: boolean;
+}
+
+/** How many files a checkout shares with other branches and its base. */
+function sharedFiles(tree: Tree, worktreeId: string): { shared: number; sharedWithBranches: boolean } {
+  const paths = new Set<string>();
+  let least = 0;
+  let sharedWithBranches = false;
+  for (const o of tree.overlaps ?? []) {
+    if (o.a.worktree_id !== worktreeId && o.b.worktree_id !== worktreeId) continue;
+    sharedWithBranches = true;
+    for (const f of o.files) paths.add(f.path);
+    least = Math.max(least, o.count);
+  }
+  const moved = (tree.base_moved ?? []).find((m) => m.worktree_id === worktreeId);
+  if (moved) {
+    for (const f of moved.files) paths.add(f.path);
+    least = Math.max(least, moved.count);
+  }
+  // The lists are cut at 50 files; the counts are whole.
+  return { shared: Math.max(paths.size, least), sharedWithBranches };
 }
 
 export interface ProjectNode {
@@ -50,7 +75,7 @@ export function buildModel(tree: Tree): ProjectNode[] {
       .filter((w) => w.project_id === project.id)
       .map((worktree) => {
         const agents = (byWorktree.get(worktree.id) ?? []).sort((a, b) => a.id.localeCompare(b.id));
-        return { worktree, agents, heat: hottest(agents.map(heatOf)) };
+        return { worktree, agents, heat: hottest(agents.map(heatOf)), ...sharedFiles(tree, worktree.id) };
       })
       // A side worktree with no sessions left is nothing to look at.
       .filter((n) => n.worktree.is_main || n.agents.length > 0)

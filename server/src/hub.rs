@@ -7,6 +7,7 @@ use crate::daemon::Connection;
 use crate::estimate::{Ask, Estimator, Size};
 use crate::groups::{self, Group, GroupStore, Note};
 use crate::notify::{worth_notifying, Notifier, Payload};
+use crate::overlaps::{self, BaseMoved, Overlap, Scan};
 use crate::prefs::{Prefs, PrefsStore};
 use crate::presence::{Desk, Presence};
 use crate::screen::{self, Dialog};
@@ -39,6 +40,9 @@ const NOTE_CHECK: Duration = Duration::from_secs(3);
 const NOTE_GAP: Duration = Duration::from_secs(10);
 /// Tries at telling an orchestrator before its news is dropped.
 const NOTE_TRIES: u32 = 5;
+/// How long after a status change checkouts are scanned for overlaps:
+/// changes that land together are read once.
+const OVERLAP_SETTLE: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 struct Tree {
@@ -101,6 +105,11 @@ pub struct Hub {
     notes: Mutex<HashMap<String, Pending>>,
     /// How long each session's current turn is likely to take.
     estimates: Estimator,
+    /// What each live checkout has changed, as last scanned.
+    scans: Mutex<HashMap<WorktreeId, Scan>>,
+    /// Checkouts to scan again, and the wake-up for the scanner.
+    to_scan: Mutex<HashSet<WorktreeId>>,
+    scan_wake: tokio::sync::Notify,
 }
 
 /// News for one group's orchestrator.
@@ -134,6 +143,9 @@ impl Hub {
             groups,
             notes: Mutex::new(HashMap::new()),
             estimates: Estimator::default(),
+            scans: Mutex::new(HashMap::new()),
+            to_scan: Mutex::new(HashSet::new()),
+            scan_wake: tokio::sync::Notify::new(),
         })
     }
 
@@ -190,6 +202,8 @@ impl Hub {
 
     fn apply(self: &Arc<Self>, event: ServerEvent) {
         let mut tree = self.tree.write();
+        // Checkouts whose changes may have moved: read again for overlaps.
+        let mut rescan: Vec<WorktreeId> = Vec::new();
         match event {
             ServerEvent::Snapshot {
                 projects,
@@ -203,12 +217,14 @@ impl Hub {
                 tree.announced = agents.iter().map(|a| (a.id.clone(), a.status)).collect();
                 tree.agents = agents.into_iter().map(|a| (a.id.clone(), a)).collect();
                 tree.blocked.clear();
+                rescan.extend(tree.worktrees.keys().cloned());
             }
             ServerEvent::EntityUpserted { entity } => match entity {
                 Entity::Project(p) => {
                     tree.projects.insert(p.id.clone(), p);
                 }
                 Entity::Worktree(w) => {
+                    rescan.push(w.id.clone());
                     tree.worktrees.insert(w.id.clone(), w);
                 }
                 Entity::Agent(a) => {
@@ -219,6 +235,11 @@ impl Hub {
                         tree.blocked.remove(&a.id);
                     }
                     tree.announced.entry(a.id.clone()).or_insert(a.status);
+                    // A checkout comes alive with its first session, or one
+                    // back from the archive, and may die with an archiving.
+                    if tree.agents.get(&a.id).is_none_or(|old| old.archived != a.archived) {
+                        rescan.push(a.worktree_id.clone());
+                    }
                     if launched {
                         let hub = Arc::clone(self);
                         let id = a.id.clone();
@@ -237,9 +258,13 @@ impl Hub {
                         tree.worktrees.values().filter(|w| w.project_id == id).map(|w| w.id.clone()).collect();
                     for worktree in gone {
                         tree.remove_worktree(&worktree);
+                        rescan.push(worktree);
                     }
                 }
-                EntityId::Worktree(id) => tree.remove_worktree(&id),
+                EntityId::Worktree(id) => {
+                    tree.remove_worktree(&id);
+                    rescan.push(id);
+                }
                 EntityId::Agent(id) => {
                     self.estimates.forget(id.as_str());
                     tree.agents.remove(&id);
@@ -257,6 +282,7 @@ impl Hub {
                 let from = tree.announced.insert(agent.clone(), status);
                 tree.blocked.remove(&agent);
                 if let Some(a) = tree.agents.get_mut(&agent) {
+                    rescan.push(a.worktree_id.clone());
                     a.status = status;
                     a.status_changed_at = changed_at;
                     a.unseen = unseen;
@@ -270,11 +296,108 @@ impl Hub {
         }
         let sizing = self.turns_to_size(&tree);
         drop(tree);
+        self.queue_scans(rescan);
         self.bump();
         for job in sizing {
             let hub = Arc::clone(self);
             tokio::spawn(async move { hub.size_turn(job).await });
         }
+    }
+
+    fn queue_scans(&self, worktrees: Vec<WorktreeId>) {
+        if worktrees.is_empty() {
+            return;
+        }
+        self.to_scan.lock().extend(worktrees);
+        self.scan_wake.notify_one();
+    }
+
+    /// Keeps [`Self::scans`] current: scans each queued checkout once its
+    /// changes settle. Driven by status changes (a turn ending), never a
+    /// timer. A checkout gone or no longer live is dropped instead.
+    pub async fn scan_overlaps(self: Arc<Self>) {
+        loop {
+            self.scan_wake.notified().await;
+            tokio::time::sleep(OVERLAP_SETTLE).await;
+            let queued: Vec<WorktreeId> = self.to_scan.lock().drain().collect();
+            let mut changed = false;
+            for id in queued {
+                let target = {
+                    let tree = self.tree.read();
+                    let agents: Vec<&Agent> = tree.agents.values().collect();
+                    tree.worktrees
+                        .get(&id)
+                        .filter(|w| overlaps::live(w, &agents))
+                        .and_then(|w| Some((w.clone(), tree.projects.get(&w.project_id)?.repo_path.clone())))
+                };
+                let Some((worktree, repo)) = target else {
+                    changed |= self.scans.lock().remove(&id).is_some();
+                    continue;
+                };
+                let base = crate::launch::base_branch();
+                let scan = match overlaps::scan(&worktree.path, &repo, worktree.is_main, base.as_deref()).await {
+                    Ok(scan) => scan,
+                    Err(e) => {
+                        tracing::debug!(worktree = %id, error = %e, "couldn't scan a checkout for overlaps");
+                        changed |= self.scans.lock().remove(&id).is_some();
+                        continue;
+                    }
+                };
+                let siblings = self.base_moved_under(&worktree, &scan);
+                let mut scans = self.scans.lock();
+                if scans.get(&id) != Some(&scan) {
+                    scans.insert(id, scan);
+                    changed = true;
+                }
+                drop(scans);
+                self.queue_scans(siblings);
+            }
+            if changed {
+                self.bump();
+            }
+        }
+    }
+
+    /// The project's other branches measured against the same base, as
+    /// they last read it, when it has since moved: their base's changes
+    /// are out of date.
+    fn base_moved_under(&self, worktree: &Worktree, scan: &Scan) -> Vec<WorktreeId> {
+        if worktree.is_main || scan.base_sha.is_empty() {
+            return Vec::new();
+        }
+        let tree = self.tree.read();
+        let scans = self.scans.lock();
+        tree.worktrees
+            .values()
+            .filter(|w| w.project_id == worktree.project_id && w.id != worktree.id && !w.is_main)
+            .filter(|w| scans.get(&w.id).is_some_and(|s| s.base == scan.base && s.base_sha != scan.base_sha))
+            .map(|w| w.id.clone())
+            .collect()
+    }
+
+    /// Overlaps between the live checkouts, and branches whose base moved
+    /// under them, from the last scans.
+    fn overlap_view(&self, tree: &Tree) -> (Vec<Overlap>, Vec<BaseMoved>) {
+        let scans = self.scans.lock();
+        let agents: Vec<&Agent> = tree.agents.values().collect();
+        let entries: Vec<overlaps::Entry> = tree
+            .worktrees
+            .values()
+            .filter(|w| overlaps::live(w, &agents))
+            .filter_map(|w| {
+                Some(overlaps::Entry {
+                    project_id: w.project_id.as_str(),
+                    worktree_id: w.id.as_str(),
+                    branch: &w.branch,
+                    is_main: w.is_main,
+                    scan: scans.get(&w.id)?,
+                })
+            })
+            .collect();
+        (
+            overlaps::overlaps(&entries).into_iter().map(|o| o.cap(overlaps::VIEW_FILES)).collect(),
+            overlaps::base_moved(&entries).into_iter().map(|m| m.cap(overlaps::VIEW_FILES)).collect(),
+        )
     }
 
     /// Running sessions whose latest prompt hasn't been sized yet, claimed
@@ -882,7 +1005,8 @@ impl Hub {
                 }
             })
             .collect();
-        View { connected: tree.connected, projects, worktrees, agents, archived, groups }
+        let (overlaps, base_moved) = self.overlap_view(&tree);
+        View { connected: tree.connected, projects, worktrees, agents, archived, groups, overlaps, base_moved }
     }
 }
 
@@ -896,6 +1020,10 @@ pub struct View {
     /// to restore or delete.
     archived: Vec<ArchivedView>,
     groups: Vec<GroupView>,
+    /// Pairs of live checkouts in one project that change the same files.
+    overlaps: Vec<Overlap>,
+    /// Branches whose base changed some of their files since they left it.
+    base_moved: Vec<BaseMoved>,
 }
 
 #[derive(Serialize)]

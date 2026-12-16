@@ -173,7 +173,7 @@ async fn unpushed(worktree: &Path) -> Option<u32> {
 }
 
 /// Lines in a small text file; 0 for a big or binary one.
-fn lines_in(path: &Path) -> u32 {
+pub(crate) fn lines_in(path: &Path) -> u32 {
     match std::fs::metadata(path) {
         Ok(m) if m.is_file() && m.len() <= UNTRACKED_BYTES => {}
         _ => return 0,

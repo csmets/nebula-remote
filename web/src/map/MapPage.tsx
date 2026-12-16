@@ -15,7 +15,8 @@ import { HourglassIcon, useNow } from "../components/ui";
 import { useLive } from "../tree";
 import { detailAt, fit, useCamera, zoomAt, type Camera } from "./camera";
 import { Plus, type Made } from "./Actions";
-import { busyTitle, District, Dot, HEAT_LOOK, longRunning, type OpenMenu, type Place, type Selection } from "./District";
+import { busyTitle, District, Dot, HEAT_LOOK, longRunning, type OpenMenu, type OpenOverlap, type Place, type Selection } from "./District";
+import { OverlapPopup } from "../overlaps/Overlaps";
 import { restoreAll } from "./Archived";
 import { MapMenu, type MenuTarget } from "./MapMenu";
 import { GroupFrame, GroupIcon } from "./GroupFrame";
@@ -378,6 +379,9 @@ export function MapPage() {
   const [menu, setMenu] = useState<MenuTarget | null>(null);
   const onMenu = useCallback<OpenMenu>((target, x, y) => setMenu({ ...target, x, y }), []);
   const closeMenu = useCallback(() => setMenu(null), []);
+  const [overlap, setOverlap] = useState<{ worktreeId: string; x: number; y: number } | null>(null);
+  const onOverlap = useCallback<OpenOverlap>((worktreeId, x, y) => setOverlap({ worktreeId, x, y }), []);
+  const closeOverlap = useCallback(() => setOverlap(null), []);
   const onArchived = useCallback(
     (ids: string[], text: string) => {
       // The panel follows a session it was showing to its branch.
@@ -732,6 +736,7 @@ export function MapPage() {
                 onSelect={onSelect}
                 onNew={onNew}
                 onMenu={onMenu}
+                onOverlap={onOverlap}
                 onGrab={onGrab}
                 onFocus={focusDistrict}
               />
@@ -821,6 +826,18 @@ export function MapPage() {
             else if (visible.has(pick.id)) focusDistrict(pick.id);
             else focusProject(pick.id);
           }}
+        />
+      )}
+
+      {tree && overlap && (
+        <OverlapPopup
+          key={`${overlap.worktreeId}:${overlap.x}:${overlap.y}`}
+          tree={tree}
+          worktreeId={overlap.worktreeId}
+          x={overlap.x}
+          y={overlap.y}
+          onSelect={select}
+          onClose={closeOverlap}
         />
       )}
 

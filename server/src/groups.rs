@@ -279,7 +279,8 @@ fn group_md(group: &Group, members: &[Member], exe: Option<&str>) -> String {
     if let Some(exe) = exe {
         out.push_str(&format!(
             "The nebula-remote that manages this group is `{exe}`. If `nebula-remote group` isn't a \
-             command where you are (an older build comes first on PATH), run `{exe} group ...` instead.\n\n"
+             command where you are (an older build comes first on PATH), run `{exe} group ...` instead \
+             (and `{exe} overlaps ...`).\n\n"
         ));
     }
     if members.is_empty() {
@@ -300,6 +301,7 @@ fn group_md(group: &Group, members: &[Member], exe: Option<&str>) -> String {
 fn settings_json(members: &[Member], exe: Option<&str>) -> Result<String> {
     let mut allow: Vec<String> = [
         "Bash(nebula-remote group:*)",
+        "Bash(nebula-remote overlaps:*)",
         "Bash(nebula orchestrator list:*)",
         "Bash(nebula orchestrator read:*)",
         "Bash(nebula orchestrator send:*)",
@@ -316,7 +318,8 @@ fn settings_json(members: &[Member], exe: Option<&str>) -> Result<String> {
     .map(String::from)
     .into();
     if let Some(exe) = exe {
-        allow.insert(1, format!("Bash({exe} group:*)"));
+        allow.insert(2, format!("Bash({exe} group:*)"));
+        allow.insert(3, format!("Bash({exe} overlaps:*)"));
     }
     let dirs: Vec<String> = members.iter().map(|m| m.path.display().to_string()).collect();
     let settings = serde_json::json!({
@@ -730,5 +733,6 @@ mod tests {
         let allow = settings["permissions"]["allow"].as_array().unwrap();
         assert!(allow.iter().any(|a| a == "Bash(nebula-remote group:*)"));
         assert!(allow.iter().any(|a| a == "Bash(/opt/nr/nebula-remote group:*)"));
+        assert!(allow.iter().any(|a| a == "Bash(/opt/nr/nebula-remote overlaps:*)"));
     }
 }

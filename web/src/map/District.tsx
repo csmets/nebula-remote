@@ -3,6 +3,7 @@ import type { FromIssue } from "../issues/Issues";
 import type { FromNote } from "../notes/Notes";
 import { ago, etaOf, type Agent } from "../api";
 import { HourglassIcon } from "../components/ui";
+import { OverlapBadge } from "../overlaps/Overlaps";
 import type { Detail } from "./camera";
 import { CARD_HEAD, HEAD, PAD, ROW_H, type CardBox, type DistrictBox, type Point } from "./layout";
 import { heatOf, type Heat, type ProjectNode } from "./model";
@@ -26,6 +27,9 @@ export type Place = { project?: string; worktree?: string };
 
 /** Asks for the actions menu of something on the map, at a point on screen. */
 export type OpenMenu = (target: { kind: "agent" | "worktree" | "project"; id: string }, x: number, y: number) => void;
+
+/** Asks for a branch's overlaps, at a point on screen. */
+export type OpenOverlap = (worktreeId: string, x: number, y: number) => void;
 
 /** Right-click, or a long press on a touch screen. */
 const menuOn = (onMenu: OpenMenu, kind: "agent" | "worktree" | "project", id: string) => (e: ReactMouseEvent) => {
@@ -85,12 +89,13 @@ interface Props {
   onSelect: (sel: Selection) => void;
   onNew: (place: Place) => void;
   onMenu: OpenMenu;
+  onOverlap: OpenOverlap;
   onGrab: (e: ReactPointerEvent, projectId: string) => void;
   onFocus: (projectId: string) => void;
 }
 
 /** One project's region on the map. */
-export const District = memo(function District({ node, box, pos, labels, ghost, detail, selection, now, onSelect, onNew, onMenu, onGrab, onFocus }: Props) {
+export const District = memo(function District({ node, box, pos, labels, ghost, detail, selection, now, onSelect, onNew, onMenu, onOverlap, onGrab, onFocus }: Props) {
   const look = HEAT_LOOK[node.heat];
   const far = detail === "far";
   const picked = selection?.kind === "project" && selection.id === node.project.id;
@@ -156,7 +161,17 @@ export const District = memo(function District({ node, box, pos, labels, ghost, 
           far ? (
             <FarCard key={card.node.worktree.id} card={card} />
           ) : (
-            <Card key={card.node.worktree.id} card={card} detail={detail} selection={selection} now={now} onSelect={onSelect} onNew={onNew} onMenu={onMenu} />
+            <Card
+              key={card.node.worktree.id}
+              card={card}
+              detail={detail}
+              selection={selection}
+              now={now}
+              onSelect={onSelect}
+              onNew={onNew}
+              onMenu={onMenu}
+              onOverlap={onOverlap}
+            />
           ),
         )}
 
@@ -238,6 +253,7 @@ function Card({
   onSelect,
   onNew,
   onMenu,
+  onOverlap,
 }: {
   card: CardBox;
   detail: Detail;
@@ -246,8 +262,9 @@ function Card({
   onSelect: (sel: Selection) => void;
   onNew: (place: Place) => void;
   onMenu: OpenMenu;
+  onOverlap: OpenOverlap;
 }) {
-  const { worktree, agents, heat } = card.node;
+  const { worktree, agents, heat, shared, sharedWithBranches } = card.node;
   const selected = selection?.kind === "worktree" && selection.id === worktree.id;
   const near = detail === "near";
   return (
@@ -268,6 +285,9 @@ function Card({
           </span>
           {worktree.is_main && near && <span className="shrink-0 font-mono text-[11px] text-muted">{worktree.branch}</span>}
         </button>
+        {shared > 0 && (
+          <OverlapBadge files={shared} withBranches={sharedWithBranches} large={!near} onOpen={(x, y) => onOverlap(worktree.id, x, y)} />
+        )}
         <button
           onClick={() => onNew({ worktree: worktree.id })}
           title={`New session in ${worktree.is_main ? "the root checkout" : worktree.branch}`}
