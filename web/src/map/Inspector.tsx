@@ -270,7 +270,7 @@ export function ChatPane({ agent }: { agent: Agent }) {
           const el = e.currentTarget;
           atBottom.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 120;
         }}
-        className="min-h-0 flex-1 overflow-y-auto px-4 py-4"
+        className="min-h-0 flex-1 overflow-y-auto px-4 py-4 select-text"
       >
         {error && <p className="mb-4 rounded-lg bg-red/10 p-3 text-sm text-red">{error}</p>}
         {transcript?.kind === "chat" && <Chat items={transcript.items} truncated={transcript.truncated} waiting={waiting} />}
