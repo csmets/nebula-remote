@@ -201,6 +201,8 @@ export interface Worktree {
   project_id: string;
   branch: string;
   is_main: boolean;
+  /** Its color on the map, `#rrggbb`: worktrees that belong together share one. */
+  color: string | null;
 }
 
 export interface Agent {

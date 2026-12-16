@@ -21,6 +21,8 @@ nebula-remote group spawn --project <name-or-id> --branch <branch> "<task>"   # 
 nebula-remote group adopt <session-id>         # coordinate a session the user started by hand
 nebula-remote group release <session-id>       # stop hearing about a worker
 nebula-remote overlaps [--project <name-or-id>] [--json]   # files the branches in flight change, and which two branches (or main) share
+nebula-remote color list                       # worktrees with a color on the map, and the color names still free
+nebula-remote color set <color> --session <id> # color a worker's worktree (or --branch <branch>: every one on it)
 
 nebula read <session> [--lines N]              # a session's recent conversation
 nebula ask <session> "<question>"              # ask a session; waits for its answer
@@ -66,7 +68,11 @@ worker, so you hear when it finishes.
    worked around) and wait for a go-ahead, unless they already said to
    just start.
 6. **Spawn** with the same branch name in every project, named for the
-   feature (`orders-export`), so the work lines up across repos.
+   feature (`orders-export`), so the work lines up across repos, and the
+   same color (`--color teal`), so the user sees on the map which
+   worktrees are this feature's. Pick a color `nebula-remote color list`
+   shows free; if the user names one, use theirs. A worker you adopt gets
+   the feature's color too (`nebula-remote color set`).
 7. **Coordinate.** A message starting with `[group]` is nebula-remote
    telling you a worker finished its turn or is waiting on the user. Then:
    - `nebula read` the worker to see what it did or asks.

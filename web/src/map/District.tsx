@@ -6,6 +6,7 @@ import { HourglassIcon } from "../components/ui";
 import { OverlapBadge } from "../overlaps/Overlaps";
 import type { Detail } from "./camera";
 import { CARD_HEAD, HEAD, PAD, ROW_H, type CardBox, type DistrictBox, type Point } from "./layout";
+import { tint } from "./colors";
 import { heatOf, type Heat, type ProjectNode } from "./model";
 
 export type Selection =
@@ -200,8 +201,23 @@ function FarLabel({ node, width, now }: { node: ProjectNode; width: number; now:
           {node.project.name}
         </span>
         <Counts node={node} now={now} style={{ fontSize: `min(calc(12px / var(--k)), ${fits * 0.75}px)` }} />
+        <Colors node={node} style={{ fontSize: `min(calc(12px / var(--k)), ${fits * 0.75}px)` }} />
       </div>
     </div>
+  );
+}
+
+/** Its worktrees' colors, once each: zoomed out, the label covers the
+ * cards, so this is where you see which projects share a color. */
+function Colors({ node, style }: { node: ProjectNode; style?: CSSProperties }) {
+  const colors = [...new Set(node.worktrees.map((w) => w.worktree.color).filter((c): c is string => Boolean(c)))];
+  if (colors.length === 0) return null;
+  return (
+    <span className="flex items-center gap-[0.4em]" style={style}>
+      {colors.map((c) => (
+        <span key={c} className="inline-block size-[0.9em] rounded-full" style={{ background: c }} />
+      ))}
+    </span>
   );
 }
 
@@ -237,13 +253,19 @@ export function busyTitle(n: number) {
 }
 
 function FarCard({ card }: { card: CardBox }) {
+  const color = card.node.worktree.color;
   return (
     <div
-      className={`absolute rounded-2xl border-2 ${HEAT_LOOK[card.node.heat].fill} ${HEAT_LOOK[card.node.heat].edge}`}
+      className={`absolute overflow-hidden rounded-2xl border-2 ${HEAT_LOOK[card.node.heat].fill} ${HEAT_LOOK[card.node.heat].edge}`}
       style={{ left: card.x, top: card.y, width: card.w, height: card.h }}
-    />
+    >
+      {color && <div style={{ height: CARD_HEAD, background: color }} />}
+    </div>
   );
 }
+
+/** How wide a worktree's color runs down its card's left edge. */
+const STRIPE = { near: 6, mid: 10 } as const;
 
 function Card({
   card,
@@ -267,19 +289,26 @@ function Card({
   const { worktree, agents, heat, shared, sharedWithBranches } = card.node;
   const selected = selection?.kind === "worktree" && selection.id === worktree.id;
   const near = detail === "near";
+  const { color } = worktree;
+  const stripe = color ? STRIPE[near ? "near" : "mid"] : 0;
   return (
     <div
       className={`absolute overflow-hidden rounded-2xl border bg-surface shadow-sm ${
         selected ? "ring-3 ring-accent" : ""
       } ${heat === "idle" ? "border-line" : HEAT_LOOK[heat].edge}`}
-      style={{ left: card.x, top: card.y, width: card.w, height: card.h }}
+      style={{ left: card.x, top: card.y, width: card.w, height: card.h, paddingLeft: stripe }}
     >
-      <div className="group flex items-center border-b border-line" style={{ height: CARD_HEAD }} onContextMenu={menuOn(onMenu, "worktree", worktree.id)}>
+      {color && <div className="pointer-events-none absolute inset-y-0 left-0" style={{ width: stripe, background: color }} />}
+      <div
+        className="group flex items-center border-b border-line"
+        style={{ height: CARD_HEAD, background: color ? tint(color, 15) : undefined }}
+        onContextMenu={menuOn(onMenu, "worktree", worktree.id)}
+      >
         <button
           onClick={() => onSelect({ kind: "worktree", id: worktree.id })}
-          className="flex h-full min-w-0 flex-1 items-center gap-2 px-3 text-left hover:bg-surface-2"
+          className={`flex h-full min-w-0 flex-1 items-center gap-2 px-3 text-left ${color ? "hover:bg-text/5" : "hover:bg-surface-2"}`}
         >
-          <BranchIcon className={near ? "size-4 text-muted" : "size-5 text-muted"} />
+          <BranchIcon className={`${near ? "size-4" : "size-5"} ${color ? "" : "text-muted"}`} style={color ? { color } : undefined} />
           <span className={`min-w-0 flex-1 truncate font-mono ${near ? "text-[13px]" : "text-[19px]"}`}>
             {worktree.is_main ? "root" : worktree.branch}
           </span>
@@ -405,9 +434,9 @@ function DotsIcon({ className }: { className?: string }) {
   );
 }
 
-function BranchIcon({ className }: { className?: string }) {
+function BranchIcon({ className, style }: { className?: string; style?: CSSProperties }) {
   return (
-    <svg viewBox="0 0 24 24" className={`shrink-0 ${className}`} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+    <svg viewBox="0 0 24 24" className={`shrink-0 ${className}`} style={style} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
       <circle cx="6" cy="5" r="2.2" />
       <circle cx="6" cy="19" r="2.2" />
       <circle cx="18" cy="8" r="2.2" />

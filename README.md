@@ -82,6 +82,24 @@ rename, mute or remove a project. Archiving can be undone from the toast.
 Archived sessions are listed under **Archived** in a branch's or project's
 panel, where you can restore them or delete them for good.
 
+## Colors
+
+Give worktrees that belong together one color, to see them as one on the
+map: one feature's branches across a group's projects, or the sessions an
+orchestrator started for one task. Right-click a worktree (or a session, or
+use the **⋯**) and pick **Color…**, or tap the swatch at the top of its
+panel: one of 14 colors, any color of your own, or none. Its card gets a
+stripe down its side and a tinted header, still there zoomed out, and the
+picker lists the other worktrees with the same color.
+
+Orchestrators color them too. A group's orchestrator gives a feature's
+workers one color as it starts them (`nebula-remote group spawn --color
+teal`), and nebula's orchestrator, or any session, runs `nebula-remote
+color set <color>` with `--session`, `--worktree` or `--branch` (without
+one, its own worktree). `nebula-remote color list` shows which colors are
+taken. Colors are kept in `~/.local/share/nebula-remote/worktree-colors/`
+and go when the worktree does.
+
 ## Tidy
 
 **Tidy** (beside the inbox's Idle list, or on the map's top bar) lists what's

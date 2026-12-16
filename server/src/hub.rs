@@ -3,6 +3,7 @@
 //! status changes that become phone notifications.
 
 use crate::auth::Auth;
+use crate::colors;
 use crate::daemon::Connection;
 use crate::estimate::{Ask, Estimator, Size};
 use crate::groups::{self, Group, GroupStore, Note};
@@ -43,6 +44,8 @@ const NOTE_TRIES: u32 = 5;
 /// How long after a status change checkouts are scanned for overlaps:
 /// changes that land together are read once.
 const OVERLAP_SETTLE: Duration = Duration::from_secs(2);
+/// How often worktree colors are read again, for ones the CLI set.
+const COLOR_CHECK: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 struct Tree {
@@ -110,6 +113,8 @@ pub struct Hub {
     /// Checkouts to scan again, and the wake-up for the scanner.
     to_scan: Mutex<HashSet<WorktreeId>>,
     scan_wake: tokio::sync::Notify,
+    /// Each worktree's color on the map, by worktree id.
+    colors: RwLock<HashMap<String, String>>,
 }
 
 /// News for one group's orchestrator.
@@ -146,6 +151,7 @@ impl Hub {
             scans: Mutex::new(HashMap::new()),
             to_scan: Mutex::new(HashSet::new()),
             scan_wake: tokio::sync::Notify::new(),
+            colors: RwLock::new(colors::all()),
         })
     }
 
@@ -204,6 +210,8 @@ impl Hub {
         let mut tree = self.tree.write();
         // Checkouts whose changes may have moved: read again for overlaps.
         let mut rescan: Vec<WorktreeId> = Vec::new();
+        // Worktrees gone for good: their colors go with them.
+        let mut gone: Vec<WorktreeId> = Vec::new();
         match event {
             ServerEvent::Snapshot {
                 projects,
@@ -254,16 +262,18 @@ impl Hub {
             ServerEvent::EntityRemoved { id } => match id {
                 EntityId::Project(id) => {
                     tree.projects.remove(&id);
-                    let gone: Vec<WorktreeId> =
+                    let removed: Vec<WorktreeId> =
                         tree.worktrees.values().filter(|w| w.project_id == id).map(|w| w.id.clone()).collect();
-                    for worktree in gone {
+                    for worktree in removed {
                         tree.remove_worktree(&worktree);
-                        rescan.push(worktree);
+                        rescan.push(worktree.clone());
+                        gone.push(worktree);
                     }
                 }
                 EntityId::Worktree(id) => {
                     tree.remove_worktree(&id);
-                    rescan.push(id);
+                    rescan.push(id.clone());
+                    gone.push(id);
                 }
                 EntityId::Agent(id) => {
                     self.estimates.forget(id.as_str());
@@ -296,11 +306,51 @@ impl Hub {
         }
         let sizing = self.turns_to_size(&tree);
         drop(tree);
+        self.forget_colors(&gone);
         self.queue_scans(rescan);
         self.bump();
         for job in sizing {
             let hub = Arc::clone(self);
             tokio::spawn(async move { hub.size_turn(job).await });
+        }
+    }
+
+    // -- worktree colors --
+
+    /// Colors a worktree on the map, or with None takes its color off.
+    pub fn set_color(&self, worktree: &WorktreeId, color: Option<String>) -> anyhow::Result<()> {
+        colors::set(worktree.as_str(), color.as_deref())?;
+        let mut all = self.colors.write();
+        match color {
+            Some(c) => all.insert(worktree.to_string(), c),
+            None => all.remove(worktree.as_str()),
+        };
+        drop(all);
+        self.bump();
+        Ok(())
+    }
+
+    fn forget_colors(&self, worktrees: &[WorktreeId]) {
+        let mut all = self.colors.write();
+        for id in worktrees {
+            if all.remove(id.as_str()).is_some() {
+                if let Err(e) = colors::set(id.as_str(), None) {
+                    tracing::warn!(worktree = %id, error = %e, "couldn't forget a removed worktree's color");
+                }
+            }
+        }
+    }
+
+    /// Picks up colors set from the CLI (an orchestrator's), which writes
+    /// the files without telling the server.
+    pub async fn watch_colors(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(COLOR_CHECK).await;
+            let fresh = colors::all();
+            if *self.colors.read() != fresh {
+                *self.colors.write() = fresh;
+                self.bump();
+            }
         }
     }
 
@@ -930,6 +980,7 @@ impl Hub {
             })
             .collect();
         projects.sort_by_key(|p| p.sort_order);
+        let colors = self.colors.read();
         let worktrees = tree
             .worktrees
             .values()
@@ -938,8 +989,10 @@ impl Hub {
                 project_id: w.project_id.to_string(),
                 branch: w.branch.clone(),
                 is_main: w.is_main,
+                color: colors.get(w.id.as_str()).cloned(),
             })
             .collect();
+        drop(colors);
         let agents = tree
             .agents
             .values()
@@ -1068,6 +1121,8 @@ struct WorktreeView {
     project_id: String,
     branch: String,
     is_main: bool,
+    /// Its color on the map, `#rrggbb`, when it has one.
+    color: Option<String>,
 }
 
 #[derive(Serialize)]

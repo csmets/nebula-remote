@@ -2,15 +2,23 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { api, errorText, setProjectMuted, type Tree, type WorktreeCheck } from "../api";
 import { DeleteConfirm } from "../pages/Projects";
 import { archivable, archiveAll, archivedIn } from "./Archived";
+import { ColorPicker, colorName } from "./colors";
 import type { Place, Selection } from "./District";
 import { Confirm, RenameField, useEscape, type MenuItem } from "./panel";
 
 /** What was right-clicked (or long-pressed) on the map, and where. */
 export type MenuTarget = { kind: "agent" | "worktree" | "project"; id: string; x: number; y: number };
 
-type Mode = "menu" | "rename" | "restart" | "remove" | "delete";
+type Mode = "menu" | "rename" | "restart" | "remove" | "delete" | "color";
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/** Opens the color picker for a worktree, or a session's worktree. */
+const colorItem = (color: string | null, onClick: () => void, ofSession = false): MenuItem => ({
+  label: ofSession ? (color ? "Change its worktree's color…" : "Color its worktree…") : color ? "Change color…" : "Color…",
+  hint: color ? `Now ${colorName(color)}` : "Shows worktrees that belong together as one",
+  onClick,
+});
 
 /** Nebula's actions for a session, a checkout or a project, right where it
  * sits on the map. */
@@ -62,7 +70,7 @@ export function MapMenu({
       window.removeEventListener("resize", onClose);
     };
   }, [onClose]);
-  useEscape(mode === "menu" || mode === "delete", mode === "menu" ? onClose : () => setMode("menu"));
+  useEscape(mode === "menu" || mode === "delete" || mode === "color", mode === "menu" ? onClose : () => setMode("menu"));
 
   const attempt = (work: () => Promise<unknown>) => async () => {
     setError(null);
@@ -104,6 +112,7 @@ export function MapMenu({
       },
       { label: "Restart…", hint: "Its CLI is killed and resumed", onClick: () => setMode("restart") },
       w && { label: "New session beside it", hint: "In the same checkout", onClick: () => (onClose(), onNew({ worktree: w.id })) },
+      w && colorItem(w.color, () => setMode("color"), true),
       {
         label: "Archive",
         hint: agent.status === "running" ? "Stops it mid-turn · restore it from its branch" : "Restore it from its branch",
@@ -117,6 +126,7 @@ export function MapMenu({
           <RenameField initial={agent.name} onSave={(name) => api(`/api/agents/${agent.id}/rename`, { body: { name } })} onDone={onClose} />
         </div>
       );
+    if (mode === "color" && w) body = <ColorPicker tree={tree} worktreeId={w.id} onDone={onClose} />;
     if (mode === "restart")
       body = (
         <Confirm
@@ -161,8 +171,10 @@ export function MapMenu({
         ),
       },
       archived > 0 && { label: `Archived sessions (${archived})`, hint: "Restore or delete them", onClick: () => (onClose(), onSelect({ kind: "worktree", id: w.id })) },
+      colorItem(w.color, () => setMode("color")),
       !w.is_main && { label: "Delete worktree…", hint: "Checks for unsaved work first", danger: true, onClick: startDelete },
     ];
+    if (mode === "color") body = <ColorPicker tree={tree} worktreeId={w.id} onDone={onClose} />;
     if (mode === "delete")
       body = (
         <div className="p-2">
