@@ -223,10 +223,39 @@ It uses these, from its own session:
 | `nebula-remote group show` | The group's projects, and its workers with their status |
 | `nebula-remote group spawn --project <p> --branch <b> <task>` | Start a worker in one of the group's projects |
 | `nebula-remote group adopt <session>` / `release <session>` | Coordinate a session started by hand, or stop |
+| `nebula-remote overlaps --project <p>` | Files the branches in flight change, and which collide: checked before spawning |
 
 Drag a group by its header to move all of its projects. Its panel's
 **Projects** tab adds and removes projects, and hands any session in them to
 the orchestrator (**Coordinate**) or takes it back (**Release**).
+
+## Overlaps
+
+Parallel branches are cheap until two of them edit the same file: then one
+pays at merge time. nebula-remote compares what each live checkout of a
+project changes (since its branch left the base, untracked files included;
+the root checkout's uncommitted edits) and shows the files two of them
+share while the work is still going on:
+
+- **On the map**, a branch that changes a file another branch changes too
+  gets an amber badge with the number of files. Tap it for which files,
+  which branch, and how many lines each side changed there. A muted badge
+  means only the base moved: `origin/main` changed some of the branch's
+  files since it branched.
+- **On the project panel**, under **Branches**, the **Overlaps** list has
+  each pair of branches and the files they share.
+- **On a branch's panel**, the same as the badge, folded to one line.
+- **Before fanning out**, `nebula-remote overlaps [--project p] [--json]`
+  lists it all for one project (default: the calling session's). Both
+  orchestrators are told to run it before starting sessions, and to
+  serialize or split tasks that would touch the same files.
+
+A checkout is scanned again when one of its sessions changes status (a turn
+ends), not on a timer; when the base has moved, the project's other
+branches are scanned again too. Scanning uses git plumbing with
+`GIT_OPTIONAL_LOCKS=0`, so it never takes `index.lock` from under an
+agent's `git commit`. A branch counts while it has a session that isn't
+archived; the root checkout always does.
 
 ## Away from home (Tailscale)
 
@@ -257,6 +286,7 @@ old icon. It works at home too, as long as Tailscale is on.
 | `nebula-remote devices` | List paired devices |
 | `nebula-remote revoke <id>` | Unpair one (and drop its notifications) |
 | `nebula-remote group …` | Run by a group's orchestrator (see [Groups](#groups)) |
+| `nebula-remote overlaps [--project p] [--json]` | Files parallel branches both change (see [Overlaps](#overlaps)) |
 | `nebula-remote cert` | Reissue the HTTPS certificate (done automatically when an address changes) |
 | `journalctl --user -u nebula-remote -f` | Server log |
 | `make sync-nebula` | After `nebula upgrade`: rebuild against the new protocol |

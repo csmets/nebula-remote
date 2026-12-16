@@ -278,6 +278,51 @@ export interface Tree {
   /** Newest first. */
   archived: ArchivedAgent[];
   groups: Group[];
+  /** Pairs of live checkouts in one project that change the same files. */
+  overlaps: Overlap[];
+  /** Branches whose base changed some of their files since they left it. */
+  base_moved: BaseMoved[];
+}
+
+export interface Lines {
+  added: number;
+  removed: number;
+}
+
+/** A file both sides change, and how much each changes it. */
+export interface SharedFile {
+  path: string;
+  a: Lines;
+  b: Lines;
+}
+
+export interface OverlapSide {
+  worktree_id: string;
+  branch: string;
+  is_main: boolean;
+}
+
+/** Two checkouts of one project changing the same files: one of them pays
+ * at merge time. */
+export interface Overlap {
+  project_id: string;
+  a: OverlapSide;
+  b: OverlapSide;
+  /** The first 50. */
+  files: SharedFile[];
+  /** How many they share in all. */
+  count: number;
+}
+
+/** What the base (`origin/main`) changed since a branch left it, among the
+ * files the branch changes too: `a` is the branch's side, `b` the base's. */
+export interface BaseMoved {
+  project_id: string;
+  worktree_id: string;
+  branch: string;
+  base: string;
+  files: SharedFile[];
+  count: number;
 }
 
 /** Starts a message nebula-remote typed into a group's orchestrator. */

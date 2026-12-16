@@ -23,11 +23,20 @@ Any session can also use these:
 nebula sessions                          # every session, one line each
 nebula read <session> [--lines N]        # a session's recent conversation (cleaner than orchestrator read)
 nebula ask <session> "<question>"        # ask a session; waits for its answer and prints it
+nebula-remote overlaps [--project <name-or-id>] [--json]   # files the branches in flight change, and which ones collide
 ```
 
 - Run `list --json` before acting, so you use real ids and current status.
   Never guess an id.
 - `send` and `spawn` only for what the user asked you to do or delegate.
+- Before you `spawn` in a project, run `nebula-remote overlaps --project
+  <project>`. It lists the files each live branch changes and which
+  branches (or main, since they branched) change the same ones. If the new
+  task would touch those files, serialize (wait for that branch to merge)
+  or split the task so one session owns each file; if neither works, name
+  the files and the other branch in the task and ask it to keep its edits
+  there narrow. Don't start several sessions in one project whose tasks
+  touch the same files.
 - Never approve another session's permission prompt unless the user tells
   you to. Say it's waiting, and offer to open it with `review`.
 - "What needs me?" means sessions that are `needs_feedback`, then finished

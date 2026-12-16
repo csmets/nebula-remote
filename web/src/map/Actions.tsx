@@ -9,6 +9,7 @@ import { Confirm, Crumb, Crumbs, Menu, PanelHeader, RenameField, Tabs } from "./
 import { NoteList, openCount, useNotes, type FromNote } from "../notes/Notes";
 import { IssueList, IssueView, openIssues, useIssues, type FromIssue } from "../issues/Issues";
 import { RefreshButton } from "../pages/PullRequests";
+import { ProjectOverlaps } from "../overlaps/Overlaps";
 
 /** Something just made from the map, to fly to once nebula reports it,
  * with a problem to show when it only partly worked. */
@@ -295,6 +296,7 @@ export function ProjectPanel({
           )}
           {labels && <LabelEditor labels={labels} known={knownLabels} onChange={onLabels} />}
           {project.muted && <p className="px-4 pb-2 text-sm text-muted">Notifications are muted for this project.</p>}
+          <ProjectOverlaps tree={tree} projectId={project.id} onSelect={onSelect} />
           <div className="px-4 pt-2 pb-1 text-xs font-semibold tracking-wide text-muted uppercase">
             {worktrees.length === 1 ? "1 checkout" : `${worktrees.length} checkouts`} · {sessions === 1 ? "1 session" : `${sessions} sessions`}
           </div>

@@ -9,6 +9,7 @@
       "Bash(nebula sessions:*)",
       "Bash(nebula read:*)",
       "Bash(nebula ask:*)",
+      "Bash(nebula-remote overlaps:*)",
       "Bash(gh pr view:*)",
       "Bash(gh pr list:*)",
       "Bash(gh pr checks:*)",

@@ -19,6 +19,7 @@ import { heatOf } from "./model";
 import { Crumb, Crumbs, Menu, PanelHeader, Tabs } from "./panel";
 import { issueNumber } from "../issues/Issues";
 import { OutcomeStrip } from "../outcome/OutcomeCard";
+import { baseMovedOf, OverlapDetail, OverlapIcon, overlapsOf } from "../overlaps/Overlaps";
 
 // xterm is heavy; it loads the first time a terminal tab opens.
 const TerminalPane = lazy(() => import("../pages/Terminal").then((m) => ({ default: m.TerminalPane })));
@@ -420,6 +421,7 @@ function WorktreePanel({
           {error}
         </button>
       )}
+      <OverlapStrip tree={tree} worktreeId={worktree.id} onSelect={onSelect} />
       <div className="max-h-[45%] shrink-0 divide-y divide-line overflow-y-auto border-b border-line">
         {agents.map((a) => {
           const heat = heatOf(a);
@@ -442,5 +444,28 @@ function WorktreePanel({
       </div>
       <ChangesPane worktree={worktree} refresh={agents.map((a) => a.status).join()} />
     </>
+  );
+}
+
+/** A branch's overlaps with the project's other branches and its base,
+ * folded to one line until opened. */
+function OverlapStrip({ tree, worktreeId, onSelect }: { tree: Tree; worktreeId: string; onSelect: (sel: Selection) => void }) {
+  const facing = overlapsOf(tree, worktreeId);
+  const moved = baseMovedOf(tree, worktreeId);
+  if (facing.length === 0 && !moved) return null;
+  const summary =
+    facing.length > 0
+      ? `Changes files ${facing.length === 1 ? `${facing[0].other.is_main ? "root" : facing[0].other.branch} changes` : `${facing.length} other branches change`} too`
+      : `${moved!.base} changed ${moved!.count === 1 ? "a file" : "files"} this branch changes`;
+  return (
+    <details className={`shrink-0 border-b px-4 py-2 ${facing.length > 0 ? "border-amber/30 bg-amber/5" : "border-line"}`}>
+      <summary className={`flex cursor-pointer items-center gap-1.5 text-sm font-medium ${facing.length > 0 ? "text-amber" : "text-muted"}`}>
+        <OverlapIcon className="size-3.5" />
+        <span className="min-w-0 truncate">{summary}</span>
+      </summary>
+      <div className="max-h-64 overflow-y-auto pt-2 pb-1">
+        <OverlapDetail tree={tree} worktreeId={worktreeId} onSelect={onSelect} />
+      </div>
+    </details>
   );
 }

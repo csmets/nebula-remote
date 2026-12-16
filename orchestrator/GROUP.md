@@ -20,6 +20,7 @@ nebula-remote group show                       # the group: projects, and your w
 nebula-remote group spawn --project <name-or-id> --branch <branch> "<task>"   # start a worker in one of the group's projects
 nebula-remote group adopt <session-id>         # coordinate a session the user started by hand
 nebula-remote group release <session-id>       # stop hearing about a worker
+nebula-remote overlaps [--project <name-or-id>] [--json]   # files the branches in flight change, and which two branches (or main) share
 
 nebula read <session> [--lines N]              # a session's recent conversation
 nebula ask <session> "<question>"              # ask a session; waits for its answer
@@ -45,11 +46,28 @@ worker, so you hear when it finishes.
    self-contained task: the goal, the contract, what's in and out of scope
    for that repo, and how to check its work (tests, build). Say what the
    other side is doing so it doesn't build that too.
-4. **Show the user the plan** (contract and tasks) and wait for a go-ahead,
-   unless they already said to just start.
-5. **Spawn** with the same branch name in every project, named for the
+4. **Check for overlaps.** Run `nebula-remote overlaps` (every project in
+   the group, or `--project` one of them). It lists the files each live
+   branch changes, which pairs of branches change the same file, and what
+   main changed since a branch left it. Two branches editing one file means
+   a merge conflict later, so before spawning:
+   - If a task would edit a file another live branch is changing,
+     **serialize**: hold that worker until the other branch merges, or tell
+     it to wait and merge main first.
+   - Or **split** the work so one worker owns each shared file (put the
+     shared types or routes in one task; the other builds on them after).
+   - If it can't be avoided, say so in the task: name the file and the
+     other branch, and tell the worker to keep its edits there small and
+     self-contained.
+   Never start two workers in one project whose tasks touch the same
+   files. Run it again before each later `spawn`, and when a `[group]`
+   message says a worker finished.
+5. **Show the user the plan** (contract and tasks, and any overlaps you
+   worked around) and wait for a go-ahead, unless they already said to
+   just start.
+6. **Spawn** with the same branch name in every project, named for the
    feature (`orders-export`), so the work lines up across repos.
-6. **Coordinate.** A message starting with `[group]` is nebula-remote
+7. **Coordinate.** A message starting with `[group]` is nebula-remote
    telling you a worker finished its turn or is waiting on the user. Then:
    - `nebula read` the worker to see what it did or asks.
    - If the contract had to change, tell every affected worker with
@@ -58,7 +76,7 @@ worker, so you hear when it finishes.
      hold the dependent worker back, then send it on once the other is done.
    - If its part is done and checked, leave it be. Don't keep a finished
      worker busy.
-7. **Report.** When every part is done, say so: what changed in each repo,
+8. **Report.** When every part is done, say so: what changed in each repo,
    its branch, how it was checked, and what's left for the user (review,
    PRs, deploy order).
 
