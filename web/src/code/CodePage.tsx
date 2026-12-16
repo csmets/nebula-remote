@@ -37,6 +37,23 @@ function useWide() {
   }, []);
   return wide;
 }
+const LAYOUT = "code.diffLayout";
+type Layout = "unified" | "split";
+
+/** One column or two for a diff, kept per browser. */
+function useLayout(): [Layout, (l: Layout) => void] {
+  const [layout, setLayout] = useState<Layout>(() => (localStorage.getItem(LAYOUT) === "split" ? "split" : "unified"));
+  const set = useCallback((l: Layout) => {
+    setLayout(l);
+    try {
+      localStorage.setItem(LAYOUT, l);
+    } catch {
+      // Private mode: one column again next time.
+    }
+  }, []);
+  return [layout, set];
+}
+
 interface Toast {
   id: number;
   text: string;
@@ -155,6 +172,9 @@ export default function CodePage() {
     setPreview(true);
   }, [path]);
   const showDiff = mode === "diff" && Boolean(diff) && diff?.status !== "deleted";
+  // Two columns only where there's room for them.
+  const [layout, setLayout] = useLayout();
+  const split = layout === "split" && wide;
 
   const [current, setCurrent] = useState<Loaded | null>(null);
   const [base, setBase] = useState<Loaded | null>(null);
@@ -731,6 +751,16 @@ export default function CodePage() {
                       onChange={setMode}
                     />
                   )}
+                  {wide && showDiff && current?.kind === "text" && base?.kind === "text" && !(markdown && preview) && !(svg && preview) && (
+                    <Toggle
+                      value={layout}
+                      options={[
+                        ["unified", "Unified"],
+                        ["split", "Split"],
+                      ]}
+                      onChange={setLayout}
+                    />
+                  )}
                   {(markdown || svg) && (
                     <Toggle
                       value={preview ? "preview" : "source"}
@@ -876,6 +906,7 @@ export default function CodePage() {
                     text={text}
                     revision={revision}
                     original={showDiff && base?.kind === "text" ? base.text : null}
+                    split={split}
                     editable={Boolean(editing)}
                     commentable={canComment}
                     marks={marks}
