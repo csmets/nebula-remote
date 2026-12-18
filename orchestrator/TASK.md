@@ -64,6 +64,10 @@ your color, and tracks the worker, so you hear when it finishes.
      `nebula orchestrator send`, the change spelled out in full.
    - If one part needs another first, hold it back, then send it on.
    - If its part is done and checked, leave it be.
+   The user can start sessions for this task from the map too. Those are
+   your workers like the ones you spawn: they show in `task show`, and you
+   get `[group]` messages for them. `nebula read` one you haven't seen
+   before to learn what it's doing, and fit it into the plan.
 7. **Report.** When every part is done, say so: what changed where, on
    which branch, how it was checked, and what's left for the user (review,
    PRs, merge order).

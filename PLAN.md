@@ -315,6 +315,13 @@ sessions in an isolated nebula daemon on a shared clone of it.
 - **One orchestrator per worker.** Worker news goes to the first group or
   task tracking the session. So tracking a session (spawn, adopt,
   Coordinate) removes it from every other group's and task's workers.
+- **Sessions started from the map join the task.** `POST /api/sessions`
+  takes a `task`: it's checked against the task's projects before
+  anything starts, then the session is tracked (so the orchestrator hears
+  its news) and its worktree takes the task's color, as `task spawn` does.
+  The root checkout is the exception: it's shared, so it stays uncolored.
+  The session is started as the user's, not the orchestrator's, so it
+  goes through the ordinary launch (harness, preset, issue, note).
 - **A free color.** A new task takes the first palette color (gray aside)
   that no worktree and no other task has. Once every color is taken, it
   takes the least-used one.

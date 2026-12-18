@@ -273,8 +273,16 @@ that color, so the map shows which worktrees belong to which task. Running
 tasks are listed under the map's top bar: tap one for its orchestrator's
 chat, its workers, and the projects it keeps to. Like a group's
 orchestrator, it plans the work, shows you the plan, starts its workers,
-hears when each finishes or needs you, and reports when it's all done. A
-session works for one orchestrator at a time: handing it to another one
+hears when each finishes or needs you, and reports when it's all done.
+
+You can start workers for a task yourself, too. Pick the task under the
+top bar and press **+ Session** on its panel (or **N**). The new-session
+form opens for that task, in its projects, on a new branch by default.
+The session is one of the task's workers, so its orchestrator hears when
+it finishes, and its worktree gets the task's color (the root checkout is
+everyone's, so a session started there keeps its color off).
+
+A session works for one orchestrator at a time: handing it to another one
 (**Coordinate**) takes it away from the first. **End task** stops the
 orchestrator. Its workers, their worktrees and their colors stay.
 

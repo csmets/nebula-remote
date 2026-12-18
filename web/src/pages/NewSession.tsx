@@ -6,6 +6,7 @@ import { field, Label, Segmented } from "../components/form";
 import { Header } from "../components/ui";
 import { issueBranch, issueTask, type FromIssue } from "../issues/Issues";
 import type { FromNote } from "../notes/Notes";
+import { tint } from "../map/colors";
 import { useLive } from "../tree";
 
 type Where = "main" | "existing" | "new";
@@ -40,6 +41,7 @@ export function NewSessionForm({
   autoFocus,
   fromNote,
   fromIssue,
+  task: taskId,
 }: {
   initialProject?: string;
   initialWorktree?: string;
@@ -49,6 +51,9 @@ export function NewSessionForm({
   /** Started for a GitHub issue: the issue is the task, on a branch of its
    * own, and nebula tells the agent which issue it's fixing. */
   fromIssue?: FromIssue;
+  /** A task orchestrator's id: the session is one of its workers, in its
+   * projects, and its worktree gets the task's color. */
+  task?: string;
   onStarted: (agentId: string) => void;
   /** Adding a project in place, rather than on its own page. */
   onAddProject?: () => void;
@@ -70,10 +75,17 @@ export function NewSessionForm({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
-  const projects = useMemo(() => (tree ? projectsByActivity(tree) : []), [tree]);
+  const task = tree?.groups.find((g) => g.id === taskId && g.kind === "task");
+  // A task kept to some projects starts sessions in those alone.
+  const keepTo = task?.projects.join(" ") ?? "";
+  const projects = useMemo(
+    () => (tree ? projectsByActivity(tree).filter((p) => !keepTo || keepTo.split(" ").includes(p.id)) : []),
+    [tree, keepTo],
+  );
   const startIn = tree?.worktrees.find((w) => w.id === initialWorktree);
   const [projectId, setProjectId] = useState(initialProject ?? startIn?.project_id ?? "");
-  const [where, setWhere] = useState<Where>(startIn ? (startIn.is_main ? "main" : "existing") : fromIssue ? "new" : "main");
+  // A task's sessions work on branches of their own, in its color.
+  const [where, setWhere] = useState<Where>(startIn ? (startIn.is_main ? "main" : "existing") : fromIssue || taskId ? "new" : "main");
   const [worktreeId, setWorktreeId] = useState(startIn && !startIn.is_main ? startIn.id : "");
   const [branch, setBranch] = useState(() =>
     fromIssue ? issueBranch(fromIssue.number, fromIssue.title, tree?.worktrees.filter((w) => w.project_id === fromIssue.project).map((w) => w.branch) ?? []) : "",
@@ -124,6 +136,7 @@ export function NewSessionForm({
           // Only a note of the project it starts in.
           note: fromNote && fromNote.project === projectId ? fromNote.note : undefined,
           issue: forIssue?.number,
+          task: task?.id,
         },
       });
       onStarted(started.agent_id);
@@ -147,7 +160,13 @@ export function NewSessionForm({
             No projects yet. {addProject("Add one")}.
           </p>
         )}
-        <Label title="Project" hint={addProject("Add a project…")}>
+        {task && (
+          <p className="rounded-lg px-3 py-2.5 text-sm" style={task.color ? { background: tint(task.color, 14) } : undefined}>
+            For the task <span className="font-medium">{task.name}</span>: its orchestrator hears when this session finishes
+            {where === "main" ? "." : ", and its worktree gets the task's color."}
+          </p>
+        )}
+        <Label title="Project" hint={task ? undefined : addProject("Add a project…")}>
           <select
             className={field}
             value={projectId}

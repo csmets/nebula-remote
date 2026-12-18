@@ -529,15 +529,34 @@ struct NewSessionBody {
     /// it is fixing on every spawn.
     #[serde(default)]
     issue: Option<u64>,
+    /// The task orchestrator it works for: it's one of the task's workers
+    /// (its orchestrator hears when it finishes), and its worktree gets the
+    /// task's color.
+    #[serde(default)]
+    task: Option<String>,
 }
 
 async fn new_session(
     State(state): State<AppState>,
-    Json(NewSessionBody { session: body, note, issue }): Json<NewSessionBody>,
+    Json(NewSessionBody { session: body, note, issue, task }): Json<NewSessionBody>,
 ) -> ApiResult<Json<launch::Started>> {
     if !state.hub.has_project(&ProjectId::from(body.project_id.clone())) {
         return Err((StatusCode::NOT_FOUND, "no such project".into()));
     }
+    // Checked before starting, as `task spawn` keeps to the task's projects.
+    let task = match task {
+        Some(id) => {
+            let task = known_group(&state, &id)?;
+            if !task.is_task() {
+                return Err(bad("that's a group, not a task"));
+            }
+            if !state.hub.members(&task).iter().any(|m| m.id == body.project_id) {
+                return Err(bad(format!("the task “{}” doesn't work in that project", task.name)));
+            }
+            Some(task)
+        }
+        None => None,
+    };
     // Asked of GitHub before anything starts, so a closed or mistyped issue
     // doesn't leave a worktree behind.
     let issue_url = match issue {
@@ -570,6 +589,21 @@ async fn new_session(
         if let Err(e) = notes::link(&project, &note, &started.agent_id) {
             tracing::warn!(%note, "couldn't keep the session on its note: {e:#}");
         }
+    }
+    if let Some(task) = task {
+        // Running either way: a failure here leaves an ordinary session.
+        if let Err(e) = crate::groups::track(&task.id, &started.agent_id) {
+            tracing::warn!(task = %task.id, "couldn't make the session one of the task's workers: {e:#}");
+        }
+        // The root checkout is everyone's: only a branch takes the color.
+        let worktree = WorktreeId::from(started.worktree_id.clone());
+        let main = state.hub.worktree(&worktree).is_some_and(|w| w.is_main);
+        if let (Some(color), false) = (task.color.clone(), main) {
+            if let Err(e) = state.hub.set_color(&worktree, Some(color)) {
+                tracing::warn!(task = %task.id, "couldn't color the session's worktree: {e:#}");
+            }
+        }
+        state.hub.groups_changed();
     }
     Ok(Json(started))
 }

@@ -5,6 +5,7 @@ import { AddProjectForm, DeleteConfirm, NewWorktree } from "../pages/Projects";
 import { ArchivedList, archivable, archiveAll } from "./Archived";
 import { Dot, type Selection } from "./District";
 import { LabelEditor } from "./Filter";
+import { ColorDot } from "./colors";
 import { Confirm, Crumb, Crumbs, Menu, PanelHeader, RenameField, Tabs } from "./panel";
 import { NoteList, openCount, useNotes, type FromNote } from "../notes/Notes";
 import { IssueList, IssueView, openIssues, useIssues, type FromIssue } from "../issues/Issues";
@@ -33,6 +34,7 @@ export function NewSessionPanel({
   worktree,
   fromNote,
   fromIssue,
+  task: taskId,
   onCreated,
   onSelect,
   onClose,
@@ -42,6 +44,7 @@ export function NewSessionPanel({
   worktree?: string;
   fromNote?: FromNote;
   fromIssue?: FromIssue;
+  task?: string;
   onCreated: (made: Made) => void;
   onSelect: (sel: Selection) => void;
   onClose: () => void;
@@ -49,6 +52,7 @@ export function NewSessionPanel({
   const w = tree.worktrees.find((x) => x.id === worktree);
   const projectId = project ?? w?.project_id;
   const p = tree.projects.find((x) => x.id === projectId);
+  const task = tree.groups.find((g) => g.id === taskId && g.kind === "task");
   return (
     <>
       <PanelHeader
@@ -59,7 +63,12 @@ export function NewSessionPanel({
         }
         title={fromIssue ? `New session for issue #${fromIssue.number}` : fromNote ? "New session from a note" : "New session"}
         subtitle={
-          p ? (
+          task ? (
+            <Crumbs>
+              <ColorDot color={task.color} className="size-2.5 self-center" />
+              <Crumb onClick={() => onSelect({ kind: "group", id: task.id })}>For {task.name}</Crumb>
+            </Crumbs>
+          ) : p ? (
             <Crumbs>
               <Crumb onClick={() => onSelect({ kind: "project", id: p.id })}>{p.name}</Crumb>
               {w && !w.is_main && (
@@ -79,11 +88,12 @@ export function NewSessionPanel({
       />
       <div className="flex-1 overflow-y-auto px-4 py-4">
         <NewSessionForm
-          key={`${projectId ?? ""}:${worktree ?? ""}:${fromNote?.note ?? ""}:${fromNote?.prompt ?? ""}:${fromIssue?.url ?? ""}`}
+          key={`${projectId ?? ""}:${worktree ?? ""}:${fromNote?.note ?? ""}:${fromNote?.prompt ?? ""}:${fromIssue?.url ?? ""}:${task?.id ?? ""}`}
           initialProject={projectId}
           initialWorktree={worktree}
           fromNote={fromNote}
           fromIssue={fromIssue}
+          task={task?.id}
           autoFocus
           onAddProject={() => onSelect({ kind: "add-project" })}
           onStarted={(id) => onCreated({ kind: "agent", id })}
