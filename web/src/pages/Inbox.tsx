@@ -86,7 +86,9 @@ function SessionCard({ agent, tree, now }: { agent: Agent; tree: Tree; now: numb
   return (
     <Link
       to={`/s/${agent.id}`}
-      className={`block rounded-xl border border-l-4 border-line bg-surface p-3 active:bg-surface-2 ${statusLook(agent.status, agent.unseen).edge}`}
+      className={`block rounded-xl border border-l-4 border-line bg-surface p-3 active:bg-surface-2 ${statusLook(agent.status, agent.unseen).edge} ${
+        agent.status === "running" ? "work-sweep" : ""
+      }`}
     >
       <div className="flex items-center gap-2">
         <StatusDot agent={agent} />

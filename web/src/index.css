@@ -167,9 +167,95 @@ body {
 .map-breathe {
   animation: map-breathe 2.2s ease-in-out infinite;
 }
+/* A region with a session at work breathes too, slower and softer. */
+.map-breathe-slow {
+  animation: map-breathe 3.6s ease-in-out infinite;
+}
+
+/* A session at work. Every one runs on transform or opacity alone, so the
+ * map can have many going at once. */
+@keyframes work-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes work-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
+/* Its dot: a ring turns around it. */
+.work-spin {
+  position: relative;
+}
+.work-spin::before {
+  content: "";
+  position: absolute;
+  inset: -35%;
+  border-radius: 9999px;
+  border: var(--ring, 1.5px) solid transparent;
+  border-top-color: var(--amber);
+  border-right-color: color-mix(in srgb, var(--amber) 45%, transparent);
+  animation: work-spin 0.9s linear infinite;
+  pointer-events: none;
+}
+
+/* Its row or card: a light runs along the bottom edge. */
+.work-sweep {
+  position: relative;
+  overflow: hidden;
+}
+.work-sweep::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 40%;
+  height: var(--sweep, 2px);
+  background: linear-gradient(90deg, transparent, var(--amber), transparent);
+  animation: work-sweep 1.8s ease-in-out infinite;
+  pointer-events: none;
+}
+
+/* Zoomed out, its whole card shimmers. The card must already be positioned:
+ * the map's are absolute. */
+@keyframes work-shimmer {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+.work-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 25%,
+    color-mix(in srgb, var(--amber) 35%, transparent) 50%,
+    transparent 75%
+  );
+  animation: work-shimmer 2.4s ease-in-out infinite;
+  pointer-events: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .map-breathe {
+  .map-breathe,
+  .map-breathe-slow,
+  .work-spin::before,
+  .work-sweep::after,
+  .work-shimmer::after {
     animation: none;
+  }
+  .work-sweep::after,
+  .work-shimmer::after {
+    display: none;
   }
 }
 
