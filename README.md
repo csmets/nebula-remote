@@ -88,6 +88,18 @@ rename, mute or remove a project. Archiving can be undone from the toast.
 Archived sessions are listed under **Archived** in a branch's or project's
 panel, where you can restore them or delete them for good.
 
+## Terminals on the map
+
+A branch's panel has a **Terminal** tab: the shells nebula keeps open in that
+checkout, the same ones its TUI lists under the worktree, so one opened on
+either side shows on both. Press **T** with a branch or a session selected
+(or right-click → **Open a terminal**) to go straight to it, with a shell
+started if there's none; **+** opens another. At the PC you type into it
+directly (Ctrl+Shift+C / V copy and paste, Ctrl+C stays an interrupt); on the
+phone it has the key bar and typing line. It fits the panel as you resize it,
+and gives nebula's size back when you leave. **⋯** renames or closes one;
+closing kills what it runs.
+
 ## Colors
 
 Give worktrees that belong together one color, to see them as one on the

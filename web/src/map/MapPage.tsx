@@ -384,6 +384,20 @@ export function MapPage() {
     },
     [selection, tree],
   );
+  /** `t`: a terminal in the checkout you're on, as nebula's `t` opens one. */
+  const openTerminal = useCallback(() => {
+    const sel = selection;
+    const worktree =
+      sel?.kind === "worktree"
+        ? sel.id
+        : sel?.kind === "agent"
+          ? tree?.agents.find((a) => a.id === sel.id)?.worktree_id
+          : sel?.kind === "project"
+            ? tree?.worktrees.find((w) => w.project_id === sel.id && w.is_main)?.id
+            : undefined;
+    if (worktree) setSelection({ kind: "worktree", id: worktree, terminal: Date.now() });
+    else toast("Pick a branch or a session first, for its terminal");
+  }, [selection, tree, toast]);
   const newSessionRef = useRef(newSession);
   newSessionRef.current = newSession;
   const onNew = useCallback((place: Place) => newSessionRef.current(place), []);
@@ -595,6 +609,10 @@ export function MapPage() {
           e.preventDefault();
           newSession();
           break;
+        case "t":
+          e.preventDefault();
+          openTerminal();
+          break;
         case ".":
           jump(1);
           break;
@@ -624,7 +642,7 @@ export function MapPage() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [jump, fitAll, zoomBy, searching, newSession, filter, setFilter, toast]);
+  }, [jump, fitAll, zoomBy, searching, newSession, openTerminal, filter, setFilter, toast]);
 
   /** Selecting on the map keeps the camera where it is, unless the thing
    * picked would sit under the inspector or off screen: then it slides

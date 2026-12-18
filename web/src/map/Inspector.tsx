@@ -21,6 +21,7 @@ import { Crumb, Crumbs, Menu, PanelHeader, Tabs } from "./panel";
 import { issueNumber } from "../issues/Issues";
 import { OutcomeStrip } from "../outcome/OutcomeCard";
 import { baseMovedOf, OverlapDetail, OverlapIcon, overlapsOf } from "../overlaps/Overlaps";
+import { shellsIn, ShellsPane } from "./Shells";
 
 // xterm is heavy; it loads the first time a terminal tab opens.
 const TerminalPane = lazy(() => import("../pages/Terminal").then((m) => ({ default: m.TerminalPane })));
@@ -81,7 +82,16 @@ export function Inspector({
       {selection.kind === "agent" && agent && worktree ? (
         <AgentPanel key={agent.id} tree={tree} agent={agent} worktree={worktree} onSelect={onSelect} onClose={onClose} />
       ) : selection.kind === "worktree" && worktree ? (
-        <WorktreePanel key={worktree.id} tree={tree} worktree={worktree} onSelect={onSelect} onCreated={onCreated} onClose={onClose} />
+        <WorktreePanel
+          // Asked for its terminal again: open on it, whatever tab it was on.
+          key={`${worktree.id}:${selection.terminal ?? ""}`}
+          tree={tree}
+          worktree={worktree}
+          terminal={selection.terminal}
+          onSelect={onSelect}
+          onCreated={onCreated}
+          onClose={onClose}
+        />
       ) : selection.kind === "project" && project ? (
         <ProjectPanel
           key={`${project.id}:${selection.issue ?? ""}`}
@@ -196,6 +206,12 @@ function AgentPanel({
               items={[
                 ...actions.items,
                 { label: "New session beside it", hint: "In the same checkout", onClick: () => onSelect({ kind: "new", worktree: worktree.id }) },
+                {
+                  label: "Terminal in its checkout",
+                  hint: "A shell, as nebula opens one",
+                  keys: "T",
+                  onClick: () => onSelect({ kind: "worktree", id: worktree.id, terminal: Date.now() }),
+                },
               ]}
             />
           </>
@@ -217,7 +233,7 @@ function AgentPanel({
       {tab === "changes" && <ChangesPane worktree={worktree} agentId={agent.id} refresh={agent.status} />}
       {tab === "terminal" && (
         <Suspense fallback={<p className="py-8 text-center text-sm text-muted">Loading…</p>}>
-          <TerminalPane key={agent.id} id={agent.id} fitTo="panel" />
+          <TerminalPane key={agent.id} src={`/api/agents/${agent.id}/terminal`} fitTo="panel" />
         </Suspense>
       )}
     </>
@@ -366,12 +382,16 @@ function ChangesPane({ worktree, agentId, refresh }: { worktree: Worktree; agent
 function WorktreePanel({
   tree,
   worktree,
+  terminal,
   onSelect,
   onCreated,
   onClose,
 }: {
   tree: Tree;
   worktree: Worktree;
+  /** When its terminal was asked for: it opens on it, starting a shell if
+   * it has none — unless this is the panel coming back later. */
+  terminal?: number;
   onSelect: (sel: Selection) => void;
   onCreated: (made: Made) => void;
   onClose: () => void;
@@ -383,6 +403,9 @@ function WorktreePanel({
   const remove = useWorktreeDelete(worktree, agents.length, () => onSelect({ kind: "project", id: worktree.project_id }));
   const newHere = () => onSelect({ kind: "new", worktree: worktree.id });
   const done = archivable(agents);
+  const [tab, setTab] = useState<"sessions" | "terminal">(terminal !== undefined ? "terminal" : "sessions");
+  const [startShell] = useState(() => terminal !== undefined && Date.now() - terminal < 5000);
+  const shells = shellsIn(tree, worktree.id).length;
   return (
     <>
       <PanelHeader
@@ -401,6 +424,7 @@ function WorktreePanel({
               label="Branch actions"
               items={[
                 { label: "New session here", keys: "N", onClick: newHere },
+                tab === "sessions" && { label: "Open a terminal", keys: "T", onClick: () => onSelect({ kind: "worktree", id: worktree.id, terminal: Date.now() }) },
                 done.length > 0 && {
                   label: done.length === agents.length ? "Archive all its sessions" : `Archive ${done.length} finished session${done.length === 1 ? "" : "s"}`,
                   hint: done.length < agents.length ? "Leaves the ones working or waiting on you" : "Restore them from Archived, below",
@@ -428,6 +452,18 @@ function WorktreePanel({
         </button>
       )}
       <OverlapStrip tree={tree} worktreeId={worktree.id} onSelect={onSelect} />
+      <Tabs
+        value={tab}
+        options={[
+          ["sessions", agents.length ? `Sessions · ${agents.length}` : "Sessions"],
+          ["terminal", shells ? `Terminal · ${shells}` : "Terminal"],
+        ]}
+        onChange={setTab}
+      />
+      {tab === "terminal" ? (
+        <ShellsPane tree={tree} worktree={worktree} start={startShell} />
+      ) : (
+        <>
       <div className="max-h-[45%] shrink-0 divide-y divide-line overflow-y-auto border-b border-line">
         {agents.map((a) => {
           const heat = heatOf(a);
@@ -449,6 +485,8 @@ function WorktreePanel({
         <ArchivedList tree={tree} worktreeIds={[worktree.id]} onRestored={(id) => onCreated({ kind: "agent", id })} />
       </div>
       <ChangesPane worktree={worktree} refresh={agents.map((a) => a.status).join()} />
+        </>
+      )}
     </>
   );
 }

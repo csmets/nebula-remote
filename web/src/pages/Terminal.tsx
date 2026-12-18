@@ -50,22 +50,44 @@ export default function TerminalPage() {
         right={agent && <SessionMenu agent={agent} />}
         below={<SessionTabs id={id} />}
       />
-      <TerminalPane key={id} id={id} />
+      <TerminalPane key={id} src={`/api/agents/${id}/terminal`} />
     </div>
   );
 }
 
-/** The session's live terminal, with a row of keys and a line to type into
- * under it. It fills its flex-column parent. `fitTo` names what "fit" fits. */
-export function TerminalPane({ id, fitTo = "phone" }: { id: string; fitTo?: string }) {
+/** Typed into with a keyboard, not a thumb: keys go straight to the terminal. */
+const keyboard = () => window.matchMedia("(pointer: fine)").matches;
+
+/** A live terminal: a session's, or a shell's. On a touch screen it has a row
+ * of keys and a line to type into under it; with a keyboard, typing goes
+ * straight in. It fills its flex-column parent. `src` is its socket's path;
+ * `fitTo` names what "fit" fits; `fitPref` remembers that choice, on by
+ * default when `fitByDefault`; `focus` takes the keyboard on opening. */
+export function TerminalPane({
+  src,
+  fitTo = "phone",
+  fitPref = "term:fit",
+  fitByDefault = false,
+  focus = false,
+}: {
+  src: string;
+  fitTo?: string;
+  fitPref?: string;
+  fitByDefault?: boolean;
+  focus?: boolean;
+}) {
   const host = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
   const socket = useRef<WebSocket | null>(null);
+  const [typing] = useState(keyboard);
 
   const [link, setLink] = useState<Link>("connecting");
   const [error, setError] = useState<string | null>(null);
-  const [fit, setFit] = useState(() => pref("term:fit") === "1");
+  const [fit, setFit] = useState(() => {
+    const saved = pref(fitPref);
+    return saved === null ? fitByDefault : saved === "1";
+  });
   const [fontSize, setFontSize] = useState(() => Number(pref("term:font")) || 11);
   const [start, setStart] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -75,13 +97,32 @@ export function TerminalPane({ id, fitTo = "phone" }: { id: string; fitTo?: stri
     const t = new Terminal({
       fontSize,
       fontFamily: FONT,
-      disableStdin: true,
+      disableStdin: !typing,
       scrollback: 5000,
       theme: { background: "#0b0d12", foreground: "#e6e9f0", cursor: "#7c9cff" },
     });
     t.open(host.current!);
     term.current = t;
-    return () => t.dispose();
+    if (!typing) return () => t.dispose();
+    const send = (data: string) => {
+      if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(new TextEncoder().encode(data));
+    };
+    const typed = t.onData(send);
+    // Ctrl+C stays an interrupt: copying a selection is Ctrl+Shift+C, and
+    // Ctrl+Shift+V is left to the browser, whose paste xterm reads.
+    t.attachCustomKeyEventHandler((e) => {
+      if (e.type !== "keydown" || !e.ctrlKey || !e.shiftKey) return true;
+      if (e.code === "KeyC") {
+        if (t.hasSelection()) navigator.clipboard?.writeText(t.getSelection()).catch(() => {});
+        return false;
+      }
+      return e.code !== "KeyV";
+    });
+    if (focus) t.focus();
+    return () => {
+      typed.dispose();
+      t.dispose();
+    };
     // The terminal is made once; font changes go through options below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -101,7 +142,7 @@ export function TerminalPane({ id, fitTo = "phone" }: { id: string; fitTo?: stri
       const { cols, rows } = fitGrid(scroller.current, fontSize);
       params.set("fit", `${cols}x${rows}`);
     }
-    const ws = new WebSocket(`wss://${location.host}/api/agents/${id}/terminal?${params}`);
+    const ws = new WebSocket(`wss://${location.host}${src}?${params}`);
     ws.binaryType = "arraybuffer";
     socket.current = ws;
     setLink("connecting");
@@ -128,7 +169,32 @@ export function TerminalPane({ id, fitTo = "phone" }: { id: string; fitTo?: stri
     ws.onclose = () => setLink((l) => (l === "dead" || l === "exited" ? l : "closed"));
     return () => ws.close();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, attempt, start, fit, fitKey]);
+  }, [src, attempt, start, fit, fitKey]);
+
+  // A fitted grid follows its pane as the window or the panel is resized.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!fit || !el) return;
+    let timer = 0;
+    const refit = () => {
+      clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const t = term.current;
+        const ws = socket.current;
+        if (!t || ws?.readyState !== WebSocket.OPEN) return;
+        const { cols, rows } = fitGrid(el, fontSize);
+        if (cols === t.cols && rows === t.rows) return;
+        t.resize(cols, rows);
+        ws.send(JSON.stringify({ type: "resize", cols, rows }));
+      }, 150);
+    };
+    const watcher = new ResizeObserver(refit);
+    watcher.observe(el);
+    return () => {
+      clearTimeout(timer);
+      watcher.disconnect();
+    };
+  }, [fit, fontSize, link]);
 
   // A phone that slept comes back to a closed socket.
   useEffect(() => {
@@ -173,12 +239,13 @@ export function TerminalPane({ id, fitTo = "phone" }: { id: string; fitTo?: stri
             checked={fit}
             onChange={(e) => {
               setFit(e.target.checked);
-              setPref("term:fit", e.target.checked ? "1" : "0");
+              setPref(fitPref, e.target.checked ? "1" : "0");
             }}
           />
           Fit to {fitTo}
         </label>
         <span className="truncate">{fit ? "· resizes it on your PC while open" : ""}</span>
+        {typing && <span className="hidden truncate lg:inline">· Ctrl+Shift+C / V to copy and paste</span>}
         <span className="ml-auto flex gap-1">
           <button onClick={() => setFontSize((s) => Math.max(7, s - 1))} className="h-7 w-8 rounded bg-surface-2 active:bg-line">
             A−
@@ -189,7 +256,7 @@ export function TerminalPane({ id, fitTo = "phone" }: { id: string; fitTo?: stri
         </span>
       </div>
 
-      <div ref={scroller} className="relative min-h-0 flex-1 overflow-auto bg-[#0b0d12]">
+      <div ref={scroller} onClick={() => typing && term.current?.focus()} className="relative min-h-0 flex-1 overflow-auto bg-[#0b0d12]">
         <div ref={host} className="inline-block p-1" />
         {link !== "live" && (
           <div className="absolute inset-0 grid place-items-center bg-[#0b0d12]/85 p-6 text-center text-sm text-[#e6e9f0]">
@@ -211,7 +278,7 @@ export function TerminalPane({ id, fitTo = "phone" }: { id: string; fitTo?: stri
               )}
               {(link === "closed" || link === "exited") && (
                 <>
-                  <p>{link === "exited" ? "The session's process exited." : "Disconnected."}</p>
+                  <p>{link === "exited" ? "Its process exited." : "Disconnected."}</p>
                   <button onClick={() => setAttempt((a) => a + 1)} className="h-10 rounded-lg bg-[#7c9cff] px-4 font-medium text-[#0b0d12]">
                     Reconnect
                   </button>
@@ -223,7 +290,7 @@ export function TerminalPane({ id, fitTo = "phone" }: { id: string; fitTo?: stri
         )}
       </div>
 
-      <div className="border-t border-line bg-bg" style={{ paddingBottom: "env(safe-area-inset-bottom)" }}>
+      <div className={`border-t border-line bg-bg ${typing ? "hidden" : ""}`} style={{ paddingBottom: "env(safe-area-inset-bottom)" }}>
         <div className="flex gap-1.5 overflow-x-auto px-2 py-2">
           {keys.map(([label, press]) => (
             <button

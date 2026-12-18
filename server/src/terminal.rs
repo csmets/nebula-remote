@@ -1,7 +1,10 @@
-//! The live terminal: a WebSocket bridged to an attachment on a session's
-//! PTY. Binary frames carry output to the browser and keystrokes back.
-//! Text frames are JSON notices from the server: `hello` (the grid size),
-//! `reset` (a full replay follows), `exited`, `dead` (no PTY), `error`.
+//! The live terminal: a WebSocket bridged to an attachment on a PTY — an
+//! agent's session, or a shell nebula keeps open in a checkout. Binary
+//! frames carry output to the browser and keystrokes back. Text frames from
+//! the server are JSON notices: `hello` (the grid size), `reset` (a full
+//! replay follows), `exited`, `dead` (no PTY), `error`. The browser may send
+//! one text frame of its own, `{"type":"resize","cols":..,"rows":..}`, while
+//! it fits.
 //!
 //! The phone attaches at the PTY's own size, so the desktop's view is left
 //! alone — unless it asks to `fit`, which borrows the PTY at the phone's
@@ -11,7 +14,8 @@ use crate::daemon::{self, Connection};
 use crate::screen::START_SIZE;
 use anyhow::{anyhow, Result};
 use axum::extract::ws::{Message, WebSocket};
-use nebula_core::{AgentId, ClientRequest, ServerEvent, SessionRef};
+use nebula_core::{ClientRequest, ServerEvent, SessionRef};
+use serde::Deserialize;
 use serde_json::json;
 
 pub struct Options {
@@ -21,9 +25,21 @@ pub struct Options {
     pub fit: Option<(u16, u16)>,
 }
 
-pub async fn bridge(mut socket: WebSocket, id: AgentId, options: Options) {
-    if let Err(e) = run(&mut socket, &id, options).await {
-        tracing::warn!(agent = %id, error = %e, "terminal ended");
+/// The one thing the browser says in text: the grid it now fits.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum FromBrowser {
+    Resize { cols: u16, rows: u16 },
+}
+
+/// The sizes a fitted grid may take, as the API accepts them.
+pub fn sane_size(cols: u16, rows: u16) -> bool {
+    (20..=400).contains(&cols) && (8..=200).contains(&rows)
+}
+
+pub async fn bridge(mut socket: WebSocket, session: SessionRef, options: Options) {
+    if let Err(e) = run(&mut socket, session.clone(), options).await {
+        tracing::warn!(session = ?session, error = %e, "terminal ended");
         let _ = notice(&mut socket, json!({ "type": "error", "message": e.to_string() })).await;
     }
     let _ = socket.send(Message::Close(None)).await;
@@ -34,14 +50,14 @@ async fn notice(socket: &mut WebSocket, value: serde_json::Value) -> Result<()> 
     Ok(())
 }
 
-async fn run(socket: &mut WebSocket, id: &AgentId, options: Options) -> Result<()> {
-    let session = SessionRef::Agent(id.clone());
+async fn run(socket: &mut WebSocket, session: SessionRef, options: Options) -> Result<()> {
     let own = match daemon::pty_size(session.clone()).await? {
         Some(size) => size,
-        None if options.start => START_SIZE,
+        // Started here, at the size it's wanted: nothing to hand back.
+        None if options.start => options.fit.unwrap_or(START_SIZE),
         None => return notice(socket, json!({ "type": "dead" })).await,
     };
-    let size = options.fit.unwrap_or(own);
+    let mut size = options.fit.unwrap_or(own);
     let (mut writer, mut events) = Connection::connect().await?.split();
     writer
         .send(&ClientRequest::Attach { session: session.clone(), from_seq: None, cols: size.0, rows: size.1 })
@@ -65,6 +81,15 @@ async fn run(socket: &mut WebSocket, id: &AgentId, options: Options) -> Result<(
                 message = socket.recv() => match message {
                     Some(Ok(Message::Binary(data))) => {
                         writer.send(&ClientRequest::Input { session: session.clone(), data: data.to_vec() }).await?;
+                    }
+                    // Only a fitted grid follows its pane; the PTY's own size is left alone.
+                    Some(Ok(Message::Text(text))) if options.fit.is_some() => {
+                        if let Ok(FromBrowser::Resize { cols, rows }) = serde_json::from_str(&text) {
+                            if sane_size(cols, rows) && (cols, rows) != size {
+                                size = (cols, rows);
+                                writer.send(&ClientRequest::Resize { session: session.clone(), cols, rows }).await?;
+                            }
+                        }
                     }
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return Ok(()),
                     Some(Ok(_)) => {}

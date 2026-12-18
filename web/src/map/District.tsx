@@ -11,7 +11,9 @@ import { heatOf, type Heat, type ProjectNode } from "./model";
 
 export type Selection =
   | { kind: "agent"; id: string }
-  | { kind: "worktree"; id: string }
+  /** `terminal`: open on its Terminal tab, with a shell started if it has
+   * none. A fresh value (`Date.now()`) each time it's asked for. */
+  | { kind: "worktree"; id: string; terminal?: number }
   /** `issue`: open on that GitHub issue, in its Issues tab. */
   | { kind: "project"; id: string; issue?: number }
   /** The new-session form, for a project or a checkout; `task`: as one of

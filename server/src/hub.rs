@@ -16,7 +16,7 @@ use crate::transcript::{Item, Transcripts};
 use crate::voice::Speaker;
 use nebula_core::{
     Agent, AgentId, AgentRole, AgentStatus, ClientRequest, Entity, EntityId, Project, ProjectId,
-    ServerEvent, Worktree, WorktreeId,
+    ServerEvent, TerminalId, TerminalTab, Worktree, WorktreeId,
 };
 use parking_lot::{Mutex, RwLock};
 use serde::Serialize;
@@ -53,6 +53,8 @@ struct Tree {
     projects: HashMap<ProjectId, Project>,
     worktrees: HashMap<WorktreeId, Worktree>,
     agents: HashMap<AgentId, Agent>,
+    /// The shells nebula keeps open in each checkout, as its TUI lists them.
+    terminals: HashMap<TerminalId, TerminalTab>,
     /// Status as last announced by `StatusChanged` — the only source the
     /// notifier trusts, since an agent upsert can carry a status first.
     announced: HashMap<AgentId, AgentStatus>,
@@ -66,9 +68,10 @@ impl Tree {
         (self.projects.values().collect(), self.worktrees.values().collect(), self.agents.values().collect())
     }
 
-    /// Drops a worktree and the sessions that lived in it.
+    /// Drops a worktree and the sessions and shells that lived in it.
     fn remove_worktree(&mut self, id: &WorktreeId) {
         self.worktrees.remove(id);
+        self.terminals.retain(|_, t| &t.worktree_id != id);
         let gone: Vec<AgentId> =
             self.agents.values().filter(|a| &a.worktree_id == id).map(|a| a.id.clone()).collect();
         for agent in gone {
@@ -217,9 +220,11 @@ impl Hub {
                 projects,
                 worktrees,
                 agents,
+                terminals,
                 ..
             } => {
                 tree.connected = true;
+                tree.terminals = terminals.into_iter().map(|t| (t.id.clone(), t)).collect();
                 tree.projects = projects.into_iter().map(|p| (p.id.clone(), p)).collect();
                 tree.worktrees = worktrees.into_iter().map(|w| (w.id.clone(), w)).collect();
                 tree.announced = agents.iter().map(|a| (a.id.clone(), a.status)).collect();
@@ -255,6 +260,9 @@ impl Hub {
                     }
                     tree.agents.insert(a.id.clone(), a);
                 }
+                Entity::Terminal(t) => {
+                    tree.terminals.insert(t.id.clone(), t);
+                }
                 _ => return,
             },
             // The store deletes a removed row's children along with it, but
@@ -280,6 +288,9 @@ impl Hub {
                     tree.agents.remove(&id);
                     tree.announced.remove(&id);
                     tree.blocked.remove(&id);
+                }
+                EntityId::Terminal(id) => {
+                    tree.terminals.remove(&id);
                 }
                 _ => return,
             },
@@ -930,6 +941,10 @@ impl Hub {
         self.tree.read().agents.get(id).cloned()
     }
 
+    pub fn terminal(&self, id: &TerminalId) -> Option<TerminalTab> {
+        self.tree.read().terminals.get(id).cloned()
+    }
+
     pub fn has_project(&self, id: &ProjectId) -> bool {
         self.tree.read().projects.contains_key(id)
     }
@@ -1066,8 +1081,21 @@ impl Hub {
                 }
             })
             .collect();
+        let mut terminals: Vec<&TerminalTab> = tree.terminals.values().collect();
+        // As nebula lists them: by its order, then oldest first.
+        terminals.sort_by(|a, b| a.sort_order.cmp(&b.sort_order).then_with(|| a.id.cmp(&b.id)));
+        let terminals = terminals
+            .into_iter()
+            .map(|t| TerminalView {
+                id: t.id.to_string(),
+                worktree_id: t.worktree_id.to_string(),
+                name: t.name.clone(),
+                alive: t.alive,
+                run_command: t.run_command.clone(),
+            })
+            .collect();
         let (overlaps, base_moved) = self.overlap_view(&tree);
-        View { connected: tree.connected, projects, worktrees, agents, archived, groups, overlaps, base_moved }
+        View { connected: tree.connected, projects, worktrees, agents, terminals, archived, groups, overlaps, base_moved }
     }
 }
 
@@ -1077,6 +1105,8 @@ pub struct View {
     projects: Vec<ProjectView>,
     worktrees: Vec<WorktreeView>,
     agents: Vec<AgentView>,
+    /// The shells nebula keeps open in checkouts, in nebula's order.
+    terminals: Vec<TerminalView>,
     /// Archived sessions, newest first: off the map, but nebula keeps them
     /// to restore or delete.
     archived: Vec<ArchivedView>,
@@ -1085,6 +1115,17 @@ pub struct View {
     overlaps: Vec<Overlap>,
     /// Branches whose base changed some of their files since they left it.
     base_moved: Vec<BaseMoved>,
+}
+
+#[derive(Serialize)]
+struct TerminalView {
+    id: String,
+    worktree_id: String,
+    name: String,
+    /// Whether its shell is running; attaching starts one that isn't.
+    alive: bool,
+    /// Set on the worktree's RUN TERMINAL: the command it runs.
+    run_command: Option<String>,
 }
 
 #[derive(Serialize)]
