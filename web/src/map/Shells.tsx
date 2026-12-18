@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { api, apiPath, errorText, type Shell, type Tree, type Worktree } from "../api";
+import { RunBars } from "../components/ui";
 import { Plus } from "./Actions";
 import { Confirm, Menu, RenameField } from "./panel";
 
@@ -81,7 +82,11 @@ export function ShellsPane({ tree, worktree, start = false }: { tree: Tree; work
                 s.id === current?.id ? "bg-surface-2 text-text" : "text-muted hover:bg-surface-2 hover:text-text"
               }`}
             >
-              <span className={`size-1.5 rounded-full ${s.alive ? "bg-green" : "bg-line"}`} />
+              {s.run_command && s.alive ? (
+                <RunBars className="size-2.5" />
+              ) : (
+                <span className={`size-1.5 rounded-full ${s.alive ? "bg-green" : "bg-line"}`} />
+              )}
               {s.run_command && <span aria-label="Run terminal">▶</span>}
               {s.name}
             </button>

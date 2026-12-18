@@ -48,7 +48,7 @@ export function PanelHeader({
   );
 }
 
-export function Tabs<T extends string>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (v: T) => void }) {
+export function Tabs<T extends string>({ value, options, onChange }: { value: T; options: [T, ReactNode][]; onChange: (v: T) => void }) {
   return (
     <nav className="flex border-b border-line px-2">
       {options.map(([v, label]) => (

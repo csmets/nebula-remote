@@ -5,7 +5,7 @@ import { Composer } from "../components/Composer";
 import { DialogPanel } from "../components/DialogPanel";
 import { Segmented } from "../components/form";
 import { ResizeHandle } from "../components/resize";
-import { statusLook, useNow } from "../components/ui";
+import { RunBars, statusLook, useNow } from "../components/ui";
 import { DiagramCard } from "../code/Diagram";
 import { ChangeList, PrCard, useWorktreeChanges, type Scope } from "../pages/Changes";
 import { Chat, useScreen } from "../pages/Session";
@@ -16,7 +16,7 @@ import { Dot, HEAT_LOOK, type Selection } from "./District";
 import { GroupPanel, NewGroupPanel } from "./GroupPanel";
 import type { Labels } from "./Filter";
 import { ColorDot, ColorPopover } from "./colors";
-import { heatOf } from "./model";
+import { heatOf, runningApp } from "./model";
 import { Crumb, Crumbs, Menu, PanelHeader, Tabs } from "./panel";
 import { issueNumber } from "../issues/Issues";
 import { OutcomeStrip } from "../outcome/OutcomeCard";
@@ -406,6 +406,7 @@ function WorktreePanel({
   const [tab, setTab] = useState<"sessions" | "terminal">(terminal !== undefined ? "terminal" : "sessions");
   const [startShell] = useState(() => terminal !== undefined && Date.now() - terminal < 5000);
   const shells = shellsIn(tree, worktree.id).length;
+  const app = runningApp(tree, worktree.id);
   return (
     <>
       <PanelHeader
@@ -456,7 +457,13 @@ function WorktreePanel({
         value={tab}
         options={[
           ["sessions", agents.length ? `Sessions · ${agents.length}` : "Sessions"],
-          ["terminal", shells ? `Terminal · ${shells}` : "Terminal"],
+          [
+            "terminal",
+            <span className="flex items-center gap-1.5">
+              {shells ? `Terminal · ${shells}` : "Terminal"}
+              {app && <RunBars className="size-3" title={`Running: ${app.run_command}`} />}
+            </span>,
+          ],
         ]}
         onChange={setTab}
       />
