@@ -73,6 +73,8 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/agents/{id}/delete", post(delete_agent))
         .route("/agents/{id}/rename", post(rename_agent))
         .route("/agents/{id}/terminal", get(terminal))
+        .route("/agents/{id}/shells", get(background_shells))
+        .route("/agents/{id}/shells/{shell}/output", get(background_shell_output))
         .route("/worktrees/{id}/terminals", post(new_shell))
         .route("/terminals/{id}/terminal", get(shell_terminal))
         .route("/terminals/{id}/rename", post(rename_shell))
@@ -496,6 +498,57 @@ async fn transcript(State(state): State<AppState>, Path(id): Path<String>) -> Ap
     .await
     .map_err(failed)?;
     Ok(Json(TranscriptView::Text { text }))
+}
+
+/// The shells a Claude session has running in the background.
+async fn background_shells(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Vec<crate::shells::ShellView>>> {
+    let id = AgentId::from(id);
+    let agent = state.hub.agent(&id).ok_or((StatusCode::NOT_FOUND, "no such session".into()))?;
+    if agent.kind != AgentKind::Claude {
+        return Ok(Json(Vec::new()));
+    }
+    let Some(sid) = agent.session_id.clone() else { return Ok(Json(Vec::new())) };
+    let transcripts = state.hub.transcripts.clone();
+    let running = tokio::task::spawn_blocking(move || {
+        transcripts.shells(&sid).map(|shells| crate::shells::running(&sid, shells)).unwrap_or_default()
+    })
+    .await
+    .map_err(failed)?;
+    Ok(Json(running))
+}
+
+#[derive(Deserialize)]
+struct OutputQuery {
+    from: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct ShellOutput {
+    #[serde(flatten)]
+    output: crate::shells::Output,
+    running: bool,
+}
+
+/// What a background shell has printed: its tail, then what follows `from`.
+async fn background_shell_output(
+    State(state): State<AppState>,
+    Path((id, shell)): Path<(String, String)>,
+    Query(q): Query<OutputQuery>,
+) -> ApiResult<Json<ShellOutput>> {
+    let id = AgentId::from(id);
+    let agent = state.hub.agent(&id).ok_or((StatusCode::NOT_FOUND, "no such session".into()))?;
+    let gone = || (StatusCode::NOT_FOUND, "no such shell".to_string());
+    let sid = agent.session_id.clone().filter(|_| agent.kind == AgentKind::Claude).ok_or_else(gone)?;
+    let transcripts = state.hub.transcripts.clone();
+    let read = tokio::task::spawn_blocking(move || {
+        // Only a shell this session's transcript started; never a path from the request.
+        let found = transcripts.shells(&sid)?.into_iter().rev().find(|s| s.task_id == shell)?;
+        let output = crate::shells::read_output(&sid, &found, q.from).ok()?;
+        Some(ShellOutput { output, running: crate::shells::is_running(&sid, &found) })
+    })
+    .await
+    .map_err(failed)?;
+    read.map(Json).ok_or_else(gone)
 }
 
 async fn seen(Path(id): Path<String>) -> ApiResult<StatusCode> {

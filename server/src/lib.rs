@@ -27,6 +27,7 @@ pub mod presence;
 pub mod prs;
 pub mod rules;
 pub mod screen;
+pub mod shells;
 pub mod terminal;
 pub mod tidy;
 pub mod transcript;

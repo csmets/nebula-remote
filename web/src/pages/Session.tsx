@@ -3,6 +3,7 @@ import { useParams } from "react-router";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ago, api, apiPath, GROUP_TAG, type Agent, type Item, type Question, type Screen, type Transcript } from "../api";
+import { ShellsChip } from "../components/BackgroundShells";
 import { Composer } from "../components/Composer";
 import { DialogPanel } from "../components/DialogPanel";
 import { SessionMenu, SessionTabs, SessionTitle } from "../components/session";
@@ -145,6 +146,7 @@ function StatusLine({ agent }: { agent: Agent }) {
     <div className={`flex items-center gap-2 text-xs ${look.text}`}>
       <StatusDot agent={agent} />
       {text}
+      <ShellsChip agentId={agent.id} />
     </div>
   );
 }

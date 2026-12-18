@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { useNavigate } from "react-router";
 import { ago, api, apiPath, errorText, etaOf, placeOf, type Agent, type Transcript, type Tree, type Worktree } from "../api";
+import { ShellsChip } from "../components/BackgroundShells";
 import { Composer } from "../components/Composer";
 import { DialogPanel } from "../components/DialogPanel";
 import { Segmented } from "../components/form";
@@ -329,6 +330,7 @@ function StatusLine({ agent }: { agent: Agent }) {
     <div className={`flex items-center gap-2 text-xs ${look.text}`} title={eta?.title}>
       <Dot agent={agent} />
       {text}
+      <ShellsChip agentId={agent.id} />
     </div>
   );
 }
