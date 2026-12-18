@@ -16,6 +16,10 @@ pub const CODE_TTL_MS: i64 = 10 * 60 * 1000;
 const CODE_ATTEMPTS: u32 = 5;
 /// 32 symbols, so a random byte maps on without bias; no I or O.
 const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+/// The secret part of a code: 40 bits.
+pub const CODE_LEN: usize = 8;
+/// A linking code's last group, which says which machine made it: 20 bits.
+pub const CHECK_LEN: usize = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Device {
@@ -78,9 +82,12 @@ impl Auth {
     }
 
     /// Starts a pairing window and returns its code, shaped `XXXX-XXXX`.
-    /// With `replaces`, pairing with it unpairs that device.
-    pub fn new_pairing_code(&self, replaces: Option<&str>) -> Result<String> {
-        let mut bytes = [0u8; 8];
+    /// With `replaces`, pairing with it unpairs that device. With this
+    /// machine's CA, a check group follows (`XXXX-XXXX-YYYY`), so another
+    /// machine linking with it can tell it reached this one before it sends
+    /// the code anywhere; a phone can pair with it all the same.
+    pub fn new_pairing_code(&self, replaces: Option<&str>, root_ca: Option<&[u8]>) -> Result<String> {
+        let mut bytes = [0u8; CODE_LEN];
         rand::fill(&mut bytes);
         let code: String = bytes
             .iter()
@@ -93,7 +100,11 @@ impl Auth {
             replaces: replaces.map(str::to_string),
         };
         write_private(&self.pairing_path, &serde_json::to_vec(&pairing)?)?;
-        Ok(format!("{}-{}", &code[..4], &code[4..]))
+        let shown = format!("{}-{}", &code[..4], &code[4..]);
+        Ok(match root_ca.and_then(ca_der) {
+            Some(ca) => format!("{shown}-{}", code_check(&code, &ca)),
+            None => shown,
+        })
     }
 
     /// Trades a pairing code for a new device and its token, and the device
@@ -108,11 +119,12 @@ impl Auth {
             let _ = std::fs::remove_file(&self.pairing_path);
             bail!("that pairing code expired: make a new one on that computer");
         }
-        let normalized: String = code
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .map(|c| c.to_ascii_uppercase())
-            .collect();
+        // A linking code's check group is for the machine linking: the
+        // secret is the rest.
+        let mut normalized = normalize_code(code);
+        if normalized.len() == CODE_LEN + CHECK_LEN {
+            normalized.truncate(CODE_LEN);
+        }
         if sha256_hex(normalized.as_bytes()) != pairing.code_hash {
             let attempts = pairing.attempts + 1;
             if attempts >= CODE_ATTEMPTS {
@@ -160,6 +172,31 @@ impl Auth {
         self.save(&devices)?;
         Ok(device)
     }
+}
+
+/// A code as typed: its letters and digits, upper case.
+pub fn normalize_code(code: &str) -> String {
+    code.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).collect()
+}
+
+/// A linking code's check group: from its secret and the CA of the machine
+/// that made it. A stand-in at that machine's address, with a CA of its
+/// own, gets it right one time in a million, and never sees the code.
+pub fn code_check(secret: &str, ca_der: &[u8]) -> String {
+    let digest = Sha256::new()
+        .chain_update(b"nebula-remote linking code\0")
+        .chain_update(Sha256::digest(ca_der))
+        .chain_update(secret.as_bytes())
+        .finalize();
+    digest[..CHECK_LEN].iter().map(|b| CODE_ALPHABET[(*b as usize) % 32] as char).collect()
+}
+
+/// The certificate in a PEM holding exactly one: a CA to pin.
+pub fn ca_der(pem: &[u8]) -> Option<Vec<u8>> {
+    use rustls::pki_types::{pem::PemObject, CertificateDer};
+    let mut certs = CertificateDer::pem_slice_iter(pem);
+    let first = certs.next()?.ok()?;
+    certs.next().is_none().then(|| first.to_vec())
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

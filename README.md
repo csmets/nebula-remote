@@ -418,17 +418,25 @@ archiving. Starting a session in one of its projects starts it there.
    map). Machines running nebula-remote on this network or your tailnet
    are listed under **Nearby**: tap **Link…** beside the one you want.
 3. On that machine, open **Settings → Machines** and tap **Show a code**
-   (or run `nebula-remote pair` there). Enter the code here.
+   (or run `nebula-remote pair` there). Enter all of it here, three groups:
+   `XXXX-XXXX-YYYY`.
 
 Not listed? **Not listed? Type its address** takes `192.168.1.50`,
 `mac.local` or its tailnet name, with the code.
 
 Its projects get a tab with its name on the map. While it can't be reached
-they're faded, as they last were. Its certificate authority is trusted
-from the moment you link it: compare the fingerprint Settings shows with
-the one its Settings (or `nebula-remote pair`) shows. The link is one of that
-machine's `nebula-remote devices`. **Unlink…** in Settings ends it from
-this side, `nebula-remote revoke` from the other.
+they're faded, as they last were. The link is one of that machine's
+`nebula-remote devices`. **Unlink…** in Settings ends it from this side,
+`nebula-remote revoke` from the other.
+
+The code's last group is made from that machine's certificate authority.
+Before the code leaves this machine, it checks the CA of whatever answered
+at that address against it, so something answering in that machine's place
+(a spoofed `mac.local`, a fake entry under Nearby) is refused and never sees
+the code. From then on only a certificate that CA issued for that machine's
+own id (`<id>.nebula-remote.invalid`, which each server adds to its own
+certificate) is accepted, at any address. A phone can pair with the same
+code; it needs only the first two groups.
 
 Link them both ways if you'd like to be able to open either one. Each
 machine still sends its own notifications, so pair the phone with each
@@ -441,9 +449,15 @@ on its LAN address only) and asks your tailnet's computers whether they
 run it (`/api/hello` on 8443), so finding one needs UDP 5353 open for
 multicast: ufw's default `before.rules` allows it. A linked machine that
 turns up at another address (a new DHCP lease, or the LAN while Tailscale's
-down) is followed there once it can't be reached where it was; its pinned
-CA still has to vouch for it. Being found grants nothing: linking still
-takes a code from that machine.
+down) is followed there once it can't be reached where it was, and kept
+once it's reached there. Being found grants nothing: linking still takes a
+code from that machine, checked as above.
+
+A linked machine is trusted with what you do to its own sessions, not with
+this one. Its answers are served here as JSON, text or pictures only, under
+this machine's sandbox policy, so nothing it sends runs as a page here. Its
+items' ids must be plain ids, and they never take over one of this
+machine's own ids or routes.
 
 ## Commands
 

@@ -985,6 +985,17 @@ impl Hub {
         tree.agents.values().filter(|a| &a.worktree_id == worktree).map(|a| a.name.clone()).collect()
     }
 
+    /// Whether an id is one of this machine's own: a project, checkout,
+    /// session, shell or group.
+    pub fn owns(&self, id: &str) -> bool {
+        let tree = self.tree.read();
+        tree.projects.keys().any(|k| k.as_str() == id)
+            || tree.worktrees.keys().any(|k| k.as_str() == id)
+            || tree.agents.keys().any(|k| k.as_str() == id)
+            || tree.terminals.keys().any(|k| k.as_str() == id)
+            || self.groups.get(id).is_some()
+    }
+
     pub fn view(&self) -> View {
         let muted = self.prefs.get().muted_projects;
         let tree = self.tree.read();

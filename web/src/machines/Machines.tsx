@@ -75,9 +75,9 @@ export function MachinesCard({ me }: { me: Me | null }) {
 
         {linked && (
           <p className="mt-3 rounded-lg bg-surface-2 p-3 text-sm text-muted">
-            Linked to <b className="text-text">{linked.name}</b>. Its fingerprint is{" "}
-            <span className="font-mono text-text">{linked.fingerprint}</span>: the same one shows in its Settings → Machines, unless
-            someone was in between.
+            Linked to <b className="text-text">{linked.name}</b>, fingerprint{" "}
+            <span className="font-mono text-text">{linked.fingerprint}</span>. The code's last group checked it was the machine
+            that made the code.
           </p>
         )}
 
@@ -168,7 +168,8 @@ function NearbyRow({ found: n, onLinked }: { found: Nearby; onLinked: (m: Machin
         <form onSubmit={link} className="mt-2 space-y-2">
           <p className="text-sm text-muted">
             On {n.name}, open Settings → Machines and tap <b className="text-text">Show a code</b> (or run{" "}
-            <code className="rounded bg-surface-2 px-1 font-mono">nebula-remote pair</code> there). Then enter it here.
+            <code className="rounded bg-surface-2 px-1 font-mono">nebula-remote pair</code> there). Enter all three groups here:
+            the last one checks it's that machine before the code is sent.
           </p>
           <div className="flex gap-2">
             <input
@@ -176,7 +177,7 @@ function NearbyRow({ found: n, onLinked }: { found: Nearby; onLinked: (m: Machin
               className={`${field} font-mono uppercase`}
               value={code}
               onChange={(e) => setCode(e.target.value)}
-              placeholder="XXXX-XXXX"
+              placeholder="XXXX-XXXX-XXXX"
               aria-label={`Pairing code from ${n.name}`}
               autoCapitalize="characters"
               autoCorrect="off"
@@ -189,11 +190,6 @@ function NearbyRow({ found: n, onLinked }: { found: Nearby; onLinked: (m: Machin
               Cancel
             </Button>
           </div>
-          {n.fingerprint && (
-            <p className="text-xs text-muted">
-              It says its fingerprint is <span className="font-mono">{n.fingerprint}</span>.
-            </p>
-          )}
           {error && <p className="rounded-lg bg-red/10 p-3 text-sm text-red">{error}</p>}
         </form>
       )}
@@ -297,7 +293,7 @@ function LinkByAddress({ onLinked }: { onLinked: (m: Machine) => void }) {
           className={`${field} font-mono uppercase sm:flex-[2]`}
           value={code}
           onChange={(e) => setCode(e.target.value)}
-          placeholder="XXXX-XXXX"
+          placeholder="XXXX-XXXX-XXXX"
           aria-label="Its pairing code"
           autoCapitalize="characters"
           autoCorrect="off"

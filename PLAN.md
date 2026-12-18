@@ -538,3 +538,47 @@ server stopping.
 - **`/api/hello` is public and says little:** the app, the machine's name,
   its instance id and CA fingerprint, all of them already in its mDNS
   announcement or `/ca.crt`.
+
+### Security review (Machines 1 and 2)
+
+A review of both phases found three problems, all in this branch's code,
+fixed before merging. Each fix has a test, and each was checked again with
+servers on one PC, one of them with a CA of its own (`CAROOT`) to stand in
+for an impostor.
+
+- **A spoofed machine could take the pairing code.** Nearby entries are
+  whatever mDNS or `/api/hello` claims, and linking sent the code to the
+  address it was given after fetching its CA unchecked. Anyone on the LAN or
+  tailnet could announce a linked machine's public name and fingerprint at
+  their own address, take the code and pair with the real machine (a shell
+  there). Now a linking code carries a check group, 20 bits from the secret
+  and the SHA-256 of the CA of the machine that made it. The linking side
+  checks it against the CA it fetched before the code goes anywhere, and
+  sends only the secret, to a server that CA vouches for. A stand-in with a
+  CA of its own gets the check right one time in a million, and never sees
+  the code. `/ca.crt` must hold exactly one certificate: a second one
+  beside the real CA would have been trusted too.
+- **A linked machine's answer could run as a page here.** Forwarded
+  answers kept the other machine's `Content-Type` and CSP, and this origin
+  holds this machine's own device cookie. A link to a forwarded URL in its
+  transcript, answered with HTML, ran script here: shells on this machine.
+  Now only JSON, event streams, plain text and raster images keep their
+  type. SVG keeps its type but downloads when opened on its own, and
+  anything else is an `application/octet-stream` download. Every answer gets
+  `nosniff` and this machine's own sandbox CSP.
+- **A linked machine could take over this machine's routes.** Routing by
+  the second path segment of any route let it claim ids like `layout` or
+  `nearby` (capturing `/map/layout`, which leaked every project id). Ids
+  with `../` let a click on its item reach this machine's own endpoints
+  (removing a project, unpairing the browser). Now only routes that take an
+  id there (as axum matched them) route by it, and `/machines/*` never does.
+  This machine's own ids always stay here (`Hub::owns`). A machine can't
+  take over another's ids. Items whose ids aren't plain (`[A-Za-z0-9_-]`,
+  up to 64) are left out of its tree.
+- **Hardening:** the pinned verifier used to accept any certificate from
+  the pinned CA, for any name. That CA is mkcert's, which also signs every
+  dev certificate made on that machine. Each server now adds
+  `<instance>.nebula-remote.invalid` to its own certificate, and a linked
+  machine is checked for exactly that name, at any address. A moved link's
+  new address is saved only once it's reached there.
+

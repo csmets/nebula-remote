@@ -527,7 +527,13 @@ fn host(args: &HostArgs) -> Result<IpAddr> {
 
 fn cert_hosts(ip: IpAddr, tailnet: Option<&Tailnet>) -> Vec<String> {
     let name = config::hostname();
-    let mut hosts = vec![ip.to_string(), "localhost".into(), "127.0.0.1".into()];
+    // What machines linked to this one check, wherever they reach it.
+    let mut hosts = vec![
+        ip.to_string(),
+        "localhost".into(),
+        "127.0.0.1".into(),
+        nebula_remote::peers::cert_name(&config::instance_id()),
+    ];
     if !name.is_empty() {
         hosts.push(name.clone());
         hosts.push(format!("{name}.local"));
@@ -667,7 +673,8 @@ async fn serve_tailnet(
 }
 
 fn print_pairing(auth: &Auth, host: &str, port: u16) -> Result<()> {
-    let code = auth.new_pairing_code(None)?;
+    let root_ca = cert::root_ca().ok();
+    let code = auth.new_pairing_code(None, root_ca.as_deref())?;
     let url = format!("https://{host}:{port}/pair#{code}");
     let qr = QrCode::new(url.as_bytes())?
         .render::<Dense1x2>()
@@ -675,9 +682,9 @@ fn print_pairing(auth: &Auth, host: &str, port: u16) -> Result<()> {
         .build();
     println!("\n{qr}\nPair a phone: scan the code, or open {url}");
     println!("Pairing code {code} — works once, for 10 minutes.");
-    // Linking another machine to this one takes the same code: it shows
-    // this fingerprint once linked, to compare.
-    let fingerprint = cert::root_ca().map(|ca| nebula_remote::peers::own_fingerprint(&ca)).unwrap_or_default();
+    // Linking another machine to this one takes the same code: its last
+    // group tells that machine it reached this one.
+    let fingerprint = root_ca.map(|ca| nebula_remote::peers::own_fingerprint(&ca)).unwrap_or_default();
     println!("To link another machine's nebula-remote to this one, enter this code and https://{host}:{port} in its Settings → Machines.");
     if !fingerprint.is_empty() {
         println!("This machine's fingerprint: {fingerprint}\n");

@@ -15,18 +15,18 @@ use crate::config::{data_dir, now_ms, write_private};
 use anyhow::{anyhow, bail, Context, Result};
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::{header, HeaderName, StatusCode};
+use axum::http::{header, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use parking_lot::{Mutex, RwLock};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::WebPkiServerVerifier;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{CertificateError, DigitallySignedStruct, SignatureScheme};
+use rustls::{DigitallySignedStruct, SignatureScheme};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -42,6 +42,27 @@ const LISTS: [&str; 8] = ["projects", "worktrees", "agents", "terminals", "archi
 const OWNED: [&str; 6] = ["projects", "worktrees", "agents", "terminals", "archived", "groups"];
 /// The body fields whose ids say which machine a request is for.
 const BODY_IDS: [&str; 4] = ["project_id", "worktree_id", "agent_id", "task"];
+/// Fields of a linked machine's items holding ids the page puts in request
+/// paths, and lists of them. Each must be a plain id ([`plain_id`]).
+const ID_FIELDS: [&str; 5] = ["id", "project_id", "worktree_id", "orchestrator", "orchestrator_project"];
+const ID_LISTS: [&str; 2] = ["projects", "workers"];
+/// How a linked machine's answer may be served from this origin, which
+/// holds this machine's own device cookie: never as a page that runs.
+const SAFE_TYPES: [&str; 10] = [
+    "application/json",
+    "text/event-stream",
+    "text/plain",
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/avif",
+    "image/bmp",
+    "image/x-icon",
+];
+/// This machine's own policy for files it serves; a linked machine's
+/// answers get it too, whatever they say.
+const FORWARDED_CSP: &str = "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'";
 /// A stream this quiet is dead: the server's keep-alive comes every 15 s.
 const QUIET: Duration = Duration::from_secs(45);
 /// Starting a worktree runs its hook first, which nebula gives 90 s.
@@ -62,15 +83,12 @@ const WEBSOCKET_HEADERS: [HeaderName; 4] = [
     header::SEC_WEBSOCKET_EXTENSIONS,
 ];
 /// Response headers that come back. Never its cookies.
-const RESPONSE_HEADERS: [HeaderName; 8] = [
-    header::CONTENT_TYPE,
+const RESPONSE_HEADERS: [HeaderName; 5] = [
     header::CONTENT_DISPOSITION,
     header::CONTENT_RANGE,
     header::ETAG,
     header::LAST_MODIFIED,
     header::CACHE_CONTROL,
-    header::X_CONTENT_TYPE_OPTIONS,
-    header::CONTENT_SECURITY_POLICY,
 ];
 
 /// A linked machine, as kept in `peers.json` (private: it holds the token).
@@ -145,7 +163,7 @@ impl Peers {
         let mut clients = HashMap::new();
         let mut live = HashMap::new();
         for link in &links {
-            match client_for(&link.ca) {
+            match client_for(&link.ca, &link.instance) {
                 Ok(c) => {
                     clients.insert(link.id.clone(), c);
                 }
@@ -217,13 +235,28 @@ impl Peers {
     pub fn merge(&self, mut view: Value) -> Value {
         let machines = self.machines();
         let Some(out) = view.as_object_mut() else { return view };
+        // This machine's own ids are its own: a linked machine claiming one
+        // isn't shown with it.
+        let ours: HashSet<String> = OWNED
+            .iter()
+            .filter_map(|list| out.get(*list).and_then(Value::as_array))
+            .flatten()
+            .filter_map(|item| item.get("id").and_then(Value::as_str).map(str::to_string))
+            .collect();
         let live = self.live.read();
+        let owners = self.owners.read();
         for m in &machines {
             let Some(tree) = live.get(&m.id).and_then(|l| l.tree.as_ref()) else { continue };
             for list in LISTS {
                 let Some(items) = tree.get(list).and_then(Value::as_array) else { continue };
                 let Some(into) = out.entry(list).or_insert_with(|| Value::Array(Vec::new())).as_array_mut() else { continue };
                 for item in items {
+                    if OWNED.contains(&list) {
+                        let id = item.get("id").and_then(Value::as_str).unwrap_or_default();
+                        if ours.contains(id) || owners.get(id) != Some(&m.id) {
+                            continue;
+                        }
+                    }
                     let mut item = item.clone();
                     if let Some(fields) = item.as_object_mut() {
                         fields.insert("machine".into(), Value::String(m.id.clone()));
@@ -274,7 +307,9 @@ impl Peers {
     }
 
     /// Points a link at another address; its pinned CA still has to vouch
-    /// for whoever answers there. `false` if it was there already.
+    /// for whoever answers there. Kept only once it's reached there (see
+    /// `take`), so an address announced falsely is forgotten on a restart.
+    /// `false` if it was there already.
     fn move_to(&self, id: &str, url: &str) -> bool {
         {
             let mut links = self.links.write();
@@ -284,9 +319,6 @@ impl Peers {
             }
             tracing::info!(machine = %link.name, from = %link.url, to = %url, "trying a linked machine where it was seen");
             link.url = url.to_string();
-        }
-        if let Err(e) = self.save() {
-            tracing::warn!(error = %e, "couldn't keep a linked machine's new address");
         }
         self.changed();
         true
@@ -300,7 +332,22 @@ impl Peers {
 
     /// Which linked machine a request is for, from `?machine=` or the id
     /// after its first path segment (`/agents/{id}/…`). `None`: this one.
-    pub fn target(&self, path: &str, query: Option<&str>) -> Result<Option<String>, (StatusCode, String)> {
+    /// Which linked machine a request is for: `?machine=`, else the item
+    /// id in its path, when its route (`matched`, as axum matched it) takes
+    /// one there. `ours` says whether an id is this machine's own, which a
+    /// linked machine can't take over.
+    pub fn target(
+        &self,
+        path: &str,
+        query: Option<&str>,
+        matched: Option<&str>,
+        ours: impl Fn(&str) -> bool,
+    ) -> Result<Option<String>, (StatusCode, String)> {
+        let first = path.trim_start_matches('/').split('/').next().unwrap_or_default();
+        // Linking and unlinking are this machine's business.
+        if first == "machines" {
+            return Ok(None);
+        }
         if let Some(id) = machine_param(query) {
             if id.is_empty() {
                 return Ok(None);
@@ -310,19 +357,21 @@ impl Peers {
             }
             return Ok(Some(id));
         }
+        let route = matched.map(|m| m.strip_prefix("/api").unwrap_or(m)).unwrap_or_default();
+        let takes_id = route.trim_start_matches('/').split('/').nth(1).is_some_and(|s| s.starts_with('{'));
         let id = path.trim_start_matches('/').split('/').nth(1).unwrap_or_default();
-        Ok(if id.is_empty() { None } else { self.owner(id) })
+        Ok(if !takes_id || id.is_empty() || ours(id) { None } else { self.owner(id) })
     }
 
     /// Which linked machine a request is for, from the ids in its JSON body:
     /// a new session's project, a new group's projects. They must all be on
     /// one machine.
-    pub fn target_of_body(&self, body: &Value) -> Result<Option<String>, (StatusCode, String)> {
+    pub fn target_of_body(&self, body: &Value, ours: impl Fn(&str) -> bool) -> Result<Option<String>, (StatusCode, String)> {
         let mut ids: Vec<&str> = BODY_IDS.iter().filter_map(|k| body.get(*k).and_then(Value::as_str)).collect();
         if let Some(projects) = body.get("projects").and_then(Value::as_array) {
             ids.extend(projects.iter().filter_map(Value::as_str));
         }
-        let owners: Vec<Option<String>> = ids.iter().map(|id| self.owner(id)).collect();
+        let owners: Vec<Option<String>> = ids.iter().map(|id| if ours(id) { None } else { self.owner(id) }).collect();
         match owners.split_first() {
             None => Ok(None),
             Some((first, rest)) if rest.iter().all(|o| o == first) => Ok(first.clone()),
@@ -345,13 +394,20 @@ impl Peers {
 
     // -- linking --
 
-    /// Pairs with the nebula-remote at `address` using a code from
-    /// `nebula-remote pair` there, and starts following it. Linking a
-    /// machine again replaces its old link.
+    /// Pairs with the nebula-remote at `address` using a code from it
+    /// (Settings → Machines → Show a code, or `nebula-remote pair`), and
+    /// starts following it. Linking a machine again replaces its old link.
     pub async fn link_machine(self: &Arc<Self>, address: &str, code: &str) -> Result<MachineView> {
         let url = base_url(address)?;
-        // Its CA, trusted on first use, then checked: its certificate must
-        // be one it signed.
+        let code = crate::auth::normalize_code(code);
+        if code.len() != crate::auth::CODE_LEN + crate::auth::CHECK_LEN {
+            bail!("enter the whole code, all three groups: XXXX-XXXX-XXXX");
+        }
+        let (secret, check) = code.split_at(crate::auth::CODE_LEN);
+        // Its CA, fetched unchecked: whoever answers at that address could
+        // send any. The code's check group says whether it's the CA of the
+        // machine that made the code; only then does the code go anywhere,
+        // and then only to a server that CA vouches for.
         let first = reqwest::Client::builder()
             .tls_danger_accept_invalid_certs(true)
             .timeout(Duration::from_secs(10))
@@ -365,13 +421,22 @@ impl Peers {
             bail!("{url} doesn't look like nebula-remote ({})", res.status());
         }
         let ca = String::from_utf8(res.bytes().await?.to_vec()).context("its certificate isn't PEM")?;
-        let client = client_for(&ca)?;
+        let ca_der = crate::auth::ca_der(ca.as_bytes()).ok_or_else(|| anyhow!("{url} sent no single CA certificate"))?;
+        if crate::auth::code_check(secret, &ca_der) != check {
+            bail!(
+                "{url} didn't make that code. Check it's typed right. If it is, something else is answering at that address: the code wasn't sent to it."
+            );
+        }
+        let hello = crate::discover::hello_at(&first, &url)
+            .await
+            .ok_or_else(|| anyhow!("{url} doesn't look like nebula-remote"))?;
+        let client = client_for(&ca, &hello.instance)?;
 
         let res = client
             .post(format!("{url}/api/pair"))
             .header(header::ORIGIN, &url)
             .header(header::CONTENT_TYPE, "application/json")
-            .body(serde_json::to_vec(&serde_json::json!({ "code": code, "name": format!("{} (linked)", crate::config::machine_name()) }))?)
+            .body(serde_json::to_vec(&serde_json::json!({ "code": secret, "name": format!("{} (linked)", crate::config::machine_name()) }))?)
             .timeout(Duration::from_secs(15))
             .send()
             .await
@@ -393,6 +458,10 @@ impl Peers {
             Ok(them) if them.instance == crate::config::instance_id() => {
                 unpair(&client, &url, &token).await;
                 bail!("that's this machine");
+            }
+            Ok(them) if them.instance != hello.instance => {
+                unpair(&client, &url, &token).await;
+                bail!("{url} said it was one machine, then another");
             }
             Ok(them) => them,
             Err(e) => {
@@ -547,15 +616,20 @@ impl Peers {
         }
     }
 
-    fn take(&self, link: &Link, tree: Value) {
+    fn take(&self, link: &Link, mut tree: Value) {
         let id = link.id.as_str();
+        let dropped = keep_plain_ids(&mut tree);
+        if dropped > 0 {
+            tracing::warn!(machine = %link.name, dropped, "a linked machine sent items with ids that aren't plain ids: left out");
+        }
         {
             let mut owners = self.owners.write();
             owners.retain(|_, m| m != id);
             for list in OWNED {
                 for item in tree.get(list).and_then(Value::as_array).into_iter().flatten() {
                     if let Some(item_id) = item.get("id").and_then(Value::as_str) {
-                        owners.insert(item_id.to_string(), id.to_string());
+                        // Another linked machine's first: no taking its ids over.
+                        owners.entry(item_id.to_string()).or_insert_with(|| id.to_string());
                     }
                 }
             }
@@ -566,6 +640,10 @@ impl Peers {
         drop(live);
         if came {
             tracing::info!(machine = %link.name, "following a linked machine");
+            // Reached: if it moved, this is its address now.
+            if let Err(e) = self.save() {
+                tracing::warn!(error = %e, "couldn't keep a linked machine's address");
+            }
         }
         self.changed();
     }
@@ -681,6 +759,10 @@ async fn forward(link: &Link, client: &reqwest::Client, mut req: Request) -> Res
     passthrough(res).await
 }
 
+/// A linked machine's answer, served from this origin. It holds this
+/// machine's device cookie, so whatever the answer says it is, it never
+/// runs here as a page: JSON, text and pictures keep their type, anything
+/// else is a download, and all of it gets this machine's own sandbox.
 async fn passthrough(res: reqwest::Response) -> Result<Response> {
     let mut out = Response::builder().status(res.status());
     for name in &RESPONSE_HEADERS {
@@ -688,8 +770,71 @@ async fn passthrough(res: reqwest::Response) -> Result<Response> {
             out = out.header(name, value);
         }
     }
+    let (content_type, download) = served_as(res.headers().get(header::CONTENT_TYPE));
+    out = out
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CONTENT_SECURITY_POLICY, FORWARDED_CSP);
+    if download {
+        if let Some(headers) = out.headers_mut() {
+            headers.insert(header::CONTENT_DISPOSITION, HeaderValue::from_static("attachment"));
+        }
+    }
     let body = res.bytes().await?;
     Ok(out.body(Body::from(body))?)
+}
+
+/// The type a linked machine's answer is served as, and whether it must be
+/// a download. An SVG keeps its type, so it still shows in an `<img>`, but
+/// opened on its own it downloads: it could carry script.
+fn served_as(content_type: Option<&HeaderValue>) -> (HeaderValue, bool) {
+    let octet = || (HeaderValue::from_static("application/octet-stream"), true);
+    let Some(value) = content_type else { return octet() };
+    let Ok(text) = value.to_str() else { return octet() };
+    let essence = text.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    if SAFE_TYPES.contains(&essence.as_str()) {
+        (value.clone(), false)
+    } else if essence == "image/svg+xml" {
+        (value.clone(), true)
+    } else {
+        octet()
+    }
+}
+
+/// An id a page can put in a request path as it is: letters, digits, `-`
+/// and `_`. Nothing that walks out of it (`..`, `/`, `#`, `?`).
+fn plain_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Leaves out of a linked machine's tree every item holding an id that
+/// isn't plain ([`ID_FIELDS`], [`ID_LISTS`], nested ones too), and says how
+/// many.
+fn keep_plain_ids(tree: &mut Value) -> usize {
+    fn plain(v: &Value) -> bool {
+        match v {
+            Value::Object(fields) => fields.iter().all(|(k, v)| {
+                if ID_FIELDS.contains(&k.as_str()) {
+                    v.as_str().is_none_or(plain_id)
+                } else if ID_LISTS.contains(&k.as_str()) {
+                    v.as_array().is_some_and(|ids| ids.iter().all(|id| id.as_str().is_some_and(plain_id)))
+                } else {
+                    plain(v)
+                }
+            }),
+            Value::Array(items) => items.iter().all(plain),
+            _ => true,
+        }
+    }
+    let mut dropped = 0;
+    for list in LISTS {
+        if let Some(items) = tree.get_mut(list).and_then(Value::as_array_mut) {
+            let before = items.len();
+            items.retain(plain);
+            dropped += before - items.len();
+        }
+    }
+    dropped
 }
 
 fn is_websocket(headers: &axum::http::HeaderMap) -> bool {
@@ -838,20 +983,26 @@ async fn unpair(client: &reqwest::Client, url: &str, token: &str) {
 
 /// A client that trusts only certificates the machine's own CA signed.
 /// HTTP/1.1 only, so a terminal's WebSocket can be upgraded on it.
-fn client_for(ca_pem: &str) -> Result<reqwest::Client> {
+/// The name a server's own certificate carries for its instance id: what a
+/// machine linked to it checks, wherever it's reached.
+pub fn cert_name(instance: &str) -> String {
+    format!("{instance}.nebula-remote.invalid")
+}
+
+fn client_for(ca_pem: &str, instance: &str) -> Result<reqwest::Client> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let ca = crate::auth::ca_der(ca_pem.as_bytes()).ok_or_else(|| anyhow!("it sent no single CA certificate"))?;
     let mut roots = rustls::RootCertStore::empty();
-    for cert in CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
-        roots.add(cert.context("reading its certificate")?).context("reading its certificate")?;
+    roots.add(CertificateDer::from(ca)).context("reading its certificate")?;
+    if instance.is_empty() || instance.len() > 64 || !instance.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        bail!("its id doesn't read");
     }
-    if roots.is_empty() {
-        bail!("it sent no certificate");
-    }
+    let name = ServerName::try_from(cert_name(instance)).context("its id doesn't read")?;
     let inner = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone()).build()?;
     let mut tls = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(PinnedCa { inner }))
+        .with_custom_certificate_verifier(Arc::new(PinnedCa { inner, name }))
         .with_no_client_auth();
     tls.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(reqwest::Client::builder()
@@ -861,12 +1012,14 @@ fn client_for(ca_pem: &str) -> Result<reqwest::Client> {
         .build()?)
 }
 
-/// Its CA's signature is what counts. The name it was issued for may not be
-/// the one it was reached by (`mac.local`, a tailnet name): that CA signs
-/// only for its own machine, so the name adds nothing.
+/// Its pinned CA must have signed a certificate for its instance id
+/// ([`cert_name`]), whatever address it was reached at (`mac.local`, a
+/// tailnet name, a new DHCP lease). mkcert's CA signs every dev certificate
+/// made on that machine too; none of those carries that name.
 #[derive(Debug)]
 struct PinnedCa {
     inner: Arc<WebPkiServerVerifier>,
+    name: ServerName<'static>,
 }
 
 impl ServerCertVerifier for PinnedCa {
@@ -874,16 +1027,11 @@ impl ServerCertVerifier for PinnedCa {
         &self,
         end_entity: &CertificateDer<'_>,
         intermediates: &[CertificateDer<'_>],
-        server_name: &ServerName<'_>,
+        _dialed: &ServerName<'_>,
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        match self.inner.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now) {
-            Err(rustls::Error::InvalidCertificate(CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. })) => {
-                Ok(ServerCertVerified::assertion())
-            }
-            other => other,
-        }
+        self.inner.verify_server_cert(end_entity, intermediates, &self.name, ocsp_response, now)
     }
 
     fn verify_tls12_signature(
@@ -1008,12 +1156,72 @@ mod tests {
         assert_eq!(archived, ["X0", "X2", "X1"]);
         assert_eq!(merged["machines"][0]["online"], true);
 
-        assert_eq!(peers.target("/agents/A2/send", None).unwrap(), Some("m1".into()));
-        assert_eq!(peers.target("/agents/A1/send", None).unwrap(), None);
-        assert_eq!(peers.target("/launch", Some("machine=m1")).unwrap(), Some("m1".into()));
-        assert!(peers.target("/launch", Some("machine=nope")).is_err());
-        assert_eq!(peers.target_of_body(&serde_json::json!({ "project_id": "P2" })).unwrap(), Some("m1".into()));
-        assert_eq!(peers.target_of_body(&serde_json::json!({ "projects": [] })).unwrap(), None);
-        assert!(peers.target_of_body(&serde_json::json!({ "projects": ["P1", "P2"] })).is_err());
+        let ours = |id: &str| id == "P1";
+        let send = Some("/api/agents/{id}/send");
+        assert_eq!(peers.target("/agents/A2/send", None, send, ours).unwrap(), Some("m1".into()));
+        assert_eq!(peers.target("/agents/A1/send", None, send, ours).unwrap(), None);
+        assert_eq!(peers.target("/launch", Some("machine=m1"), Some("/api/launch"), ours).unwrap(), Some("m1".into()));
+        assert!(peers.target("/launch", Some("machine=nope"), Some("/api/launch"), ours).is_err());
+        assert_eq!(peers.target_of_body(&serde_json::json!({ "project_id": "P2" }), ours).unwrap(), Some("m1".into()));
+        assert_eq!(peers.target_of_body(&serde_json::json!({ "projects": [] }), ours).unwrap(), None);
+        assert!(peers.target_of_body(&serde_json::json!({ "projects": ["P1", "P2"] }), ours).is_err());
+    }
+
+    #[test]
+    fn a_linked_machine_cant_take_over_routes() {
+        let peers = peers_with(serde_json::json!({
+            "projects": [{ "id": "P2" }, { "id": "P1" }, { "id": "layout" }, { "id": "nearby" }],
+            "agents": [{ "id": "../me/unpair#", "worktree_id": "W2" }, { "id": "A3", "worktree_id": "../x" }, { "id": "A2", "worktree_id": "W2" }],
+            "groups": [{ "id": "G2", "projects": ["P2", "a/b"] }],
+        }));
+        let ours = |id: &str| id == "P1";
+        // Only a route that takes an id there routes by it.
+        assert_eq!(peers.target("/map/layout", None, Some("/api/map/layout"), ours).unwrap(), None);
+        assert_eq!(peers.target("/machines/nearby", None, Some("/api/machines/nearby"), ours).unwrap(), None);
+        assert_eq!(peers.target("/machines/P2/unlink", None, Some("/api/machines/{id}/unlink"), ours).unwrap(), None);
+        assert_eq!(peers.target("/machines/nearby", Some("machine=m1"), Some("/api/machines/nearby"), ours).unwrap(), None);
+        assert_eq!(peers.target("/projects/P2/notes", None, Some("/api/projects/{id}/notes"), ours).unwrap(), Some("m1".into()));
+        // This machine's own ids stay its own.
+        assert_eq!(peers.target("/projects/P1/notes", None, Some("/api/projects/{id}/notes"), ours).unwrap(), None);
+        let merged = peers.merge(serde_json::json!({ "projects": [{ "id": "P1" }], "agents": [], "groups": [] }));
+        let projects: Vec<&str> = merged["projects"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
+        assert_eq!(projects, ["P1", "P2", "layout", "nearby"]);
+        // Ids that walk out of a request path never get in.
+        let agents: Vec<&str> = merged["agents"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect();
+        assert_eq!(agents, ["A2"]);
+        assert_eq!(merged["groups"].as_array().unwrap().len(), 0);
+        assert_eq!(peers.owner("../me/unpair#"), None);
+    }
+
+    #[test]
+    fn answers_never_run_as_pages_here() {
+        let served = |t: &str| {
+            let (ct, download) = served_as(Some(&HeaderValue::from_str(t).unwrap()));
+            (ct.to_str().unwrap().to_string(), download)
+        };
+        assert_eq!(served("application/json"), ("application/json".into(), false));
+        assert_eq!(served("text/plain; charset=utf-8"), ("text/plain; charset=utf-8".into(), false));
+        assert_eq!(served("image/png"), ("image/png".into(), false));
+        assert_eq!(served("image/svg+xml"), ("image/svg+xml".into(), true));
+        assert_eq!(served("text/html; charset=utf-8"), ("application/octet-stream".into(), true));
+        assert_eq!(served("TEXT/HTML"), ("application/octet-stream".into(), true));
+        assert_eq!(served("application/xhtml+xml"), ("application/octet-stream".into(), true));
+        assert!(served_as(None).1);
+    }
+
+    #[test]
+    fn a_code_says_which_machine_made_it() {
+        let pem = |b64: &str| format!("-----BEGIN CERTIFICATE-----\n{b64}\n-----END CERTIFICATE-----\n");
+        let ours = crate::auth::ca_der(pem("AAECAwQF").as_bytes()).unwrap();
+        let theirs = crate::auth::ca_der(pem("BgcICQoL").as_bytes()).unwrap();
+        let check = crate::auth::code_check("ABCDEFGH", &ours);
+        assert_eq!(check.len(), crate::auth::CHECK_LEN);
+        assert_eq!(check, crate::auth::code_check("ABCDEFGH", &ours));
+        assert_ne!(check, crate::auth::code_check("ABCDEFGH", &theirs));
+        assert_ne!(check, crate::auth::code_check("ABCDEFGJ", &ours));
+        // Exactly one CA: a second one beside it would be trusted too.
+        assert!(crate::auth::ca_der(format!("{}{}", pem("AAECAwQF"), pem("BgcICQoL")).as_bytes()).is_none());
+        assert!(crate::auth::ca_der(b"not a certificate").is_none());
+        assert_eq!(crate::auth::normalize_code("abcd-efgh-jk2m"), "ABCDEFGHJK2M");
     }
 }

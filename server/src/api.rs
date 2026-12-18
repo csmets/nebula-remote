@@ -174,7 +174,9 @@ async fn to_machine(State(state): State<AppState>, req: Request, next: Next) -> 
     if state.peers.is_empty() || req.headers().contains_key(crate::peers::FORWARDED) {
         return next.run(req).await;
     }
-    let target = match state.peers.target(req.uri().path(), req.uri().query()) {
+    let matched = req.extensions().get::<axum::extract::MatchedPath>().map(|m| m.as_str().to_string());
+    let ours = |id: &str| state.hub.owns(id);
+    let target = match state.peers.target(req.uri().path(), req.uri().query(), matched.as_deref(), ours) {
         Ok(target) => target,
         Err(e) => return e.into_response(),
     };
@@ -196,7 +198,7 @@ async fn to_machine(State(state): State<AppState>, req: Request, next: Next) -> 
         return (StatusCode::PAYLOAD_TOO_LARGE, "too big").into_response();
     };
     let target = match serde_json::from_slice::<serde_json::Value>(&bytes) {
-        Ok(json) => state.peers.target_of_body(&json),
+        Ok(json) => state.peers.target_of_body(&json, |id: &str| state.hub.owns(id)),
         Err(_) => Ok(None),
     };
     let req = Request::from_parts(parts, axum::body::Body::from(bytes));
@@ -375,7 +377,7 @@ struct PairingCode {
 /// A pairing code, made from the page: what another machine links this one
 /// with (or a phone pairs with), without a terminal here.
 async fn pairing_code(State(state): State<AppState>, Extension(device): Extension<Device>) -> ApiResult<Json<PairingCode>> {
-    let code = state.auth.new_pairing_code(None).map_err(failed)?;
+    let code = state.auth.new_pairing_code(None, Some(&state.root_ca)).map_err(failed)?;
     tracing::info!(device = %device.name, "made a pairing code from the page");
     let mut urls = vec![state.discovery.url.clone()];
     urls.extend(state.tailnet_url.read().clone());
@@ -391,7 +393,7 @@ async fn unlink_machine(State(state): State<AppState>, Path(id): Path<String>) -
 /// this device once the phone has paired there.
 async fn handoff(State(state): State<AppState>, Extension(device): Extension<Device>) -> ApiResult<Json<serde_json::Value>> {
     let base = state.tailnet_url.read().clone().ok_or_else(|| bad("Tailscale isn't running on your PC"))?;
-    let code = state.auth.new_pairing_code(Some(&device.id)).map_err(failed)?;
+    let code = state.auth.new_pairing_code(Some(&device.id), None).map_err(failed)?;
     Ok(Json(serde_json::json!({ "url": format!("{base}/pair#{code}") })))
 }
 
