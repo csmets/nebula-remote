@@ -378,7 +378,9 @@ export function MapPage() {
       const sel = selection;
       const worktree =
         sel?.kind === "worktree" ? sel.id : sel?.kind === "agent" ? tree?.agents.find((a) => a.id === sel.id)?.worktree_id : undefined;
-      setSelection({ kind: "new", worktree, project: sel?.kind === "project" ? sel.id : undefined });
+      // On a task's panel: a session for that task.
+      const task = sel?.kind === "group" && tree?.groups.some((g) => g.id === sel.id && g.kind === "task") ? sel.id : undefined;
+      setSelection({ kind: "new", worktree, project: sel?.kind === "project" ? sel.id : undefined, task });
     },
     [selection, tree],
   );
@@ -776,7 +778,7 @@ export function MapPage() {
         }
       />
 
-      {tree && <TaskDock tree={tree} selected={selection?.kind === "group" ? selection.id : null} onPick={focusGroup} />}
+      {tree && <TaskDock tree={tree} selected={selection?.kind === "group" ? selection.id : selection?.kind === "new" ? (selection.task ?? null) : null} onPick={focusGroup} />}
 
       <div className="absolute bottom-3 left-3 flex items-center gap-1 rounded-xl border border-line bg-surface/90 p-1 shadow-lg backdrop-blur">
         <IconButton label="Zoom out (-)" onClick={() => zoomBy(1 / 1.4)}>

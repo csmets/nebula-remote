@@ -14,8 +14,9 @@ export type Selection =
   | { kind: "worktree"; id: string }
   /** `issue`: open on that GitHub issue, in its Issues tab. */
   | { kind: "project"; id: string; issue?: number }
-  /** The new-session form, for a project or a checkout. */
-  | { kind: "new"; project?: string; worktree?: string; fromNote?: FromNote; fromIssue?: FromIssue }
+  /** The new-session form, for a project or a checkout; `task`: as one of
+   * that task orchestrator's workers. */
+  | { kind: "new"; project?: string; worktree?: string; fromNote?: FromNote; fromIssue?: FromIssue; task?: string }
   | { kind: "add-project" }
   /** A group: its orchestrator, projects and workers. */
   | { kind: "group"; id: string }

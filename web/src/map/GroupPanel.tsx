@@ -194,6 +194,8 @@ export function GroupPanel({
   const state = orchestratorState(orchestrator);
   const task = group.kind === "task";
   const noun = task ? "task" : "group";
+  // A session of the task's own: one of its workers, in its color.
+  const newSession = () => onSelect({ kind: "new", task: group.id, project: group.projects.length === 1 ? group.projects[0] : undefined });
 
   // Looking at its answer reads it, as it would in nebula.
   useEffect(() => {
@@ -220,25 +222,37 @@ export function GroupPanel({
           )
         }
         actions={
-          <Menu
-            label={task ? "Task actions" : "Group actions"}
-            items={[
-              { label: "Rename…", onClick: () => setRenaming(true) },
-              {
-                label: task ? "Workers and projects" : "Projects and workers",
-                hint: task ? "Its workers, and where it may work" : "Add or remove projects",
-                onClick: () => setTab("projects"),
-              },
-              orchestrator && {
-                label: "Restart orchestrator…",
-                hint: "Its CLI is killed and resumed",
-                onClick: () => setAsking("restart"),
-              },
-              task
-                ? { label: "End task…", hint: "Its workers and their worktrees stay", danger: true, onClick: () => setAsking("delete") }
-                : { label: "Delete group…", hint: "The projects and their sessions stay", danger: true, onClick: () => setAsking("delete") },
-            ]}
-          />
+          <>
+            {task && (
+              <button
+                onClick={newSession}
+                className="flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-sm font-medium text-muted hover:bg-surface-2 hover:text-text"
+                title="A session for this task: one of its workers, in its color (N)"
+              >
+                <Plus className="size-3.5" /> Session
+              </button>
+            )}
+            <Menu
+              label={task ? "Task actions" : "Group actions"}
+              items={[
+                task && { label: "New session", keys: "N", hint: "One of its workers, in its color", onClick: newSession },
+                { label: "Rename…", onClick: () => setRenaming(true) },
+                {
+                  label: task ? "Workers and projects" : "Projects and workers",
+                  hint: task ? "Its workers, and where it may work" : "Add or remove projects",
+                  onClick: () => setTab("projects"),
+                },
+                orchestrator && {
+                  label: "Restart orchestrator…",
+                  hint: "Its CLI is killed and resumed",
+                  onClick: () => setAsking("restart"),
+                },
+                task
+                  ? { label: "End task…", hint: "Its workers and their worktrees stay", danger: true, onClick: () => setAsking("delete") }
+                  : { label: "Delete group…", hint: "The projects and their sessions stay", danger: true, onClick: () => setAsking("delete") },
+              ]}
+            />
+          </>
         }
         onClose={onClose}
       />

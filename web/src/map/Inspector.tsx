@@ -102,6 +102,7 @@ export function Inspector({
           worktree={selection.worktree}
           fromNote={selection.fromNote}
           fromIssue={selection.fromIssue}
+          task={selection.task}
           onSelect={onSelect}
           onCreated={onCreated}
           onClose={onClose}
