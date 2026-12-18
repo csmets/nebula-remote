@@ -76,6 +76,10 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/projects/{id}/notes", get(project_notes).post(add_note))
         .route("/projects/{id}/notes/{note}", post(edit_note))
         .route("/projects/{id}/notes/{note}/delete", post(delete_note))
+        .route("/projects/{id}/rules", get(project_rules).post(add_rule))
+        .route("/projects/{id}/rules/{rule}", post(edit_rule))
+        .route("/projects/{id}/rules/{rule}/delete", post(delete_rule))
+        .route("/rules/hooks", post(install_rule_hooks))
         .route("/projects/{id}/issues", get(project_issues))
         .route("/projects/{id}/issues/{number}", get(project_issue))
         .route("/projects/{id}/issues/{number}/image", get(project_issue_image))
@@ -1154,6 +1158,77 @@ async fn delete_note(State(state): State<AppState>, Path((id, note)): Path<(Stri
     let id = known_project(&state, id)?;
     notes::remove(id.as_str(), &note).map_err(action_failed)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+// -- rules --
+
+#[derive(Serialize)]
+struct RulesView {
+    #[serde(flatten)]
+    rules: crate::rules::Rules,
+    /// Whether Claude Code's settings run the hooks that hold agents to them.
+    hooks: crate::rules::install::Status,
+}
+
+/// The project and its checkout, which the rules file keeps for the hooks.
+fn rules_project(state: &AppState, id: String) -> ApiResult<(ProjectId, PathBuf)> {
+    let id = known_project(state, id)?;
+    let root = state.hub.project_path(&id).ok_or((StatusCode::NOT_FOUND, "no such project".to_string()))?;
+    Ok((id, root))
+}
+
+async fn rules_view(project: ProjectId) -> ApiResult<Json<RulesView>> {
+    let view = tokio::task::spawn_blocking(move || -> anyhow::Result<RulesView> {
+        Ok(RulesView { rules: crate::rules::load(project.as_str())?, hooks: crate::rules::install::status() })
+    })
+    .await
+    .map_err(failed)?
+    .map_err(action_failed)?;
+    Ok(Json(view))
+}
+
+async fn project_rules(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<RulesView>> {
+    let (id, _) = rules_project(&state, id)?;
+    rules_view(id).await
+}
+
+#[derive(Deserialize)]
+struct NewRule {
+    text: String,
+}
+
+async fn add_rule(State(state): State<AppState>, Path(id): Path<String>, Json(body): Json<NewRule>) -> ApiResult<Json<crate::rules::Rule>> {
+    let (id, root) = rules_project(&state, id)?;
+    let rule = crate::rules::add(id.as_str(), &root, &body.text).map_err(action_failed)?;
+    tokio::task::spawn_blocking(crate::rules::install::ensure_if_needed);
+    Ok(Json(rule))
+}
+
+async fn edit_rule(
+    State(state): State<AppState>,
+    Path((id, rule)): Path<(String, String)>,
+    Json(edit): Json<crate::rules::Edit>,
+) -> ApiResult<Json<crate::rules::Rule>> {
+    let (id, root) = rules_project(&state, id)?;
+    let rule = crate::rules::edit(id.as_str(), &root, &rule, edit).map_err(action_failed)?;
+    tokio::task::spawn_blocking(crate::rules::install::ensure_if_needed);
+    Ok(Json(rule))
+}
+
+async fn delete_rule(State(state): State<AppState>, Path((id, rule)): Path<(String, String)>) -> ApiResult<StatusCode> {
+    let (id, root) = rules_project(&state, id)?;
+    crate::rules::remove(id.as_str(), &root, &rule).map_err(action_failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Puts the hooks into Claude Code's settings now: for when they were
+/// taken out, or couldn't be put in on their own.
+async fn install_rule_hooks() -> ApiResult<Json<crate::rules::install::Status>> {
+    let status = tokio::task::spawn_blocking(|| crate::rules::install::ensure().map(|_| crate::rules::install::status()))
+        .await
+        .map_err(failed)?
+        .map_err(|e| (StatusCode::CONFLICT, format!("{e:#}")))?;
+    Ok(Json(status))
 }
 
 // -- groups --

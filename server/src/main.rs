@@ -12,6 +12,7 @@ use nebula_remote::config::Tailnet;
 use nebula_remote::notify::Notifier;
 use nebula_remote::orchestrator::{self, Setup};
 use nebula_remote::presence::Presence;
+use nebula_remote::rules;
 use nebula_remote::transcript::Transcripts;
 use nebula_remote::voice::Speaker;
 use axum_server::tls_rustls::RustlsConfig;
@@ -76,6 +77,51 @@ enum Command {
     /// together (one feature across a group's projects) read as one.
     #[command(subcommand)]
     Color(ColorCommand),
+    /// A project's rules: what every change to it must meet. Claude Code
+    /// hooks put them in front of every agent working in the project (once
+    /// per context: at its start and after compaction), and
+    /// won't let a turn that changed code end until the agent has checked
+    /// its work against each one (`rules report`). Rules are written on the
+    /// map or the phone.
+    #[command(subcommand)]
+    Rules(RulesCommand),
+}
+
+#[derive(Subcommand)]
+enum RulesCommand {
+    /// Record what you found checking your work against the project's
+    /// rules: one line per rule, `r1 pass|fail|na: what you found`, as
+    /// arguments or on stdin. Refused unless it answers every rule.
+    Report {
+        /// Your Claude session's id (the hook that asks for the report gives it).
+        #[arg(long)]
+        session: String,
+        lines: Vec<String>,
+    },
+    /// The rules of the project this runs in.
+    Show {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Put the hooks into Claude Code's user settings (done on its own when
+    /// a project gets its first rule).
+    Install,
+    /// Take the hooks out of Claude Code's user settings. Agents are no
+    /// longer held to the rules until they're put back.
+    Uninstall,
+    /// Whether the hooks are in.
+    Status,
+    /// What Claude Code runs: `start` (SessionStart), `prompt`
+    /// (UserPromptSubmit) or `stop` (Stop).
+    #[command(hide = true)]
+    Hook { event: HookEvent },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum HookEvent {
+    Start,
+    Prompt,
+    Stop,
 }
 
 #[derive(Subcommand)]
@@ -325,13 +371,23 @@ struct ServeArgs {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    // A hook's stdout is its answer to Claude Code: nothing else may go there.
+    if let Some(Command::Rules(RulesCommand::Hook { event })) = cli.command {
+        let event = match event {
+            HookEvent::Start => rules::hook::Event::Start,
+            HookEvent::Prompt => rules::hook::Event::Prompt,
+            HookEvent::Stop => rules::hook::Event::Stop,
+        };
+        rules::hook::run(event).await;
+        return Ok(());
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "nebula_remote=info".into()),
         )
         .init();
-    let cli = Cli::parse();
     match cli.command.unwrap_or(Command::Serve(ServeArgs {
         host: HostArgs { host: None, port: DEFAULT_PORT },
         web_dir: concat!(env!("CARGO_MANIFEST_DIR"), "/../web/dist").into(),
@@ -415,6 +471,38 @@ async fn main() -> Result<()> {
         Command::Color(ColorCommand::Set { color, target }) => colors::set_cli(Some(&color), &target.into()).await,
         Command::Color(ColorCommand::Clear { target }) => colors::set_cli(None, &target.into()).await,
         Command::Color(ColorCommand::List { json }) => colors::list_cli(json).await,
+        Command::Rules(command) => match command {
+            RulesCommand::Report { session, lines } => rules::hook::report_cli(&session, &lines).await,
+            RulesCommand::Show { json } => rules::hook::show_cli(json).await,
+            RulesCommand::Install => {
+                let changed = rules::install::ensure()?;
+                let path = rules::install::status().settings;
+                println!("{} {path}", if changed { "Put the rules' hooks into" } else { "The rules' hooks were already in" });
+                Ok(())
+            }
+            RulesCommand::Uninstall => {
+                let changed = rules::install::remove()?;
+                let path = rules::install::status().settings;
+                println!("{} {path}", if changed { "Took the rules' hooks out of" } else { "The rules' hooks weren't in" });
+                if changed && rules::any() {
+                    println!("Projects still have rules: the server puts the hooks back when it starts, or when a rule changes.");
+                }
+                Ok(())
+            }
+            RulesCommand::Status => {
+                let status = rules::install::status();
+                match (&status.error, status.installed) {
+                    (Some(e), _) => println!("Can't tell: {e}"),
+                    (None, true) => println!("The rules' hooks are in {}", status.settings),
+                    (None, false) => println!("The rules' hooks aren't in {} (`nebula-remote rules install`)", status.settings),
+                }
+                for (project, r) in rules::all() {
+                    println!("{project} ({}): {} rule{} on", r.root.display(), r.active().len(), if r.active().len() == 1 { "" } else { "s" });
+                }
+                Ok(())
+            }
+            RulesCommand::Hook { .. } => unreachable!("handled before logging starts"),
+        },
         Command::Review(args) => {
             let wt = args.worktree.as_deref();
             match args.command {
@@ -478,6 +566,10 @@ async fn serve(args: ServeArgs) -> Result<()> {
     tokio::spawn(hub.clone().watch_colors());
     tokio::spawn(nebula_remote::outcome::digest::watch(hub.clone(), notifier.clone(), auth.clone()));
     tokio::spawn(nebula_remote::tidy::run());
+    tokio::task::spawn_blocking(|| {
+        rules::install::ensure_if_needed();
+        rules::hook::prune();
+    });
 
     let state = AppState {
         hub,

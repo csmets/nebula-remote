@@ -9,6 +9,7 @@ import { MapPage } from "./map/MapPage";
 import { Inbox } from "./pages/Inbox";
 import { IssuePage, IssuesPage } from "./issues/Issues";
 import { NotesHome, NotesPage } from "./notes/Notes";
+import { RulesPage } from "./rules/Rules";
 import { NewSession } from "./pages/NewSession";
 import { TriagePage } from "./outcome/Triage";
 import { AddProject, ProjectPage, Projects } from "./pages/Projects";
@@ -96,6 +97,7 @@ function App() {
         <Route path="/projects/add" element={<AddProject />} />
         <Route path="/p/:id" element={<ProjectPage />} />
         <Route path="/p/:id/notes" element={<NotesPage />} />
+        <Route path="/p/:id/rules" element={<RulesPage />} />
         <Route path="/notes" element={<NotesHome />} />
         <Route path="/issues" element={<IssuesPage />} />
         <Route path="/issues/:projectId/:number" element={<IssuePage />} />

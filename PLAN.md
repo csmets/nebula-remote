@@ -82,6 +82,7 @@ The server can drive agents that run shell commands, so:
 | Groups | Projects grouped on the map, with an orchestrator that runs a feature across them | ✅ — see Groups findings |
 | Task orchestrators | As many orchestrators as you like, one per piece of work, in any project or a few | ✅ — see Task orchestrator findings |
 | Estimates | How long each session's current prompt is likely to take, on the map and the inbox | ✅ — see Estimates findings |
+| Rules | A project's rules, held to by every Claude session in it through hooks, with each session's report on its card | ✅ — see Rules findings |
 | Next? | Voice replies (phone mic → text), read-aloud of answers | Not started |
 
 ## Phase 0 findings
@@ -387,3 +388,51 @@ sessions in an isolated nebula daemon on a shared clone of it.
   open one after 10, none after 30.
 - **A detached HEAD has no PR.** `gh pr view` there says "not on any
   branch"; it's read as no PR, not an error.
+
+## Rules findings
+
+Verified with headless Claude Code 2.1.352 (`claude -p --settings` with the
+hooks, in a throwaway repo and data folder), and by driving the hooks by
+hand for the paths an agent rarely takes.
+
+- **Hooks, not instructions.** A rule in CLAUDE.md is one more paragraph
+  an agent can drift from. `SessionStart` returns the rules as
+  `additionalContext` once per context: at startup, resume and `/clear`,
+  and after compaction (`source: "compact"`), when an earlier copy may be
+  gone. They were first sent on every `UserPromptSubmit`, which put a copy
+  into the conversation per message (~70 tokens plus the rules each time).
+  Stop's refusal lists them anyway when it matters. `UserPromptSubmit` now
+  only marks the turn's start and prints nothing. `Stop` answers `{"decision": "block", "reason": …}` and the reason
+  is what the agent reads next. Claude Code shows the user that refusal as
+  "stop hook problem". Told the rules up front, the agent met them
+  unprompted (a docstring, an empty-list guard). Refused, it re-read the
+  file and filed the report, then ended.
+- **User settings, the one place every session reads.** A worktree's
+  `.claude/settings.local.json` is nebula's, written as the session spawns,
+  so a hook put there could miss the session's start. The entries in
+  `~/.claude/settings.json` are found again by their command
+  (`nebula-remote … rules hook`). The file is rewritten with the user's
+  keys in their order (serde_json's `preserve_order`), or left alone when it
+  isn't plain JSON.
+- **A failing hook must exit 0.** An older `nebula-remote` without `rules`
+  exits 2 on the unknown subcommand, and to Claude Code exit 2 means block:
+  every prompt refused, no turn ever ending. So the command is
+  `[ -x bin ] || exit 0; bin rules hook stop || true`, and the binary prints
+  nothing on stdout but its answer (logging isn't set up for `rules hook`).
+- **"Changed code" is the worktree's content.** The working files are staged
+  into a copy of the index (`GIT_INDEX_FILE`) and `git write-tree` names
+  them. Untracked files count, ignored ones don't, and the real index and
+  HEAD are untouched. A commit or push doesn't move it, so "verify, commit,
+  push, open a PR" is checked once. Copying the index keeps git's stat cache,
+  so only changed files are read.
+- **The report names the code it saw.** It's accepted only if it answers
+  every rule that's on, with a verdict and what was found, and it records
+  the content id. A stop is let through when the turn left the code as it
+  found it, or a report matches the code now and answers every rule as it
+  reads now (a reworded rule asks again). Rule ids aren't reused, so an old
+  report never answers a new rule. Three refusals in a row and the turn ends,
+  marked unchecked, with a `systemMessage` to the user: an agent that can't
+  run the command (no permission in `-p`) isn't kept going for ever.
+- **The agent runs the binary the hook ran.** By name when that's the
+  `~/.local/bin` link, so `Bash(nebula-remote rules report:*)` allows it;
+  else by its path (a build being tried out), allowed by path too.

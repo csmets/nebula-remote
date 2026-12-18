@@ -8,6 +8,7 @@ import { LabelEditor } from "./Filter";
 import { ColorDot } from "./colors";
 import { Confirm, Crumb, Crumbs, Menu, PanelHeader, RenameField, Tabs } from "./panel";
 import { NoteList, openCount, useNotes, type FromNote } from "../notes/Notes";
+import { activeCount, RuleList, useRules } from "../rules/Rules";
 import { IssueList, IssueView, openIssues, useIssues, type FromIssue } from "../issues/Issues";
 import { RefreshButton } from "../pages/PullRequests";
 import { ProjectOverlaps } from "../overlaps/Overlaps";
@@ -154,6 +155,8 @@ export function ProjectPanel({
   const [tab, setTab] = useState<ProjectTab>(openOn !== undefined ? "issues" : lastProjectTab);
   const notes = useNotes(project.id);
   const toDo = openCount(notes);
+  const rules = useRules(project.id);
+  const rulesOn = activeCount(rules);
   // Asked of GitHub only once the tab is opened, then kept fresh there.
   const [issuesSeen, setIssuesSeen] = useState(tab === "issues");
   const issues = useIssues(issuesSeen ? project.id : "");
@@ -242,6 +245,7 @@ export function ProjectPanel({
         options={[
           ["branches", "Branches"],
           ["notes", toDo ? `Notes · ${toDo}` : "Notes"],
+          ["rules", rulesOn ? `Rules · ${rulesOn}` : "Rules"],
           ["issues", issueCount ? `Issues · ${issueCount}` : "Issues"],
         ]}
       />
@@ -272,6 +276,11 @@ export function ProjectPanel({
               openSession={(id) => onSelect({ kind: "agent", id })}
             />
           )}
+          <div className="h-4" />
+        </div>
+      ) : tab === "rules" ? (
+        <div className="flex-1 overflow-y-auto px-4 pt-4">
+          <RuleList state={rules} />
           <div className="h-4" />
         </div>
       ) : tab === "notes" ? (
@@ -323,7 +332,7 @@ export function ProjectPanel({
   );
 }
 
-type ProjectTab = "branches" | "notes" | "issues";
+type ProjectTab = "branches" | "notes" | "rules" | "issues";
 /** The tab a project's panel opens on: the one last picked, so notes stay
  * up while you go from project to project. */
 let lastProjectTab: ProjectTab = "branches";

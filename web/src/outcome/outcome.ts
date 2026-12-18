@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, errorText, type Agent, type PullRequest, type Tree } from "../api";
+import { api, errorText, type Agent, type PullRequest, type RulesOutcome, type Tree } from "../api";
 
 export type CheckKind = "test" | "build" | "lint";
 export type Verdict = "running" | "passed" | "failed" | "unknown";
@@ -44,6 +44,8 @@ export interface Outcome {
   checks: CheckRun[];
   /** Its turn ran none: these are from the last turn that did. */
   checks_earlier: boolean;
+  /** What it found checking its work against the project's rules. */
+  rules: RulesOutcome | null;
   changed: Diffstat | null;
   changed_error: string | null;
   pr: OutcomePr | null;

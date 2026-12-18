@@ -4,6 +4,7 @@ import { ago, api, errorText, projectsByActivity, setProjectMuted, type Agent, t
 import { field } from "../components/form";
 import { BellIcon, Button, Card, Header, IssueIcon, NotesIcon, PullRequestIcon, StatusDot, useNow } from "../components/ui";
 import { openCount, useNotes } from "../notes/Notes";
+import { RulesLink } from "../rules/Rules";
 import { useLive } from "../tree";
 
 function agentsIn(tree: Tree, worktree: string) {
@@ -93,6 +94,7 @@ export function ProjectPage() {
         </div>
         {adding && <NewWorktree projectId={id} onDone={() => setAdding(false)} />}
         <NotesCard projectId={id} />
+        <RulesLink projectId={id} />
         <Link to={`/issues?project=${id}`} className="flex items-center gap-3 rounded-xl border border-line bg-surface p-3 active:bg-surface-2">
           <IssueIcon className="size-5 shrink-0 text-muted" />
           <span className="flex-1 text-sm font-medium">Open issues</span>
