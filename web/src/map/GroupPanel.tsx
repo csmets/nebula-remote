@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ago, api, errorText, type Agent, type Group, type Project, type Tree } from "../api";
+import { ago, api, apiPath, errorText, type Agent, type Group, type Project, type Tree } from "../api";
 import { field, Label } from "../components/form";
 import { tint } from "./colors";
 import { useNow } from "../components/ui";
@@ -199,7 +199,7 @@ export function GroupPanel({
 
   // Looking at its answer reads it, as it would in nebula.
   useEffect(() => {
-    if (tab === "orchestrator" && orchestrator?.unseen) api(`/api/agents/${orchestrator.id}/seen`, { method: "POST" }).catch(() => {});
+    if (tab === "orchestrator" && orchestrator?.unseen) api(apiPath`/api/agents/${orchestrator.id}/seen`, { method: "POST" }).catch(() => {});
   }, [tab, orchestrator?.unseen, orchestrator?.id]);
 
   return (
@@ -208,7 +208,7 @@ export function GroupPanel({
         lead={<Lead group={group} />}
         title={
           renaming ? (
-            <RenameField initial={group.name} onSave={(name) => api(`/api/groups/${group.id}`, { body: { name } })} onDone={() => setRenaming(false)} />
+            <RenameField initial={group.name} onSave={(name) => api(apiPath`/api/groups/${group.id}`, { body: { name } })} onDone={() => setRenaming(false)} />
           ) : (
             group.name
           )
@@ -266,7 +266,7 @@ export function GroupPanel({
           }
           yes={task ? "End task" : "Delete group"}
           onYes={async () => {
-            await api(`/api/groups/${group.id}/delete`, { method: "POST" });
+            await api(apiPath`/api/groups/${group.id}/delete`, { method: "POST" });
             onClose();
           }}
           onCancel={() => setAsking(null)}
@@ -279,7 +279,7 @@ export function GroupPanel({
           detail={`Its CLI is killed and started again, resuming the same conversation. It picks up ${noun} changes on a fresh start.`}
           yes="Restart"
           onYes={async () => {
-            await api(`/api/agents/${orchestrator.id}/restart`, { method: "POST" });
+            await api(apiPath`/api/agents/${orchestrator.id}/restart`, { method: "POST" });
             setAsking(null);
           }}
           onCancel={() => setAsking(null)}
@@ -355,7 +355,7 @@ function StartOrchestrator({ group }: { group: Group }) {
     setBusy(true);
     setError(null);
     try {
-      await api(`/api/groups/${group.id}/orchestrator`, { method: "POST" });
+      await api(apiPath`/api/groups/${group.id}/orchestrator`, { method: "POST" });
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -413,11 +413,11 @@ function ProjectsTab({
 
   const setProjects = (projects: string[]) => {
     onError(null);
-    api(`/api/groups/${group.id}`, { body: { projects } }).catch((e) => onError(errorText(e)));
+    api(apiPath`/api/groups/${group.id}`, { body: { projects } }).catch((e) => onError(errorText(e)));
   };
   const setWorker = (session: string, track: boolean) => {
     onError(null);
-    api(`/api/groups/${group.id}/workers`, { body: { session, track } }).catch((e) => onError(errorText(e)));
+    api(apiPath`/api/groups/${group.id}/workers`, { body: { session, track } }).catch((e) => onError(errorText(e)));
   };
 
   return (

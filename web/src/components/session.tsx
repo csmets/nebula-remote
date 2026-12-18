@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, useNavigate } from "react-router";
-import { api, errorText, placeOf, type Agent } from "../api";
+import { api, apiPath, errorText, placeOf, type Agent } from "../api";
 import { codeUrl } from "../code/url";
 import { issueNumber } from "../issues/Issues";
 import { useLive } from "../tree";
@@ -71,12 +71,12 @@ export function SessionMenu({ agent }: { agent: Agent }) {
     return () => document.removeEventListener("pointerdown", close);
   }, [open]);
 
-  const act = (path: string, confirmText?: string, body?: unknown, after?: () => void) => async () => {
+  const act = (path: "keys" | "restart" | "archive", confirmText?: string, body?: unknown, after?: () => void) => async () => {
     if (confirmText && !confirm(confirmText)) return;
     setOpen(false);
     setError(null);
     try {
-      await api(`/api/agents/${agent.id}/${path}`, { method: "POST", body });
+      await api(apiPath`/api/agents/${agent.id}/${path}`, { method: "POST", body });
       after?.();
     } catch (e) {
       setError(errorText(e));

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { api, errorText, type Tree } from "../api";
+import { api, apiPath, errorText, type Tree } from "../api";
 import { Popover } from "./panel";
 
 /** The colors to pick from by name: the same list `nebula-remote color`
@@ -27,7 +27,7 @@ export const colorName = (hex: string) => PALETTE.find((p) => p.hex === hex.toLo
 export const tint = (hex: string, percent: number) => `color-mix(in srgb, ${hex} ${percent}%, transparent)`;
 
 export function setWorktreeColor(worktreeId: string, color: string | null) {
-  return api(`/api/worktrees/${worktreeId}/color`, { body: { color } });
+  return api(apiPath`/api/worktrees/${worktreeId}/color`, { body: { color } });
 }
 
 /** A worktree's color as a dot; nothing when it has none. */

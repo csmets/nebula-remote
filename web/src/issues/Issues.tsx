@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
-import { ago, api, errorText, projectsByActivity, type Agent, type Issue, type IssueDetail, type IssueList as Listed, type Tree } from "../api";
+import { ago, api, apiPath, errorText, projectsByActivity, type Agent, type Issue, type IssueDetail, type IssueList as Listed, type Tree } from "../api";
 import { field, Segmented } from "../components/form";
 import { Header, StatusDot, useNow } from "../components/ui";
 import { Badge, Description, GitHubText, RefreshButton, since } from "../pages/PullRequests";
@@ -84,7 +84,7 @@ export function useIssues(projectId: string): IssuesState {
       if (!projectId) return;
       setBusy(true);
       try {
-        const fresh = await api<Listed>(`/api/projects/${projectId}/issues`);
+        const fresh = await api<Listed>(apiPath`/api/projects/${projectId}/issues`);
         lists.set(projectId, fresh);
         if (!live()) return;
         setList(fresh);
@@ -287,7 +287,7 @@ export function IssueView({
     let live = true;
     setDetail(details.get(key) ?? null);
     setError(null);
-    api<IssueDetail>(`/api/projects/${projectId}/issues/${number}`).then(
+    api<IssueDetail>(apiPath`/api/projects/${projectId}/issues/${number}`).then(
       (d) => {
         details.set(key, d);
         if (live) setDetail(d);
@@ -300,7 +300,7 @@ export function IssueView({
   }, [projectId, number, key]);
 
   const agents = issue ? sessionsFor(tree, issue.url) : [];
-  const image = (src: string) => `/api/projects/${projectId}/issues/${number}/image?src=${encodeURIComponent(src)}`;
+  const image = (src: string) => `${apiPath`/api/projects/${projectId}/issues/${number}/image`}?src=${encodeURIComponent(src)}`;
   const closed = detail?.state === "closed";
 
   if (!issue) return error ? <p className="rounded-lg bg-red/10 p-3 text-sm text-red">{error}</p> : <p className="py-8 text-center text-sm text-muted">Asking GitHub…</p>;

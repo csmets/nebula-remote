@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type FileDiff } from "../api";
+import { api, apiPath, type FileDiff } from "../api";
 import { extOf } from "./files";
 
 /** A note on some lines of a file, for the agent to act on. */
@@ -79,7 +79,7 @@ export function useReview(worktreeId: string | undefined) {
     if (timer.current !== null) return; // a save is on its way: ours is newer
     if (!worktreeId) return setLoaded(true);
     try {
-      const next = normalize(await api(`/api/worktrees/${worktreeId}/review`));
+      const next = normalize(await api(apiPath`/api/worktrees/${worktreeId}/review`));
       latest.current = next;
       setReview(next);
     } catch {
@@ -105,7 +105,7 @@ export function useReview(worktreeId: string | undefined) {
     const r = latest.current;
     if (!worktreeId) return;
     try {
-      await api(`/api/worktrees/${worktreeId}/review`, { method: "PUT", body: stored(r) });
+      await api(apiPath`/api/worktrees/${worktreeId}/review`, { method: "PUT", body: stored(r) });
       setError(null);
     } catch (e) {
       setError(`Couldn't save the review: ${e instanceof Error ? e.message : String(e)}`);
@@ -132,7 +132,7 @@ export function useReview(worktreeId: string | undefined) {
       timer.current = null;
       if (!worktreeId) return;
       const r = latest.current;
-      fetch(`/api/worktrees/${worktreeId}/review`, {
+      fetch(apiPath`/api/worktrees/${worktreeId}/review`, {
         method: "PUT",
         keepalive: true,
         credentials: "same-origin",

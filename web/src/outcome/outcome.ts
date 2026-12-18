@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, errorText, type Agent, type PullRequest, type RulesOutcome, type Tree } from "../api";
+import { api, apiPath, errorText, type Agent, type PullRequest, type RulesOutcome, type Tree } from "../api";
 
 export type CheckKind = "test" | "build" | "lint";
 export type Verdict = "running" | "passed" | "failed" | "unknown";
@@ -69,7 +69,7 @@ export function useOutcome(agent: Pick<Agent, "id" | "status" | "status_changed_
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
     try {
-      const o = await api<Outcome>(`/api/agents/${id}/outcome`);
+      const o = await api<Outcome>(apiPath`/api/agents/${id}/outcome`);
       seen.set(id, o);
       setOutcome(o);
       setError(null);

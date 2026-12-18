@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode, type TouchEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
-import { api, ApiError, errorText, type Agent, type FileDiff, type PrDetail, type Tree, type WorktreeCheck } from "../api";
+import { api, apiPath, ApiError, errorText, type Agent, type FileDiff, type PrDetail, type Tree, type WorktreeCheck } from "../api";
 import { Header, StatusDot, useNow } from "../components/ui";
 import { DeleteConfirm } from "../pages/Projects";
 import { Badge, Description, RefreshButton, since } from "../pages/PullRequests";
@@ -443,14 +443,14 @@ function DecisionCard({
 
   useEffect(() => {
     let live = true;
-    api<PrDetail>(`/api/projects/${d.project_id}/prs/${d.number}`).then(
+    api<PrDetail>(apiPath`/api/projects/${d.project_id}/prs/${d.number}`).then(
       (x) => {
         details.set(key, x);
         if (live) setDetail(x);
       },
       () => {},
     );
-    api<FileDiff[]>(`/api/projects/${d.project_id}/prs/${d.number}/diff`).then(
+    api<FileDiff[]>(apiPath`/api/projects/${d.project_id}/prs/${d.number}/diff`).then(
       (x) => {
         diffs.set(key, x);
         if (live) setFiles(x);
@@ -530,7 +530,7 @@ function DecisionCard({
         <Files files={files} total={d.changed_files} href={prHref} />
 
         {detail?.body.trim() && (
-          <Description body={detail.body} image={(src) => `/api/projects/${d.project_id}/prs/${d.number}/image?src=${encodeURIComponent(src)}`} />
+          <Description body={detail.body} image={(src) => `${apiPath`/api/projects/${d.project_id}/prs/${d.number}/image`}?src=${encodeURIComponent(src)}`} />
         )}
       </article>
 
@@ -711,7 +711,7 @@ function KeepSheet({ d, sessions, onCancel, onDone }: { d: Decision; sessions: n
     setBusy(true);
     setError(null);
     try {
-      onDone(await api<Done>(`/api/decisions/${d.project_id}/${d.number}/keep`, { body: { head_sha: d.head_sha } }));
+      onDone(await api<Done>(apiPath`/api/decisions/${d.project_id}/${d.number}/keep`, { body: { head_sha: d.head_sha } }));
     } catch (e) {
       setError(errorText(e));
       setBusy(false);
@@ -741,7 +741,7 @@ function CutSheet({ d, sessions, onCancel, onDone }: { d: Decision; sessions: nu
     setBusy(true);
     setError(null);
     try {
-      onDone(await api<Done>(`/api/decisions/${d.project_id}/${d.number}/cut`, { body: { head_sha: d.head_sha, reason } }));
+      onDone(await api<Done>(apiPath`/api/decisions/${d.project_id}/${d.number}/cut`, { body: { head_sha: d.head_sha, reason } }));
     } catch (e) {
       setError(errorText(e));
       setBusy(false);
@@ -790,7 +790,7 @@ function TuneSheet({
     setBusy(true);
     setError(null);
     try {
-      await api(`/api/decisions/${d.project_id}/${d.number}/tune`, { body: { text, agent: to || null, dismiss } });
+      await api(apiPath`/api/decisions/${d.project_id}/${d.number}/tune`, { body: { text, agent: to || null, dismiss } });
       onSent(agent?.name ?? "its session");
     } catch (e) {
       setAsking(e instanceof ApiError && e.status === 409 && e.message.includes("question is open"));
@@ -851,7 +851,7 @@ function OutcomeCard({ outcome, more, onNext, fromMap }: { outcome: Outcome; mor
     setDeleting(true);
     setError(null);
     try {
-      await api(`/api/worktrees/${cleanup.worktree_id}/delete`, { body: { force } });
+      await api(apiPath`/api/worktrees/${cleanup.worktree_id}/delete`, { body: { force } });
       setDeleted(true);
     } catch (e) {
       setError(errorText(e));

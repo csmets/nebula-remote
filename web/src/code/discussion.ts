@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError, errorText } from "../api";
+import { api, apiPath, ApiError, errorText } from "../api";
 
 export type Severity = "high" | "medium" | "low" | "nit" | "question";
 
@@ -94,11 +94,9 @@ export function useDiscussion(worktreeId: string, target: () => string | undefin
   const [discussion, setDiscussion] = useState<Discussion>({ threads: [], version: 0 });
   const [error, setError] = useState<string | null>(null);
   const version = useRef(-1);
-  const base = `/api/worktrees/${worktreeId}/discussion`;
-
   const pull = useCallback(async () => {
     try {
-      const d = await api<Discussion>(base);
+      const d = await api<Discussion>(apiPath`/api/worktrees/${worktreeId}/discussion`);
       setError(null);
       if (d.version === version.current) return;
       version.current = d.version;
@@ -106,7 +104,7 @@ export function useDiscussion(worktreeId: string, target: () => string | undefin
     } catch (e) {
       setError(errorText(e));
     }
-  }, [base]);
+  }, [worktreeId]);
 
   useEffect(() => {
     version.current = -1;
@@ -138,28 +136,40 @@ export function useDiscussion(worktreeId: string, target: () => string | undefin
 
   const reply = useCallback(
     (thread: string, body: string, dismiss = false) =>
-      act(() => api(`${base}/${thread}/reply`, { body: { body, dismiss, agent: target() } })),
-    [act, base, target],
+      act(() => api(apiPath`/api/worktrees/${worktreeId}/discussion/${thread}/reply`, { body: { body, dismiss, agent: target() } })),
+    [act, worktreeId, target],
   );
   const ask = useCallback(
     (at: { path: string; start: number; end: number; quote: string }, body: string, dismiss = false) =>
-      act(() => api(base, { body: { ...at, body, dismiss, agent: target() } })),
-    [act, base, target],
+      act(() => api(apiPath`/api/worktrees/${worktreeId}/discussion`, { body: { ...at, body, dismiss, agent: target() } })),
+    [act, worktreeId, target],
   );
-  const resolve = useCallback((thread: string, resolved: boolean) => act(() => api(`${base}/${thread}/resolve`, { body: { resolved } })), [act, base]);
-  const remove = useCallback((thread: string) => act(() => api(`${base}/${thread}/delete`, { body: {} })), [act, base]);
+  const resolve = useCallback(
+    (thread: string, resolved: boolean) =>
+      act(() => api(apiPath`/api/worktrees/${worktreeId}/discussion/${thread}/resolve`, { body: { resolved } })),
+    [act, worktreeId],
+  );
+  const remove = useCallback(
+    (thread: string) =>
+      act(() => api(apiPath`/api/worktrees/${worktreeId}/discussion/${thread}/delete`, { body: {} })),
+    [act, worktreeId],
+  );
   /** Starts a session in the worktree to fix it; answers the session's id. */
   const fix = useCallback(
     async (thread: string, note: string) => {
       let agent = "";
       await act(async () => {
-        agent = (await api<{ agent_id: string }>(`${base}/${thread}/fix`, { body: { note } })).agent_id;
+        agent = (await api<{ agent_id: string }>(apiPath`/api/worktrees/${worktreeId}/discussion/${thread}/fix`, { body: { note } })).agent_id;
       });
       return agent;
     },
-    [act, base],
+    [act, worktreeId],
   );
-  const clear = useCallback((resolvedOnly: boolean) => act(() => api(`${base}/clear`, { body: { resolved_only: resolvedOnly } })), [act, base]);
+  const clear = useCallback(
+    (resolvedOnly: boolean) =>
+      act(() => api(apiPath`/api/worktrees/${worktreeId}/discussion/clear`, { body: { resolved_only: resolvedOnly } })),
+    [act, worktreeId],
+  );
 
   return { threads: discussion.threads, error, reply, ask, resolve, remove, fix, clear, refresh: pull };
 }

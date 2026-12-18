@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { api, errorText, type Shell, type Tree, type Worktree } from "../api";
+import { api, apiPath, errorText, type Shell, type Tree, type Worktree } from "../api";
 import { Plus } from "./Actions";
 import { Confirm, Menu, RenameField } from "./panel";
 
@@ -13,7 +13,7 @@ export function shellsIn(tree: Tree, worktreeId: string): Shell[] {
 
 /** Opens a shell in a checkout; it shows in nebula too. */
 export async function openShell(worktreeId: string): Promise<string> {
-  const made = await api<{ id: string }>(`/api/worktrees/${worktreeId}/terminals`, { method: "POST" });
+  const made = await api<{ id: string }>(apiPath`/api/worktrees/${worktreeId}/terminals`, { method: "POST" });
   return made.id;
 }
 
@@ -118,7 +118,7 @@ export function ShellsPane({ tree, worktree, start = false }: { tree: Tree; work
         <div className="shrink-0 border-b border-line px-4 py-2">
           <RenameField
             initial={current.name}
-            onSave={(name) => api(`/api/terminals/${current.id}/rename`, { body: { name } })}
+            onSave={(name) => api(apiPath`/api/terminals/${current.id}/rename`, { body: { name } })}
             onDone={() => setMode(null)}
           />
         </div>
@@ -129,7 +129,7 @@ export function ShellsPane({ tree, worktree, start = false }: { tree: Tree; work
           detail={current.alive ? "Whatever it's running is killed. It closes in nebula too." : "It closes in nebula too."}
           yes="Close"
           onYes={async () => {
-            await api(`/api/terminals/${current.id}/close`, { method: "POST" });
+            await api(apiPath`/api/terminals/${current.id}/close`, { method: "POST" });
             setPicked(null);
             setMode(null);
           }}
@@ -145,7 +145,7 @@ export function ShellsPane({ tree, worktree, start = false }: { tree: Tree; work
         <Suspense fallback={<p className="py-8 text-center text-sm text-muted">Loading…</p>}>
           <TerminalPane
             key={current.id}
-            src={`/api/terminals/${current.id}/terminal`}
+            src={apiPath`/api/terminals/${current.id}/terminal`}
             fitTo="panel"
             fitPref="term:fit:shell"
             fitByDefault

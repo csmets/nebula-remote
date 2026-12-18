@@ -451,6 +451,23 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * An API path with every value put into it escaped, so that no id can change
+ * which endpoint a request reaches: apiPath`/api/agents/${id}/archive`. A `/`,
+ * `?`, `#` or `%` in a value is escaped, and a value that's empty, `.` or `..`
+ * (which a URL drops or resolves away) throws. A query goes on after, its
+ * values escaped with encodeURIComponent.
+ */
+export function apiPath(parts: TemplateStringsArray, ...values: (string | number)[]): string {
+  let path = parts[0];
+  values.forEach((value, i) => {
+    const text = String(value);
+    if (text === "" || text === "." || text === "..") throw new Error(`Not a valid id: ${JSON.stringify(text)}`);
+    path += encodeURIComponent(text) + parts[i + 1];
+  });
+  return path;
+}
+
 export async function api<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
   const res = await fetch(path, {
     method: init?.method ?? (init?.body === undefined ? "GET" : "POST"),

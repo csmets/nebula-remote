@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, ApiError, errorText, type Agent } from "../api";
+import { api, apiPath, ApiError, errorText, type Agent } from "../api";
 
 function draftKey(id: string) {
   return `draft:${id}`;
@@ -48,7 +48,7 @@ export function Composer({
     setBusy(true);
     setError(null);
     try {
-      await api(`/api/agents/${agent.id}/send`, { body: { text, dismiss: Boolean(dismiss) } });
+      await api(apiPath`/api/agents/${agent.id}/send`, { body: { text, dismiss: Boolean(dismiss) } });
       edit("");
       onSent();
     } catch (e) {
@@ -58,7 +58,7 @@ export function Composer({
     }
   };
 
-  const stop = () => api(`/api/agents/${agent.id}/keys`, { body: { data: "\u001b" } }).catch((e) => setError(errorText(e)));
+  const stop = () => api(apiPath`/api/agents/${agent.id}/keys`, { body: { data: "\u001b" } }).catch((e) => setError(errorText(e)));
 
   const placeholder = !agent.alive
     ? "Message — wakes the session"

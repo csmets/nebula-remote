@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ago, api, errorText, type Agent, type ArchivedAgent, type Tree } from "../api";
+import { ago, api, apiPath, errorText, type Agent, type ArchivedAgent, type Tree } from "../api";
 import { useNow } from "../components/ui";
 
 /** Sessions that are done with: not mid-turn, not waiting on you, and not a
@@ -9,13 +9,13 @@ export const archivable = (agents: Agent[]) =>
 
 /** Archives each; throws once all were tried if any failed. */
 export async function archiveAll(ids: string[]) {
-  const results = await Promise.allSettled(ids.map((id) => api(`/api/agents/${id}/archive`, { method: "POST" })));
+  const results = await Promise.allSettled(ids.map((id) => api(apiPath`/api/agents/${id}/archive`, { method: "POST" })));
   const failed = results.filter((r) => r.status === "rejected");
   if (failed.length) throw new Error(`${failed.length} of ${ids.length} didn't archive: ${errorText((failed[0] as PromiseRejectedResult).reason)}`);
 }
 
 export async function restoreAll(ids: string[]) {
-  await Promise.allSettled(ids.map((id) => api(`/api/agents/${id}/unarchive`, { method: "POST" })));
+  await Promise.allSettled(ids.map((id) => api(apiPath`/api/agents/${id}/unarchive`, { method: "POST" })));
 }
 
 export const archivedIn = (tree: Tree, worktreeIds: string[]) => tree.archived.filter((a) => worktreeIds.includes(a.worktree_id));
@@ -89,7 +89,7 @@ function ArchivedRow({
   const run = async (what: "restore" | "delete") => {
     setBusy(what);
     try {
-      await api(`/api/agents/${agent.id}/${what === "restore" ? "unarchive" : "delete"}`, { method: "POST" });
+      await api(apiPath`/api/agents/${agent.id}/${what === "restore" ? "unarchive" : "delete"}`, { method: "POST" });
       if (what === "restore") onRestored(agent.id);
     } catch (e) {
       onError(errorText(e));
