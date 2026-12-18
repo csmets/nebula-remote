@@ -296,12 +296,17 @@ function Tools({ tools, waiting }: { tools: ToolItem[]; waiting: boolean }) {
   );
 }
 
-/** The options an answer picked: the whole answer, or for several picks each comma-joined part. */
-function picked(q: Question) {
-  if (!q.answer) return new Set<string>();
+/** The options an answer picked — the whole answer, or for several picks
+ * each comma-joined part — and what was typed in besides. */
+function picked(q: Question): { chosen: Set<string>; typed: string | null } {
+  if (!q.answer) return { chosen: new Set(), typed: null };
   const labels = q.options.map((o) => o.label);
-  if (labels.includes(q.answer)) return new Set([q.answer]);
-  return new Set(q.multi_select ? q.answer.split(", ").filter((a) => labels.includes(a)) : []);
+  if (labels.includes(q.answer)) return { chosen: new Set([q.answer]), typed: null };
+  if (!q.multi_select) return { chosen: new Set(), typed: q.answer };
+  const parts = q.answer.split(", ");
+  // Typed text may hold ", " itself: whatever isn't an option, kept whole.
+  const rest = parts.filter((a) => !labels.includes(a)).join(", ");
+  return { chosen: new Set(parts.filter((a) => labels.includes(a))), typed: rest || null };
 }
 
 function QuestionCard({ questions, answered, waiting }: { questions: Question[]; answered: boolean; waiting: boolean }) {
@@ -313,12 +318,13 @@ function QuestionCard({ questions, answered, waiting }: { questions: Question[];
         {open ? "Question for you" : dismissed ? "Question dismissed" : answered ? "Answered" : "Question"}
       </div>
       {questions.map((q, i) => {
-        const chosen = picked(q);
-        // An answer that isn't one of the options was typed in.
-        const typed = q.answer && chosen.size === 0 ? q.answer : null;
+        const { chosen, typed } = picked(q);
         return (
           <div key={i} className="mt-2">
-            <div className="font-medium">{q.question}</div>
+            <div className="font-medium">
+              {q.question}
+              {q.multi_select && <span className="ml-1.5 text-xs font-normal text-muted">· pick any</span>}
+            </div>
             <ol className="mt-1.5 space-y-1">
               {q.options.map((o, j) => {
                 const hit = chosen.has(o.label);
