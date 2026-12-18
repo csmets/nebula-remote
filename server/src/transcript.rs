@@ -69,6 +69,32 @@ struct Parsed {
     checks: Vec<Run>,
     /// tool_use id → its runs in `checks`, until their verdict is in.
     open_checks: HashMap<String, Vec<usize>>,
+    /// Shell commands sent to the background, in the order they started.
+    shells: Vec<BackgroundShell>,
+    /// Bash tool_use id → (command, description), until its result says
+    /// whether it went to the background.
+    bash_calls: HashMap<String, (String, Option<String>)>,
+    /// TaskStop / KillShell tool_use id → the task it stops.
+    stops: HashMap<String, String>,
+}
+
+/// A shell command Claude runs in the background (`run_in_background`, or
+/// moved there), whose output Claude writes to a file as it goes.
+#[derive(Debug, Clone)]
+pub struct BackgroundShell {
+    /// Claude's task id for it (`b4wvhtopi`).
+    pub task_id: String,
+    /// The command's first line.
+    pub command: String,
+    /// What Claude said it's for, if it said.
+    pub description: Option<String>,
+    pub started_at: Option<String>,
+    /// Where Claude writes its output, as the transcript records it: only
+    /// read after `shells::output_file` checks it.
+    pub output: PathBuf,
+    /// The transcript says it ended (a notification, or Claude stopped it).
+    /// One still open may have died without a word: `shells` checks.
+    pub ended: bool,
 }
 
 #[derive(Default)]
@@ -86,6 +112,26 @@ pub struct Conversation {
 impl Transcripts {
     /// The tail of a session's conversation; None when no transcript exists.
     pub fn read(&self, session_id: &str) -> Option<Conversation> {
+        self.caught_up(session_id, |entry| {
+            let start = entry.items.len().saturating_sub(MAX_ITEMS);
+        let checks = entry
+            .checks
+            .iter()
+            .filter(|run| run.item >= start)
+            .map(|run| Run { item: run.item - start, ..run.clone() })
+            .collect();
+        Conversation { items: entry.items[start..].to_vec(), truncated: start > 0, checks }
+        })
+    }
+
+    /// Every shell the session sent to the background, ended ones too;
+    /// None when no transcript exists.
+    pub fn shells(&self, session_id: &str) -> Option<Vec<BackgroundShell>> {
+        self.caught_up(session_id, |entry| entry.shells.clone())
+    }
+
+    /// `f` on a session's transcript, read up to its end.
+    fn caught_up<T>(&self, session_id: &str, f: impl FnOnce(&Parsed) -> T) -> Option<T> {
         let mut parsed = self.parsed.lock();
         let entry = match parsed.get_mut(session_id) {
             Some(entry) if entry.path.exists() => entry,
@@ -98,14 +144,7 @@ impl Transcripts {
         if let Err(e) = entry.catch_up() {
             tracing::warn!(error = %e, session_id, "reading transcript failed");
         }
-        let start = entry.items.len().saturating_sub(MAX_ITEMS);
-        let checks = entry
-            .checks
-            .iter()
-            .filter(|run| run.item >= start)
-            .map(|run| Run { item: run.item - start, ..run.clone() })
-            .collect();
-        Some(Conversation { items: entry.items[start..].to_vec(), truncated: start > 0, checks })
+        Some(f(entry))
     }
 
     /// One line for a notification: an open question or permission request
@@ -177,6 +216,10 @@ impl Parsed {
     fn ingest(&mut self, line: &[u8]) {
         // Most lines are request blobs and bookkeeping; skip them unparsed.
         let Ok(text) = std::str::from_utf8(line) else { return };
+        if text.contains("<task-notification>") && text.contains(r#""type":"attachment""#) {
+            self.queued_notification(text);
+            return;
+        }
         if !text.contains(r#""type":"user""#) && !text.contains(r#""type":"assistant""#) {
             return;
         }
@@ -235,6 +278,7 @@ impl Parsed {
         }
         if text.starts_with("<task-notification>") {
             self.settle_background_check(text);
+            self.end_shells(text);
             let summary = tag(text, "summary").unwrap_or("Background task finished");
             self.items.push(Item::System { text: summary.to_string(), at });
             return;
@@ -269,6 +313,17 @@ impl Parsed {
         } else {
             if name == "Bash" {
                 self.open_check(&id, &input, at.clone());
+                let field = |key: &str| input.get(key).and_then(Value::as_str);
+                if let Some(command) = field("command") {
+                    let description = field("description").map(|d| clip(d, 200));
+                    self.bash_calls.insert(id.clone(), (clip(command.lines().next().unwrap_or(""), 200), description));
+                }
+            }
+            if name == "TaskStop" || name == "KillShell" {
+                let task = ["task_id", "shell_id", "id"].iter().find_map(|k| input.get(*k).and_then(Value::as_str));
+                if let Some(task) = task {
+                    self.stops.insert(id.clone(), task.to_string());
+                }
             }
             let summary = tool_summary(&name, &input);
             Item::Tool { id: id.clone(), name, summary, state: ToolState::Pending, at }
@@ -282,8 +337,9 @@ impl Parsed {
     /// question text.
     fn settle(&mut self, result: &Value, details: Option<&Value>) {
         let Some(id) = result.get("tool_use_id").and_then(Value::as_str) else { return };
-        let Some(&i) = self.tools.get(id) else { return };
         let failed = result.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+        self.settle_shell(id, failed, details);
+        let Some(&i) = self.tools.get(id) else { return };
         match &mut self.items[i] {
             Item::Tool { state, .. } => *state = if failed { ToolState::Error } else { ToolState::Ok },
             Item::Question { answered, questions, .. } => {
@@ -354,6 +410,67 @@ impl Parsed {
         );
         for i in runs {
             self.checks[i].verdict = verdict;
+        }
+    }
+}
+
+impl Parsed {
+    /// A Bash call's result: if it went to the background, a shell starts;
+    /// a TaskStop that worked ends one.
+    fn settle_shell(&mut self, id: &str, failed: bool, details: Option<&Value>) {
+        if let Some(task) = self.stops.remove(id) {
+            if !failed {
+                self.shells.iter_mut().filter(|s| s.task_id == task).for_each(|s| s.ended = true);
+            }
+            return;
+        }
+        let Some((command, description)) = self.bash_calls.remove(id) else { return };
+        let field = |key: &str| details.and_then(|d| d.get(key)).and_then(Value::as_str);
+        let (Some(task_id), Some(output)) = (field("backgroundTaskId"), field("backgroundOutputPath")) else { return };
+        if failed || task_id.is_empty() {
+            return;
+        }
+        let started_at = self.items.get(self.tools.get(id).copied().unwrap_or(usize::MAX)).and_then(|item| match item {
+            Item::Tool { at, .. } => at.clone(),
+            _ => None,
+        });
+        self.shells.push(BackgroundShell {
+            task_id: task_id.to_string(),
+            command,
+            description,
+            started_at,
+            output: PathBuf::from(output),
+            ended: false,
+        });
+    }
+
+    /// A task notification that arrived mid-turn: Claude records it as a
+    /// queued command attachment instead of a user message. It ends shells
+    /// and settles checks all the same; the chat shows it once Claude reads it.
+    fn queued_notification(&mut self, text: &str) {
+        let Ok(entry) = serde_json::from_str::<Value>(text) else { return };
+        if entry.get("type").and_then(Value::as_str) != Some("attachment")
+            || entry.get("isSidechain").and_then(Value::as_bool) == Some(true)
+        {
+            return;
+        }
+        let Some(prompt) = entry.pointer("/attachment/prompt").and_then(Value::as_str) else { return };
+        if prompt.trim_start().starts_with("<task-notification>") {
+            self.settle_background_check(prompt);
+            self.end_shells(prompt);
+        }
+    }
+
+    /// A task notification names the tasks that ended (several, when
+    /// Claude sums up the ones a previous run left behind).
+    fn end_shells(&mut self, text: &str) {
+        let mut rest = text;
+        while let Some(start) = rest.find("<task-id>") {
+            rest = &rest[start..];
+            if let Some(task) = tag(rest, "task-id") {
+                self.shells.iter_mut().filter(|s| s.task_id == task).for_each(|s| s.ended = true);
+            }
+            rest = &rest["<task-id>".len()..];
         }
     }
 }
@@ -483,6 +600,39 @@ mod tests {
         let runs: Vec<(&str, Verdict, usize)> = p.checks.iter().map(|r| (r.label.as_str(), r.verdict, r.item)).collect();
         assert_eq!(runs, [("cargo test", Verdict::Failed, 0), ("npm run build", Verdict::Passed, 2)]);
         assert!(p.open_checks.is_empty());
+    }
+
+    #[test]
+    fn tracks_shells_sent_to_the_background() {
+        let mut p = Parsed::default();
+        for line in [
+            r#"{"type":"assistant","timestamp":"T1","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"npm run dev\nmore","description":"Start the dev server","run_in_background":true}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"Command running in background with ID: b1."}]},"toolUseResult":{"stdout":"","backgroundTaskId":"b1","backgroundOutputPath":"/tmp/claude-1000/x/s/tasks/b1.output"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"sleep 100","run_in_background":true}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"Command running in background with ID: b2."}]},"toolUseResult":{"backgroundTaskId":"b2","backgroundOutputPath":"/tmp/claude-1000/x/s/tasks/b2.output"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t3","name":"Bash","input":{"command":"ls"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t3","content":"a b"}]},"toolUseResult":{"stdout":"a b"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t4","name":"Bash","input":{"command":"cargo build","run_in_background":true}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t4","content":"Command running in background with ID: b3."}]},"toolUseResult":{"backgroundTaskId":"b3","backgroundOutputPath":"/tmp/claude-1000/x/s/tasks/b3.output"}}"#,
+            r#"{"type":"user","message":{"content":"<task-notification>\n<task-id>b2</task-id>\n<status>completed</status>\n<summary>done</summary>\n</task-notification>"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t5","name":"TaskStop","input":{"task_id":"b3"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t5","content":"stopped"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t6","name":"Bash","input":{"command":"cargo test","run_in_background":true}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t6","content":"Command running in background with ID: b4."}]},"toolUseResult":{"backgroundTaskId":"b4","backgroundOutputPath":"/tmp/claude-1000/x/s/tasks/b4.output"}}"#,
+            r#"{"type":"attachment","isSidechain":false,"attachment":{"type":"queued_command","prompt":"<task-notification>\n<task-id>b4</task-id>\n<tool-use-id>t6</tool-use-id>\n<status>completed</status>\n<summary>Background command \"Run tests\" completed (exit code 0)","commandMode":"task-notification"}}"#,
+        ] {
+            p.ingest(line.as_bytes());
+        }
+        let shells: Vec<(&str, &str, bool)> = p.shells.iter().map(|s| (s.task_id.as_str(), s.command.as_str(), s.ended)).collect();
+        assert_eq!(
+            shells,
+            [("b1", "npm run dev", false), ("b2", "sleep 100", true), ("b3", "cargo build", true), ("b4", "cargo test", true)]
+        );
+        // Ended mid-turn, its check settles too.
+        assert_eq!(p.checks.last().map(|r| r.verdict), Some(Verdict::Passed));
+        assert_eq!(p.shells[0].description.as_deref(), Some("Start the dev server"));
+        assert_eq!(p.shells[0].started_at.as_deref(), Some("T1"));
+        assert!(p.bash_calls.is_empty() && p.stops.is_empty());
     }
 
     #[test]

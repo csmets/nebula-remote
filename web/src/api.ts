@@ -647,3 +647,20 @@ export function ago(ms: number, now = Date.now()) {
   if (h < 24) return `${h}h`;
   return `${Math.round(h / 24)}d`;
 }
+
+/** A shell a Claude session left running in the background. */
+export interface BackgroundShell {
+  id: string;
+  command: string;
+  description: string | null;
+  started_at: string | null;
+}
+
+/** What a background shell printed since `next` was last handed out. */
+export interface ShellOutput {
+  text: string;
+  next: number;
+  /** Start over: this is its tail, not what follows what was shown. */
+  reset: boolean;
+  running: boolean;
+}

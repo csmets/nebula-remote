@@ -9,7 +9,8 @@ import { useLive } from "../tree";
 
 type Link = "connecting" | "live" | "dead" | "exited" | "closed";
 
-const FONT = 'ui-monospace, "Droid Sans Mono", "DejaVu Sans Mono", Menlo, monospace';
+export const FONT = 'ui-monospace, "Droid Sans Mono", "DejaVu Sans Mono", Menlo, monospace';
+export const THEME = { background: "#0b0d12", foreground: "#e6e9f0", cursor: "#7c9cff" };
 
 function pref(key: string) {
   try {
@@ -100,7 +101,7 @@ export function TerminalPane({
       fontFamily: FONT,
       disableStdin: !typing,
       scrollback: 5000,
-      theme: { background: "#0b0d12", foreground: "#e6e9f0", cursor: "#7c9cff" },
+      theme: THEME,
     });
     t.open(host.current!);
     term.current = t;
