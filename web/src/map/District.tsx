@@ -112,7 +112,7 @@ export const District = memo(function District({ node, box, pos, labels, machine
   return (
     <div className={`absolute ${ghost || away ? "opacity-55" : ""}`} style={{ left: pos.x, top: pos.y, width: box.w, height: box.h }}>
       {look.glow && (
-        <div className={`pointer-events-none absolute inset-0 rounded-[30px] ${look.glow} ${node.heat === "needs" ? "map-breathe" : ""}`} />
+        <div className={`pointer-events-none absolute inset-0 rounded-[30px] ${look.glow} ${node.heat === "needs" ? "map-breathe" : node.heat === "running" ? "map-breathe-slow" : ""}`} />
       )}
       <div className={`absolute inset-0 rounded-[30px] border-2 bg-surface/45 ${look.edge} ${picked ? "ring-4 ring-accent" : ""}`} />
       {/* Which machine it's on, as a tab on its edge: out of the header's way. */}
@@ -297,7 +297,9 @@ function FarCard({ card }: { card: CardBox }) {
   const color = card.node.worktree.color;
   return (
     <div
-      className={`absolute overflow-hidden rounded-2xl border-2 ${HEAT_LOOK[card.node.heat].fill} ${HEAT_LOOK[card.node.heat].edge}`}
+      className={`absolute overflow-hidden rounded-2xl border-2 ${HEAT_LOOK[card.node.heat].fill} ${HEAT_LOOK[card.node.heat].edge} ${
+        card.node.heat === "running" ? "work-shimmer" : ""
+      }`}
       style={{ left: card.x, top: card.y, width: card.w, height: card.h }}
     >
       {color && <div style={{ height: CARD_HEAD, background: color }} />}
@@ -422,8 +424,8 @@ function Row({
       onContextMenu={menuOn(onMenu, "agent", agent.id)}
       className={`flex w-full items-center gap-2.5 px-3 text-left hover:bg-surface-2 ${selected ? "bg-accent/15" : ""} ${
         stale ? "opacity-50" : ""
-      }`}
-      style={{ height: ROW_H }}
+      } ${heat === "running" ? "work-sweep" : ""}`}
+      style={{ height: ROW_H, ...(near ? {} : { "--sweep": "3px" }) } as CSSProperties}
     >
       <Dot agent={agent} large={!near} />
       <div className="min-w-0 flex-1">
@@ -454,7 +456,12 @@ export function Dot({ agent, large }: { agent: Pick<Agent, "status" | "unseen" |
   const heat = heatOf(agent);
   const size = large ? "size-4" : "size-2.5";
   if (heat === "idle" && !agent.alive) return <span className={`${size} shrink-0 rounded-full border-2 border-muted/45`} />;
-  return <span className={`${size} shrink-0 rounded-full ${HEAT_LOOK[heat].dot} ${heat === "running" ? "animate-pulse" : ""}`} />;
+  return (
+    <span
+      className={`${size} shrink-0 rounded-full ${HEAT_LOOK[heat].dot} ${heat === "running" ? "work-spin" : ""}`}
+      style={large ? ({ "--ring": "2px" } as CSSProperties) : undefined}
+    />
+  );
 }
 
 function PlusIcon({ className }: { className?: string }) {

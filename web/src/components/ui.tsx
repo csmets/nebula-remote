@@ -9,7 +9,7 @@ export function statusLook(status: Status, unseen: boolean) {
     case "needs_feedback":
       return { label: "Needs you", dot: "bg-red", edge: "border-l-red", text: "text-red" };
     case "running":
-      return { label: "Working", dot: "bg-amber animate-pulse", edge: "border-l-amber", text: "text-amber" };
+      return { label: "Working", dot: "bg-amber work-spin", edge: "border-l-amber", text: "text-amber" };
     case "finished":
       return unseen
         ? { label: "Done", dot: "bg-blue", edge: "border-l-blue", text: "text-blue" }
