@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { useParams } from "react-router";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ago, api, GROUP_TAG, type Agent, type Item, type Question, type Screen, type Transcript } from "../api";
+import { ago, api, apiPath, GROUP_TAG, type Agent, type Item, type Question, type Screen, type Transcript } from "../api";
 import { Composer } from "../components/Composer";
 import { DialogPanel } from "../components/DialogPanel";
 import { SessionMenu, SessionTabs, SessionTitle } from "../components/session";
@@ -21,7 +21,7 @@ export function Session() {
 
   const load = useCallback(async () => {
     try {
-      setTranscript(await api<Transcript>(`/api/agents/${id}/transcript`));
+      setTranscript(await api<Transcript>(apiPath`/api/agents/${id}/transcript`));
       setError(null);
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
@@ -45,7 +45,7 @@ export function Session() {
 
   // Opening a session reads it, on the desktop too.
   useEffect(() => {
-    if (agent?.unseen) api(`/api/agents/${id}/seen`, { method: "POST" }).catch(() => {});
+    if (agent?.unseen) api(apiPath`/api/agents/${id}/seen`, { method: "POST" }).catch(() => {});
   }, [agent?.unseen, id]);
 
   const waiting = agent?.status === "needs_feedback";
@@ -118,7 +118,7 @@ export function Session() {
 export function useScreen(id: string, watch: "fast" | "slow" | null): [Screen | null, () => void] {
   const [screen, setScreen] = useState<Screen | null>(null);
   const fetchScreen = useCallback(() => {
-    api<Screen>(`/api/agents/${id}/screen`).then(setScreen, () => {});
+    api<Screen>(apiPath`/api/agents/${id}/screen`).then(setScreen, () => {});
   }, [id]);
   useEffect(() => {
     if (!watch) {

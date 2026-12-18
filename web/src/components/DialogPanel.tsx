@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, errorText, type Dialog, type DialogOption } from "../api";
+import { api, apiPath, errorText, type Dialog, type DialogOption } from "../api";
 
 /**
  * The dialog open on the session's terminal, as buttons. A tap moves the
@@ -29,7 +29,7 @@ export function DialogPanel({
     setBusy(index);
     setError(null);
     try {
-      await api(`/api/agents/${agentId}/choose`, { body: { index, label: dialog.options[index].label, text } });
+      await api(apiPath`/api/agents/${agentId}/choose`, { body: { index, label: dialog.options[index].label, text } });
       setTyping(null);
     } catch (e) {
       setError(errorText(e));
@@ -42,7 +42,7 @@ export function DialogPanel({
   const dismiss = async () => {
     setError(null);
     try {
-      await api(`/api/agents/${agentId}/keys`, { body: { data: "\u001b" } });
+      await api(apiPath`/api/agents/${agentId}/keys`, { body: { data: "\u001b" } });
     } catch (e) {
       setError(errorText(e));
     }

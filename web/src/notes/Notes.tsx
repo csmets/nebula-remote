@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Navigate, useNavigate, useParams, useSearchParams } from "react-router";
-import { ago, api, ApiError, errorText, projectsByActivity, type Note, type Notes, type Tree } from "../api";
+import { ago, api, apiPath, ApiError, errorText, projectsByActivity, type Note, type Notes, type Tree } from "../api";
 import { Header, StatusDot, useNow } from "../components/ui";
 import { useEscape } from "../map/panel";
 import { useLive } from "../tree";
@@ -22,7 +22,7 @@ export function useNotes(projectId: string) {
   const load = useCallback(async () => {
     const at = changes.current;
     try {
-      const fresh = await api<Notes>(`/api/projects/${projectId}/notes`);
+      const fresh = await api<Notes>(apiPath`/api/projects/${projectId}/notes`);
       if (changes.current === at) setData(fresh);
       setError(null);
     } catch (e) {
@@ -58,20 +58,19 @@ export function useNotes(projectId: string) {
     [load],
   );
 
-  const base = `/api/projects/${projectId}/notes`;
   const add = (text: string) =>
     change(
-      () => api<Note>(base, { body: { text } }),
+      () => api<Note>(apiPath`/api/projects/${projectId}/notes`, { body: { text } }),
       (notes, note) => [...notes, note],
     );
   const edit = (id: string, body: { text?: string; base?: number; done?: boolean }) =>
     change(
-      () => api<Note>(`${base}/${id}`, { body }),
+      () => api<Note>(apiPath`/api/projects/${projectId}/notes/${id}`, { body }),
       (notes, note) => notes.map((n) => (n.id === note.id ? note : n)),
     );
   const remove = (id: string) =>
     change(
-      () => api(`${base}/${id}/delete`, { method: "POST" }),
+      () => api(apiPath`/api/projects/${projectId}/notes/${id}/delete`, { method: "POST" }),
       (notes) => notes.filter((n) => n.id !== id),
     );
 
@@ -357,7 +356,7 @@ function NoteCard({
       if (e instanceof ApiError && e.status === 409) {
         // Changed on the other screen meanwhile: keep this draft, show
         // theirs, and let a second save put this one over it.
-        const fresh = await api<Notes>(`/api/projects/${state.projectId}/notes`).catch(() => null);
+        const fresh = await api<Notes>(apiPath`/api/projects/${state.projectId}/notes`).catch(() => null);
         const current = fresh?.notes.find((n) => n.id === note.id);
         if (current) {
           setEditing({ ...editing, base: current.updated_at, theirs: current.text });

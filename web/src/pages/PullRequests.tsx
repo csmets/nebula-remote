@@ -4,7 +4,7 @@ import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
-import { ago, api, errorText, machineOfProject, projectsByActivity, type Agent, type Changes, type FileDiff, type OpenPr, type PrDetail, type PrList, type Tree } from "../api";
+import { ago, api, apiPath, errorText, machineOfProject, projectsByActivity, type Agent, type Changes, type FileDiff, type OpenPr, type PrDetail, type PrList, type Tree } from "../api";
 import { AgentFields, useAgentChoice } from "../components/agent";
 import { field, Label, Segmented } from "../components/form";
 import { Header, StatusDot, useNow } from "../components/ui";
@@ -75,7 +75,7 @@ export function PullRequests() {
     if (!projectId) return;
     setBusy(true);
     try {
-      const fresh = await api<PrList>(`/api/projects/${projectId}/prs`);
+      const fresh = await api<PrList>(apiPath`/api/projects/${projectId}/prs`);
       lists.set(projectId, fresh);
       setList(fresh);
       setError(null);
@@ -297,7 +297,7 @@ export function PullRequestPage() {
   const [diffError, setDiffError] = useState<string | null>(null);
 
   useEffect(() => {
-    api<PrDetail>(`/api/projects/${projectId}/prs/${number}`).then(
+    api<PrDetail>(apiPath`/api/projects/${projectId}/prs/${number}`).then(
       (d) => {
         details.set(key, d);
         setDetail(d);
@@ -305,7 +305,7 @@ export function PullRequestPage() {
       },
       (e) => setError(errorText(e)),
     );
-    api<FileDiff[]>(`/api/projects/${projectId}/prs/${number}/diff`).then(setFiles, (e) => setDiffError(errorText(e)));
+    api<FileDiff[]>(apiPath`/api/projects/${projectId}/prs/${number}/diff`).then(setFiles, (e) => setDiffError(errorText(e)));
   }, [projectId, number, key]);
 
   const changes: Changes | null =
@@ -390,7 +390,7 @@ export function PullRequestPage() {
 
             <StartReview pr={pr} projectId={projectId} taken={agents.map((a) => a.name)} onStarted={(id) => navigate(fromMap ? `/map?agent=${id}` : `/s/${id}`)} />
 
-            {detail?.body.trim() && <Description body={detail.body} image={(src) => `/api/projects/${projectId}/prs/${pr.number}/image?src=${encodeURIComponent(src)}`} />}
+            {detail?.body.trim() && <Description body={detail.body} image={(src) => `${apiPath`/api/projects/${projectId}/prs/${pr.number}/image`}?src=${encodeURIComponent(src)}`} />}
 
             {diffError && <p className="rounded-lg bg-red/10 p-3 text-sm text-red">Couldn't get the diff: {diffError}</p>}
             {!files && !diffError && <p className="py-4 text-center text-sm text-muted">Loading the diff…</p>}
@@ -409,7 +409,7 @@ function useOpenThreads(worktreeId: string | undefined, activity: string) {
   useEffect(() => {
     if (!worktreeId) return setOpen(0);
     let live = true;
-    api<{ threads: { resolved: boolean }[] }>(`/api/worktrees/${worktreeId}/discussion`).then(
+    api<{ threads: { resolved: boolean }[] }>(apiPath`/api/worktrees/${worktreeId}/discussion`).then(
       (d) => live && setOpen((d.threads ?? []).filter((t) => !t.resolved).length),
       () => {},
     );
@@ -453,7 +453,7 @@ function StartReview({
     setBusy(true);
     setError(null);
     try {
-      const { agent_id } = await api<{ agent_id: string }>(`/api/projects/${projectId}/prs/${pr.number}/session`, {
+      const { agent_id } = await api<{ agent_id: string }>(apiPath`/api/projects/${projectId}/prs/${pr.number}/session`, {
         body: { ...choice.request, prompt, name },
       });
       onStarted(agent_id);

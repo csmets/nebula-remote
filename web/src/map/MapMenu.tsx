@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { api, errorText, setProjectMuted, type Tree, type WorktreeCheck } from "../api";
+import { api, apiPath, errorText, setProjectMuted, type Tree, type WorktreeCheck } from "../api";
 import { DeleteConfirm } from "../pages/Projects";
 import { archivable, archiveAll, archivedIn } from "./Archived";
 import { ColorPicker, colorName } from "./colors";
@@ -107,7 +107,7 @@ export function MapMenu({
         keys: "Esc",
         onClick: attempt(async () => {
           onClose();
-          await api(`/api/agents/${agent.id}/keys`, { body: { data: "\u001b" } });
+          await api(apiPath`/api/agents/${agent.id}/keys`, { body: { data: "\u001b" } });
         }),
       },
       { label: "Restart…", hint: "Its CLI is killed and resumed", onClick: () => setMode("restart") },
@@ -124,7 +124,7 @@ export function MapMenu({
     if (mode === "rename")
       body = (
         <div className="px-3 py-2.5">
-          <RenameField initial={agent.name} onSave={(name) => api(`/api/agents/${agent.id}/rename`, { body: { name } })} onDone={onClose} />
+          <RenameField initial={agent.name} onSave={(name) => api(apiPath`/api/agents/${agent.id}/rename`, { body: { name } })} onDone={onClose} />
         </div>
       );
     if (mode === "color" && w) body = <ColorPicker tree={tree} worktreeId={w.id} onDone={onClose} />;
@@ -136,7 +136,7 @@ export function MapMenu({
           detail="Its CLI is killed and started again, resuming the same conversation."
           yes="Restart"
           onYes={async () => {
-            await api(`/api/agents/${agent.id}/restart`, { method: "POST" });
+            await api(apiPath`/api/agents/${agent.id}/restart`, { method: "POST" });
             onClose();
           }}
           onCancel={() => setMode("menu")}
@@ -154,7 +154,7 @@ export function MapMenu({
       setMode("delete");
       setCheck("checking");
       try {
-        setCheck(await api<WorktreeCheck>(`/api/worktrees/${w.id}/check`));
+        setCheck(await api<WorktreeCheck>(apiPath`/api/worktrees/${w.id}/check`));
       } catch (e) {
         setError(errorText(e));
         setMode("menu");
@@ -188,7 +188,7 @@ export function MapMenu({
             onDelete={async (force) => {
               setBusy(true);
               try {
-                await api(`/api/worktrees/${w.id}/delete`, { body: { force } });
+                await api(apiPath`/api/worktrees/${w.id}/delete`, { body: { force } });
                 onClose();
               } catch (e) {
                 setError(errorText(e));
@@ -236,7 +236,7 @@ export function MapMenu({
             initial={project.name}
             placeholder="Empty: back to the folder's name"
             allowEmpty
-            onSave={(name) => api(`/api/projects/${project.id}/rename`, { body: { name } })}
+            onSave={(name) => api(apiPath`/api/projects/${project.id}/rename`, { body: { name } })}
             onDone={onClose}
           />
         </div>
@@ -253,7 +253,7 @@ export function MapMenu({
           }
           yes="Remove"
           onYes={async () => {
-            await api(`/api/projects/${project.id}/remove`, { method: "POST" });
+            await api(apiPath`/api/projects/${project.id}/remove`, { method: "POST" });
             onClose();
           }}
           onCancel={() => setMode("menu")}

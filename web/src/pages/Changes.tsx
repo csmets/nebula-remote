@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
-import { ago, api, errorText, type Changes, type FileDiff, type PullRequest } from "../api";
+import { ago, api, apiPath, errorText, type Changes, type FileDiff, type PullRequest } from "../api";
 import { Segmented } from "../components/form";
 import { SessionMenu, SessionTabs, SessionTitle } from "../components/session";
 import { Header, useNow } from "../components/ui";
@@ -110,7 +110,7 @@ export function useWorktreeChanges(worktreeId: string | undefined, scope: Scope 
     setBusy(true);
     const base = scope === "branch" && prBase ? `&base=${encodeURIComponent(prBase)}` : "";
     try {
-      const answer = await api<Changes>(`/api/worktrees/${worktreeId}/changes?scope=${scope}${base}`);
+      const answer = await api<Changes>(`${apiPath`/api/worktrees/${worktreeId}/changes`}?scope=${scope}${base}`);
       if (ask !== asked.current) return;
       setChanges(answer);
       setError(null);
@@ -135,7 +135,7 @@ export function PrCard({ worktreeId, onPr }: { worktreeId: string; onPr?: (pr: P
   const report = useRef(onPr);
   report.current = onPr;
   useEffect(() => {
-    api<{ pr: PullRequest | null; error: string | null }>(`/api/worktrees/${worktreeId}/pr`)
+    api<{ pr: PullRequest | null; error: string | null }>(apiPath`/api/worktrees/${worktreeId}/pr`)
       .then((v) => {
         setView(v);
         report.current?.(v.pr);

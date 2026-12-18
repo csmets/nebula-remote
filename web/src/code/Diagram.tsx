@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ago, api, errorText, type Changes, type Diagram } from "../api";
+import { ago, api, apiPath, errorText, type Changes, type Diagram } from "../api";
 import { useNow } from "../components/ui";
 import type { OpenFile, Scope } from "../pages/Changes";
 import { fileLinks, isInside, linkBoxes, renderMermaid, useDark, type CodeLink } from "./mermaid";
@@ -57,7 +57,7 @@ export function DiagramCard({
   };
   const running = diagram?.state === "running";
   const now = useNow(running ? 1000 : 30_000);
-  const path = `/api/worktrees/${worktreeId}/diagram?scope=${scope}`;
+  const path = `${apiPath`/api/worktrees/${worktreeId}/diagram`}?scope=${scope}`;
 
   // What was drawn before, and while it's being drawn, how it's going.
   useEffect(() => {

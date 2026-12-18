@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
-import { api, ApiError, errorText, machineOfProject, onMachine, type Rule, type RuleCheck, type Rules, type RulesOutcome } from "../api";
+import { api, apiPath, ApiError, errorText, machineOfProject, onMachine, type Rule, type RuleCheck, type Rules, type RulesOutcome } from "../api";
 import { Header } from "../components/ui";
 import { GrowingText } from "../notes/Notes";
 import { useLive } from "../tree";
@@ -18,7 +18,7 @@ export function useRules(projectId: string) {
   const load = useCallback(async () => {
     const at = changes.current;
     try {
-      const fresh = await api<Rules>(`/api/projects/${projectId}/rules`);
+      const fresh = await api<Rules>(apiPath`/api/projects/${projectId}/rules`);
       if (changes.current === at) setData(fresh);
       setError(null);
     } catch (e) {
@@ -52,20 +52,19 @@ export function useRules(projectId: string) {
     [load],
   );
 
-  const base = `/api/projects/${projectId}/rules`;
   const add = (text: string) =>
     change(
-      () => api<Rule>(base, { body: { text } }),
+      () => api<Rule>(apiPath`/api/projects/${projectId}/rules`, { body: { text } }),
       (rules, rule) => [...rules, rule],
     );
   const edit = (id: string, body: { text?: string; base?: number; enabled?: boolean }) =>
     change(
-      () => api<Rule>(`${base}/${id}`, { body }),
+      () => api<Rule>(apiPath`/api/projects/${projectId}/rules/${id}`, { body }),
       (rules, rule) => rules.map((r) => (r.id === rule.id ? rule : r)),
     );
   const remove = (id: string) =>
     change(
-      () => api(`${base}/${id}/delete`, { method: "POST" }),
+      () => api(apiPath`/api/projects/${projectId}/rules/${id}/delete`, { method: "POST" }),
       (rules) => rules.filter((r) => r.id !== id),
     );
   const installHooks = async () => {
@@ -212,7 +211,7 @@ function RuleCard({ rule, state }: { rule: Rule; state: RulesState }) {
       if (e instanceof ApiError && e.status === 409) {
         // Changed on the other screen meanwhile: keep this draft, show
         // theirs, and let a second save put this one over it.
-        const fresh = await api<Rules>(`/api/projects/${state.projectId}/rules`).catch(() => null);
+        const fresh = await api<Rules>(apiPath`/api/projects/${state.projectId}/rules`).catch(() => null);
         const current = fresh?.rules.find((r) => r.id === rule.id);
         if (current) {
           setEditing({ ...editing, base: current.updated_at, theirs: current.text });

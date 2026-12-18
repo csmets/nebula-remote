@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { ago, api, errorText, onMachine, projectsByActivity, setProjectMuted, type Agent, type Tree, type Worktree, type WorktreeCheck } from "../api";
+import { ago, api, apiPath, errorText, onMachine, projectsByActivity, setProjectMuted, type Agent, type Tree, type Worktree, type WorktreeCheck } from "../api";
 import { field, Segmented } from "../components/form";
 import { BellIcon, Button, Card, Header, IssueIcon, NotesIcon, PullRequestIcon, StatusDot, useNow } from "../components/ui";
 import { openCount, useNotes } from "../notes/Notes";
@@ -193,7 +193,7 @@ function WorktreeCard({ worktree, agents }: { worktree: Worktree; agents: Agent[
     setError(null);
     setCheck("checking");
     try {
-      setCheck(await api<WorktreeCheck>(`/api/worktrees/${worktree.id}/check`));
+      setCheck(await api<WorktreeCheck>(apiPath`/api/worktrees/${worktree.id}/check`));
     } catch (e) {
       setError(errorText(e));
       setCheck(null);
@@ -204,7 +204,7 @@ function WorktreeCard({ worktree, agents }: { worktree: Worktree; agents: Agent[
     setBusy(true);
     setError(null);
     try {
-      await api(`/api/worktrees/${worktree.id}/delete`, { body: { force } });
+      await api(apiPath`/api/worktrees/${worktree.id}/delete`, { body: { force } });
     } catch (e) {
       setError(errorText(e));
       setBusy(false);

@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
-import { api } from "../api";
+import { api, apiPath } from "../api";
 
 /** A toast with an action (Undo), shown wherever it was raised: the inbox,
  * triage or the map. It lives in a root of its own, so the card that raised
@@ -31,12 +31,12 @@ export function showToast(text: string, opts: { error?: boolean; action?: Toast[
 
 /** Archives a session, with an undo that restores it. */
 export async function archiveWithUndo(agent: { id: string; name: string }) {
-  await api(`/api/agents/${agent.id}/archive`, { method: "POST" });
+  await api(apiPath`/api/agents/${agent.id}/archive`, { method: "POST" });
   showToast(`Archived “${agent.name}”`, {
     action: {
       label: "Undo",
       run: () =>
-        api(`/api/agents/${agent.id}/unarchive`, { method: "POST" })
+        api(apiPath`/api/agents/${agent.id}/unarchive`, { method: "POST" })
           .then(() => showToast("Restored"))
           .catch(() => showToast("Couldn't restore it", { error: true })),
     },

@@ -1,6 +1,6 @@
 import { LanguageDescription, type LanguageSupport } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
-import { api, ApiError, errorText } from "../api";
+import { api, apiPath, ApiError, errorText } from "../api";
 
 /** A file as read for the code view. */
 export type Loaded =
@@ -17,7 +17,7 @@ export interface Listing {
 export function fileUrl(worktreeId: string, path: string, rev?: string | null) {
   const q = new URLSearchParams({ path });
   if (rev) q.set("rev", rev);
-  return `/api/worktrees/${worktreeId}/file?${q}`;
+  return `${apiPath`/api/worktrees/${worktreeId}/file`}?${q}`;
 }
 
 /** A file on disk, or at commit `rev`. Given the `etag` already held,
@@ -61,11 +61,11 @@ export async function saveFile(worktreeId: string, path: string, text: string, e
   return ((await res.json()) as { etag: string }).etag;
 }
 
-export const listFiles = (worktreeId: string) => api<Listing>(`/api/worktrees/${worktreeId}/files`);
+export const listFiles = (worktreeId: string) => api<Listing>(apiPath`/api/worktrees/${worktreeId}/files`);
 
 /** Opens the worktree — or a file in it, at a line — in the editor on the PC. */
 export async function openInEditor(worktreeId: string, path?: string, line?: number) {
-  await api(`/api/worktrees/${worktreeId}/open`, { body: { path: path ?? null, line: line ?? null } });
+  await api(apiPath`/api/worktrees/${worktreeId}/open`, { body: { path: path ?? null, line: line ?? null } });
 }
 
 const IMAGE = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "svg"]);

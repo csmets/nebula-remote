@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, errorText, setProjectMuted, type Agent, type Tree, type Worktree, type WorktreeCheck } from "../api";
+import { api, apiPath, errorText, setProjectMuted, type Agent, type Tree, type Worktree, type WorktreeCheck } from "../api";
 import { NewSessionForm } from "../pages/NewSession";
 import { AddProjectForm, DeleteConfirm, NewWorktree } from "../pages/Projects";
 import { ArchivedList, archivable, archiveAll } from "./Archived";
@@ -173,7 +173,7 @@ export function ProjectPanel({
               initial={project.name}
               placeholder="Empty: back to the folder's name"
               allowEmpty
-              onSave={(name) => api(`/api/projects/${project.id}/rename`, { body: { name } })}
+              onSave={(name) => api(apiPath`/api/projects/${project.id}/rename`, { body: { name } })}
               onDone={() => setRenaming(false)}
             />
           ) : (
@@ -221,7 +221,7 @@ export function ProjectPanel({
           }
           yes="Remove"
           onYes={async () => {
-            await api(`/api/projects/${project.id}/remove`, { method: "POST" });
+            await api(apiPath`/api/projects/${project.id}/remove`, { method: "POST" });
             onClose();
           }}
           onCancel={() => setRemoving(false)}
@@ -373,7 +373,7 @@ export function useAgentActions(agent: Agent, onArchived: () => void) {
 
   const interrupt = () => {
     setError(null);
-    api(`/api/agents/${agent.id}/keys`, { body: { data: "\u001b" } }).catch((e) => setError(errorText(e)));
+    api(apiPath`/api/agents/${agent.id}/keys`, { body: { data: "\u001b" } }).catch((e) => setError(errorText(e)));
   };
 
   const items = [
@@ -386,7 +386,7 @@ export function useAgentActions(agent: Agent, onArchived: () => void) {
   const title = renaming ? (
     <RenameField
       initial={agent.name}
-      onSave={(name) => api(`/api/agents/${agent.id}/rename`, { body: { name } })}
+      onSave={(name) => api(apiPath`/api/agents/${agent.id}/rename`, { body: { name } })}
       onDone={() => setRenaming(false)}
     />
   ) : null;
@@ -400,7 +400,7 @@ export function useAgentActions(agent: Agent, onArchived: () => void) {
           detail="Its CLI is killed and started again, resuming the same conversation."
           yes="Restart"
           onYes={async () => {
-            await api(`/api/agents/${agent.id}/restart`, { method: "POST" });
+            await api(apiPath`/api/agents/${agent.id}/restart`, { method: "POST" });
             setAsking(null);
           }}
           onCancel={() => setAsking(null)}
@@ -412,7 +412,7 @@ export function useAgentActions(agent: Agent, onArchived: () => void) {
           detail="It stops and leaves the map. Nebula keeps it under archived sessions."
           yes="Archive"
           onYes={async () => {
-            await api(`/api/agents/${agent.id}/archive`, { method: "POST" });
+            await api(apiPath`/api/agents/${agent.id}/archive`, { method: "POST" });
             onArchived();
           }}
           onCancel={() => setAsking(null)}
@@ -439,7 +439,7 @@ export function useWorktreeDelete(worktree: Worktree, sessions: number, onDelete
     setError(null);
     setCheck("checking");
     try {
-      setCheck(await api<WorktreeCheck>(`/api/worktrees/${worktree.id}/check`));
+      setCheck(await api<WorktreeCheck>(apiPath`/api/worktrees/${worktree.id}/check`));
     } catch (e) {
       setError(errorText(e));
       setCheck(null);
@@ -449,7 +449,7 @@ export function useWorktreeDelete(worktree: Worktree, sessions: number, onDelete
     setBusy(true);
     setError(null);
     try {
-      await api(`/api/worktrees/${worktree.id}/delete`, { body: { force } });
+      await api(apiPath`/api/worktrees/${worktree.id}/delete`, { body: { force } });
       onDeleted();
     } catch (e) {
       setError(errorText(e));

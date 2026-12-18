@@ -1,4 +1,4 @@
-import { api, type WorktreeCheck } from "../api";
+import { api, apiPath, type WorktreeCheck } from "../api";
 
 /** What a sweep found: a merged or closed PR's worktree, a stale session, or an empty worktree. */
 export type TidyKind = "merged" | "closed" | "stale" | "empty";
@@ -89,7 +89,7 @@ export interface TidyResult {
 export const tidyReport = () => api<TidyReport>("/api/tidy");
 export const tidyNow = () => api<TidyReport>("/api/tidy/sweep", { method: "POST" });
 export const tidyApply = (ids: string[]) => api<{ results: TidyResult[]; report: TidyReport }>("/api/tidy/apply", { body: { ids } });
-export const tidyUndo = (entry: string) => api<TidyReport>(`/api/tidy/undo/${encodeURIComponent(entry)}`, { method: "POST" });
+export const tidyUndo = (entry: string) => api<TidyReport>(apiPath`/api/tidy/undo/${entry}`, { method: "POST" });
 export const tidySettings = () => api<TidySettings>("/api/tidy/settings");
 export const saveTidySettings = (settings: TidySettings) => api<TidySettings>("/api/tidy/settings", { body: settings });
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useLocation } from "react-router";
-import { api, errorText, type Machine, type Me, type Nearby, type PairingCode } from "../api";
+import { api, apiPath, errorText, type Machine, type Me, type Nearby, type PairingCode } from "../api";
 import { field } from "../components/form";
 import { Button, Card } from "../components/ui";
 import { MachineIcon } from "../map/District";
@@ -317,7 +317,7 @@ function MachineRow({ machine: m }: { machine: Machine }) {
     setBusy(true);
     setError(null);
     try {
-      await api(`/api/machines/${m.id}/unlink`, { method: "POST" });
+      await api(apiPath`/api/machines/${m.id}/unlink`, { method: "POST" });
     } catch (e) {
       setError(errorText(e));
       setBusy(false);

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
+import { apiPath } from "../api";
 import { SessionMenu, SessionTabs, SessionTitle } from "../components/session";
 import { Header } from "../components/ui";
 import { useLive } from "../tree";
@@ -50,7 +51,7 @@ export default function TerminalPage() {
         right={agent && <SessionMenu agent={agent} />}
         below={<SessionTabs id={id} />}
       />
-      <TerminalPane key={id} src={`/api/agents/${id}/terminal`} />
+      <TerminalPane key={id} src={apiPath`/api/agents/${id}/terminal`} />
     </div>
   );
 }

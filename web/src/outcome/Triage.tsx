@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
-import { ago, api, errorText, placeOf, type Agent } from "../api";
+import { ago, api, apiPath, errorText, placeOf, type Agent } from "../api";
 import { Composer } from "../components/Composer";
 import { Button, Header, StatusDot, useNow } from "../components/ui";
 import { useLive } from "../tree";
@@ -133,7 +133,7 @@ function Card({ agent, onNext, onBack, onCleared }: { agent: Agent; onNext: () =
   };
   // Keeping it means you've read it: it leaves Done, as opening it would.
   const keep = async () => {
-    if (agent.unseen) await api(`/api/agents/${agent.id}/seen`, { method: "POST" }).catch(() => {});
+    if (agent.unseen) await api(apiPath`/api/agents/${agent.id}/seen`, { method: "POST" }).catch(() => {});
     onCleared();
   };
   const openPr = () => outcome?.pr && window.open(outcome.pr.url, "_blank", "noreferrer");
@@ -259,7 +259,7 @@ function Gone({ id, onNext, onBack }: { id: string; onNext: () => void; onBack?:
   const [busy, setBusy] = useState(false);
   const restore = async () => {
     setBusy(true);
-    await api(`/api/agents/${id}/unarchive`, { method: "POST" }).catch((e) => showToast(`Couldn't restore it: ${errorText(e)}`, { error: true }));
+    await api(apiPath`/api/agents/${id}/unarchive`, { method: "POST" }).catch((e) => showToast(`Couldn't restore it: ${errorText(e)}`, { error: true }));
     setBusy(false);
   };
   return (

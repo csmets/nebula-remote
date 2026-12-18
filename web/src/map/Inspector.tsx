@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { useNavigate } from "react-router";
-import { ago, api, errorText, etaOf, placeOf, type Agent, type Transcript, type Tree, type Worktree } from "../api";
+import { ago, api, apiPath, errorText, etaOf, placeOf, type Agent, type Transcript, type Tree, type Worktree } from "../api";
 import { Composer } from "../components/Composer";
 import { DialogPanel } from "../components/DialogPanel";
 import { Segmented } from "../components/form";
@@ -170,7 +170,7 @@ function AgentPanel({
 
   // Looking at it reads it, as it would in nebula.
   useEffect(() => {
-    if (agent.unseen) api(`/api/agents/${agent.id}/seen`, { method: "POST" }).catch(() => {});
+    if (agent.unseen) api(apiPath`/api/agents/${agent.id}/seen`, { method: "POST" }).catch(() => {});
   }, [agent.unseen, agent.id]);
 
   return (
@@ -233,7 +233,7 @@ function AgentPanel({
       {tab === "changes" && <ChangesPane worktree={worktree} agentId={agent.id} refresh={agent.status} />}
       {tab === "terminal" && (
         <Suspense fallback={<p className="py-8 text-center text-sm text-muted">Loading…</p>}>
-          <TerminalPane key={agent.id} src={`/api/agents/${agent.id}/terminal`} fitTo="panel" />
+          <TerminalPane key={agent.id} src={apiPath`/api/agents/${agent.id}/terminal`} fitTo="panel" />
         </Suspense>
       )}
     </>
@@ -248,7 +248,7 @@ export function ChatPane({ agent }: { agent: Agent }) {
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
     try {
-      setTranscript(await api<Transcript>(`/api/agents/${id}/transcript`));
+      setTranscript(await api<Transcript>(apiPath`/api/agents/${id}/transcript`));
       setError(null);
     } catch (e) {
       setError(errorText(e));
