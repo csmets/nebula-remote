@@ -40,6 +40,28 @@ export interface Me {
   machine?: { name: string; instance: string; fingerprint: string };
 }
 
+/** Another machine running nebula-remote, found on the LAN (mDNS) or the
+ * tailnet. Finding it grants nothing: linking takes a code from it. */
+export interface Nearby {
+  instance: string;
+  name: string;
+  /** What to link it by. */
+  url: string;
+  via: "lan" | "tailnet";
+  /** What it says its fingerprint is. */
+  fingerprint: string;
+  /** Its machine id here, when it's linked already. */
+  linked: string | null;
+}
+
+/** A pairing code made from the page, for another machine to link this one. */
+export interface PairingCode {
+  code: string;
+  expires_at: number;
+  /** Where this machine is reached. */
+  urls: string[];
+}
+
 /** Another machine's nebula-remote, linked to this one: its sessions are in
  * the tree too, each item tagged with its id. */
 export interface Machine {

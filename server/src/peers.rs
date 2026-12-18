@@ -116,6 +116,8 @@ struct Live {
     tree: Option<Value>,
     online: bool,
     error: Option<String>,
+    /// It answered, refusing this machine: not a matter of where it is.
+    revoked: bool,
 }
 
 pub struct Peers {
@@ -126,6 +128,10 @@ pub struct Peers {
     /// Every linked machine's ids, to the machine they're on.
     owners: RwLock<HashMap<String, String>>,
     followers: Mutex<HashMap<String, JoinHandle<()>>>,
+    /// Where each machine running nebula-remote was found lately, by its
+    /// server's id: newest last. Linked ones that can't be reached are
+    /// tried there.
+    seen: RwLock<HashMap<String, Vec<String>>>,
     changes: watch::Sender<u64>,
 }
 
@@ -155,6 +161,7 @@ impl Peers {
             live: RwLock::new(live),
             owners: Default::default(),
             followers: Default::default(),
+            seen: Default::default(),
             changes: watch::channel(0).0,
         })
     }
@@ -231,6 +238,58 @@ impl Peers {
         }
         out.insert("machines".into(), serde_json::to_value(&machines).unwrap_or_default());
         view
+    }
+
+    /// The id here of the machine whose server is `instance`, if it's linked.
+    pub fn linked_instance(&self, instance: &str) -> Option<String> {
+        self.links.read().iter().find(|l| l.instance == instance).map(|l| l.id.clone())
+    }
+
+    /// A machine was found at `url`. If it's linked and couldn't be reached
+    /// where it was (DHCP gave it another address, or Tailscale's down), it's
+    /// followed there now. Never while it can be reached: a laptop linked by
+    /// its tailnet address stays on it, home or away.
+    pub fn seen_at(self: &Arc<Self>, instance: &str, url: &str) {
+        {
+            let mut seen = self.seen.write();
+            let urls = seen.entry(instance.to_string()).or_default();
+            urls.retain(|u| u != url);
+            urls.push(url.to_string());
+            if urls.len() > 4 {
+                urls.remove(0);
+            }
+        }
+        let Some(id) = self.linked_instance(instance) else { return };
+        let failed = self.live.read().get(&id).is_some_and(|l| !l.online && !l.revoked);
+        if failed && self.move_to(&id, url) {
+            self.follow(&id);
+        }
+    }
+
+    /// Where else a linked machine was seen lately, to try when it can't be
+    /// reached where it is.
+    fn elsewhere(&self, link: &Link) -> Option<String> {
+        let seen = self.seen.read();
+        seen.get(&link.instance)?.iter().rev().find(|u| **u != link.url).cloned()
+    }
+
+    /// Points a link at another address; its pinned CA still has to vouch
+    /// for whoever answers there. `false` if it was there already.
+    fn move_to(&self, id: &str, url: &str) -> bool {
+        {
+            let mut links = self.links.write();
+            let Some(link) = links.iter_mut().find(|l| l.id == id) else { return false };
+            if link.url == url {
+                return false;
+            }
+            tracing::info!(machine = %link.name, from = %link.url, to = %url, "trying a linked machine where it was seen");
+            link.url = url.to_string();
+        }
+        if let Err(e) = self.save() {
+            tracing::warn!(error = %e, "couldn't keep a linked machine's new address");
+        }
+        self.changed();
+        true
     }
 
     /// The linked machine an id is on; `None` for this one's own, or one no
@@ -430,6 +489,12 @@ impl Peers {
                 tracing::info!(machine = %link.name, error = %text, "lost a linked machine");
             }
             self.offline(&id, text, revoked);
+            // Unreachable where it was: somewhere else it was seen, maybe.
+            if !revoked && !got {
+                if let Some(url) = self.elsewhere(&link) {
+                    self.move_to(&id, &url);
+                }
+            }
             tokio::time::sleep(if revoked { Duration::from_secs(60) } else { wait }).await;
             wait = (wait * 2).min(Duration::from_secs(30));
         }
@@ -497,7 +562,7 @@ impl Peers {
         }
         let mut live = self.live.write();
         let came = !live.get(id).is_some_and(|l| l.online);
-        live.insert(id.to_string(), Live { tree: Some(tree), online: true, error: None });
+        live.insert(id.to_string(), Live { tree: Some(tree), online: true, error: None, revoked: false });
         drop(live);
         if came {
             tracing::info!(machine = %link.name, "following a linked machine");
@@ -513,6 +578,7 @@ impl Peers {
         let same = !l.online && l.error.as_deref() == Some(&error) && (!forget || l.tree.is_none());
         l.online = false;
         l.error = Some(error);
+        l.revoked = forget;
         if forget {
             l.tree = None;
         }
@@ -881,7 +947,7 @@ mod tests {
                 url: "https://mac:8443".into(),
                 token: String::new(),
                 device_id: String::new(),
-                instance: String::new(),
+                instance: "i1".into(),
                 ca: String::new(),
                 linked_at: 0,
             }]),
@@ -889,11 +955,36 @@ mod tests {
             live: Default::default(),
             owners: Default::default(),
             followers: Default::default(),
+            seen: Default::default(),
             changes: watch::channel(0).0,
         };
         let link = peers.links.read()[0].clone();
         peers.take(&link, tree);
         peers
+    }
+
+    #[tokio::test]
+    async fn follows_a_machine_that_moved() {
+        let peers = Arc::new(peers_with(serde_json::json!({ "connected": true })));
+        let url = || peers.links.read()[0].url.clone();
+        // Reachable where it was linked: it stays there, wherever else it's seen.
+        peers.seen_at("i1", "https://10.0.0.9:8443");
+        assert_eq!(url(), "https://mac:8443");
+        // It answered, refusing: where it is isn't the matter.
+        peers.offline("m1", "unpaired".into(), true);
+        peers.seen_at("i1", "https://10.0.0.9:8443");
+        assert_eq!(url(), "https://mac:8443");
+        // Unreachable: tried where it was seen.
+        peers.offline("m1", "isn't reachable".into(), false);
+        assert_eq!(peers.elsewhere(&peers.links.read()[0].clone()).as_deref(), Some("https://10.0.0.9:8443"));
+        peers.seen_at("i1", "https://10.0.0.9:8443");
+        assert_eq!(url(), "https://10.0.0.9:8443");
+        // Some other machine turning up moves nothing.
+        peers.seen_at("i2", "https://10.0.0.7:8443");
+        assert_eq!(url(), "https://10.0.0.9:8443");
+        for (_, task) in peers.followers.lock().drain() {
+            task.abort();
+        }
     }
 
     #[test]

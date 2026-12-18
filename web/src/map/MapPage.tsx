@@ -8,7 +8,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { api, machineById, type Tree } from "../api";
 import { useStoredWidth } from "../components/resize";
 import { HourglassIcon, useNow } from "../components/ui";
@@ -966,6 +966,7 @@ function Hud({
   filterButton: ReactNode;
 }) {
   const shown = (["needs", "running", "done"] as const).filter((h) => totals[h] > 0);
+  const navigate = useNavigate();
   return (
     <div className="absolute top-3 left-3 flex max-w-[calc(100vw-1.5rem)] items-center gap-1 rounded-2xl border border-line bg-surface/90 p-1.5 whitespace-nowrap shadow-lg backdrop-blur sm:pl-3">
       <span className="mr-1 hidden font-semibold sm:inline">nebula map</span>
@@ -1005,6 +1006,7 @@ function Hud({
           { label: "Add a project", hint: "A repo on disk, or a new empty one", onClick: onAddProject },
           { label: "Task orchestrator", hint: "An orchestrator of its own for one piece of work", onClick: onNewTask },
           { label: "Group projects", hint: "Plan a feature across repos, with an orchestrator", onClick: onNewGroup },
+          { label: "Link a machine", hint: "Another computer's sessions, here too", onClick: () => navigate("/settings#machines") },
         ]}
       />
       <button onClick={onSearch} title="Find (/)" className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-sm text-muted hover:bg-surface-2">

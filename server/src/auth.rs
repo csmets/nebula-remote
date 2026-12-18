@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 pub const COOKIE: &str = "nr_device";
-const CODE_TTL_MS: i64 = 10 * 60 * 1000;
+pub const CODE_TTL_MS: i64 = 10 * 60 * 1000;
 const CODE_ATTEMPTS: u32 = 5;
 /// 32 symbols, so a random byte maps on without bias; no I or O.
 const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -103,10 +103,10 @@ impl Auth {
         let pairing: Pairing = std::fs::read(&self.pairing_path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .ok_or_else(|| anyhow::anyhow!("no pairing code is active — run `nebula-remote pair`"))?;
+            .ok_or_else(|| anyhow::anyhow!("no pairing code is active: make one on that computer (Settings → Machines → Show a code, or `nebula-remote pair`)"))?;
         if now_ms() > pairing.expires_at {
             let _ = std::fs::remove_file(&self.pairing_path);
-            bail!("that pairing code expired — run `nebula-remote pair` again");
+            bail!("that pairing code expired: make a new one on that computer");
         }
         let normalized: String = code
             .chars()
@@ -117,7 +117,7 @@ impl Auth {
             let attempts = pairing.attempts + 1;
             if attempts >= CODE_ATTEMPTS {
                 let _ = std::fs::remove_file(&self.pairing_path);
-                bail!("wrong code too many times — run `nebula-remote pair` again");
+                bail!("wrong code too many times: make a new one on that computer");
             }
             let pairing = Pairing { attempts, ..pairing };
             write_private(&self.pairing_path, &serde_json::to_vec(&pairing)?)?;

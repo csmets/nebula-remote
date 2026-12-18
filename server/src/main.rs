@@ -571,16 +571,38 @@ async fn serve(args: ServeArgs) -> Result<()> {
         rules::hook::prune();
     });
 
+    let root_ca = cert::root_ca().context("reading mkcert's root CA")?;
+    let peers = nebula_remote::peers::Peers::load();
+    let discovery = nebula_remote::discover::Discovery::start(
+        ip,
+        port,
+        &nebula_remote::discover::Hello::of_this_machine(&root_ca),
+        peers.clone(),
+    );
+    // Stopping (systemd's SIGTERM, or Ctrl-C) takes the LAN announcement back first.
+    tokio::spawn({
+        let discovery = discovery.clone();
+        async move {
+            let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) else { return };
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            discovery.stop();
+            std::process::exit(0);
+        }
+    });
     let state = AppState {
         hub,
         auth: auth.clone(),
         notifier,
-        root_ca: Arc::new(cert::root_ca().context("reading mkcert's root CA")?),
+        root_ca: Arc::new(root_ca),
         projects_dir: Arc::new(args.projects_dir.unwrap_or_else(|| {
             std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("projects")
         })),
         tailnet_url: Default::default(),
-        peers: nebula_remote::peers::Peers::load(),
+        peers,
+        discovery,
     };
     state.peers.start();
     let tailnet_url = state.tailnet_url.clone();

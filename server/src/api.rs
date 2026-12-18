@@ -47,6 +47,8 @@ pub struct AppState {
     pub tailnet_url: Arc<RwLock<Option<String>>>,
     /// Other machines linked to this one: their sessions show here too.
     pub peers: Arc<Peers>,
+    /// Other machines running nebula-remote, found on the LAN and tailnet.
+    pub discovery: Arc<crate::discover::Discovery>,
 }
 
 pub fn router(state: AppState, web_dir: PathBuf) -> Router {
@@ -54,6 +56,8 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/me", get(me))
         .route("/me/unpair", post(unpair_me))
         .route("/machines", post(link_machine))
+        .route("/machines/nearby", get(nearby_machines))
+        .route("/pair/code", post(pairing_code))
         .route("/machines/{id}/unlink", post(unlink_machine))
         .route("/state", get(tree))
         .route("/events", get(events))
@@ -135,6 +139,7 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route_layer(middleware::from_fn_with_state(state.clone(), require_device));
     let api = Router::new()
         .route("/health", get(|| async { "ok" }))
+        .route("/hello", get(hello))
         .route("/pair", post(pair))
         .route("/push/key", get(push_key))
         .merge(private)
@@ -339,6 +344,42 @@ struct LinkMachine {
 async fn link_machine(State(state): State<AppState>, Json(body): Json<LinkMachine>) -> ApiResult<Json<crate::peers::MachineView>> {
     let machine = state.peers.link_machine(&body.address, &body.code).await.map_err(|e| bad(format!("{e:#}")))?;
     Ok(Json(machine))
+}
+
+/// What this server is, to anyone who asks: how another machine looking
+/// for nebula-remote on the tailnet tells it's one, and which.
+async fn hello(State(state): State<AppState>) -> Json<crate::discover::Hello> {
+    Json(crate::discover::Hello::of_this_machine(&state.root_ca))
+}
+
+#[derive(Deserialize, Default)]
+struct NearbyQuery {
+    /// Ask the tailnet again now, instead of using its last answers.
+    fresh: Option<String>,
+}
+
+async fn nearby_machines(State(state): State<AppState>, Query(q): Query<NearbyQuery>) -> Json<serde_json::Value> {
+    let found = state.discovery.nearby(q.fresh.is_some()).await;
+    Json(serde_json::json!({ "machines": found }))
+}
+
+#[derive(Serialize)]
+struct PairingCode {
+    code: String,
+    expires_at: i64,
+    /// Where this machine is reached: its LAN address, and its tailnet one
+    /// while Tailscale is up.
+    urls: Vec<String>,
+}
+
+/// A pairing code, made from the page: what another machine links this one
+/// with (or a phone pairs with), without a terminal here.
+async fn pairing_code(State(state): State<AppState>, Extension(device): Extension<Device>) -> ApiResult<Json<PairingCode>> {
+    let code = state.auth.new_pairing_code(None).map_err(failed)?;
+    tracing::info!(device = %device.name, "made a pairing code from the page");
+    let mut urls = vec![state.discovery.url.clone()];
+    urls.extend(state.tailnet_url.read().clone());
+    Ok(Json(PairingCode { code, expires_at: crate::config::now_ms() + crate::auth::CODE_TTL_MS, urls }))
 }
 
 async fn unlink_machine(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {

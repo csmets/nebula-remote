@@ -84,7 +84,7 @@ The server can drive agents that run shell commands, so:
 | Estimates | How long each session's current prompt is likely to take, on the map and the inbox | ✅ — see Estimates findings |
 | Rules | A project's rules, held to by every Claude session in it through hooks, with each session's report on its card | ✅ — see Rules findings |
 | Machines 1 | Link another machine's nebula-remote by address and pairing code: its sessions on this map, everything done to them forwarded there, terminals too | ✅ — see Machines findings |
-| Machines 2 | Find machines on the LAN (mDNS) and the tailnet, instead of typing an address | Not started |
+| Machines 2 | Find machines on the LAN (mDNS) and the tailnet, instead of typing an address; a pairing code from the page | ✅ — see Machines findings |
 | Machines 3 | One phone pairing for every machine (relay a linked machine's notifications); orchestrators starting workers on another machine | Not started |
 | Next? | Voice replies (phone mic → text), read-aloud of answers | Not started |
 
@@ -498,3 +498,43 @@ Chromium.
   Tidy and Decisions show this machine's only, and "open in the editor"
   opens it on the machine the worktree is on.
 
+### Finding machines (Machines 2)
+
+Verified with three servers on one PC (two on the LAN address, one on
+loopback), a stub `tailscale` printing a made-up tailnet for one of them,
+and `avahi-browse` as an outside witness: each server found the others,
+linking one found on the tailnet with a code made on its Settings page,
+a code used twice, a linked machine restarted on another port, and every
+server stopping.
+
+- **mDNS on the LAN, asked on the tailnet.** Tailscale carries no
+  multicast, so each server announces `_nebula-remote._tcp` with
+  `mdns-sd` (TXT: its instance id, name and CA fingerprint) and the
+  tailnet's online computers are asked for `/api/hello` on 8443, at most
+  once a minute and only while Settings → Machines is open. Phones (`OS`
+  android/iOS) aren't asked.
+- **Announced on the LAN address only.** `mdns-sd` would otherwise answer
+  on every interface, docker bridges and `tailscale0` included; it's
+  limited to the interface the server listens on. `--host 0.0.0.0`
+  announces the LAN address.
+- **Taken back when it stops.** SIGTERM and Ctrl-C unregister the
+  announcement first, so other machines drop it at once instead of when
+  their caches run out (avahi saw none left).
+- **The listener is a plain thread inside the runtime.** `mdns-sd` hands
+  events over a blocking channel; the thread enters the tokio runtime,
+  because following a machine that moved starts a task (without it, it
+  panicked and stopped listening).
+- **A linked machine is followed only once it can't be reached.** Every
+  address a machine is seen at is kept (the last four). The link moves
+  when the follower fails to connect there, or when it's seen somewhere
+  new while unreachable. Never while it's reachable: a laptop linked by its
+  tailnet address stays on it at home. Never when it answered refusing
+  (unpaired). An address claimed by a fake announcement gets nowhere: the
+  pinned CA has to sign what answers there before the token is sent.
+- **A pairing code from the page.** Settings → Machines → **Show a code**
+  (`POST /api/pair/code`, paired devices only, same-origin) makes the same
+  one-use, ten-minute code `nebula-remote pair` does, so linking needs no
+  terminal on either side. A phone can pair with it too.
+- **`/api/hello` is public and says little:** the app, the machine's name,
+  its instance id and CA fingerprint, all of them already in its mDNS
+  announcement or `/ca.crt`.

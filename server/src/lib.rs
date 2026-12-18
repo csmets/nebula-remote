@@ -7,6 +7,7 @@ pub mod config;
 pub mod daemon;
 pub mod decisions;
 pub mod diagram;
+pub mod discover;
 pub mod discussion;
 pub mod estimate;
 pub mod hub;

@@ -414,14 +414,19 @@ happens on the machine it runs on: replies, terminals, changes, notes,
 archiving. Starting a session in one of its projects starts it there.
 
 1. Run nebula-remote on both (`make install-service` on each).
-2. On the other machine, run `nebula-remote pair`.
-3. Here, open **Settings → Machines**, type its address (`192.168.1.50`,
-   `mac.local`, or its tailnet name) and the code, and tap **Link**.
+2. Here, open **Settings → Machines** (or **New → Link a machine** on the
+   map). Machines running nebula-remote on this network or your tailnet
+   are listed under **Nearby**: tap **Link…** beside the one you want.
+3. On that machine, open **Settings → Machines** and tap **Show a code**
+   (or run `nebula-remote pair` there). Enter the code here.
+
+Not listed? **Not listed? Type its address** takes `192.168.1.50`,
+`mac.local` or its tailnet name, with the code.
 
 Its projects get a tab with its name on the map. While it can't be reached
 they're faded, as they last were. Its certificate authority is trusted
 from the moment you link it: compare the fingerprint Settings shows with
-the one `nebula-remote pair` printed there. The link is one of that
+the one its Settings (or `nebula-remote pair`) shows. The link is one of that
 machine's `nebula-remote devices`. **Unlink…** in Settings ends it from
 this side, `nebula-remote revoke` from the other.
 
@@ -430,6 +435,15 @@ machine still sends its own notifications, so pair the phone with each
 one whose notifications you want. On the desktop the firewall rule in
 [Setup](#setup) already lets the Mac in. On the Mac, allow incoming
 connections when macOS asks.
+
+Each server announces itself on the LAN over mDNS (`_nebula-remote._tcp`,
+on its LAN address only) and asks your tailnet's computers whether they
+run it (`/api/hello` on 8443), so finding one needs UDP 5353 open for
+multicast: ufw's default `before.rules` allows it. A linked machine that
+turns up at another address (a new DHCP lease, or the LAN while Tailscale's
+down) is followed there once it can't be reached where it was; its pinned
+CA still has to vouch for it. Being found grants nothing: linking still
+takes a code from that machine.
 
 ## Commands
 
