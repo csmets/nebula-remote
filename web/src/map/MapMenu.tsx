@@ -224,7 +224,7 @@ export function MapMenu({
         label: project.muted ? "Unmute notifications" : "Mute notifications",
         onClick: attempt(async () => {
           onClose();
-          await setProjectMuted(project.id, !project.muted);
+          await setProjectMuted(project.id, !project.muted, project.machine);
         }),
       },
       { label: "Remove from nebula…", hint: "The folder stays on disk", danger: true, onClick: () => setMode("remove") },

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import Markdown from "react-markdown";
 import { Link, useParams, useSearchParams } from "react-router";
 import remarkGfm from "remark-gfm";
-import { api, apiPath, ApiError, errorText, type Agent, type Changes, type FileDiff, type LaunchOptions } from "../api";
+import { api, apiPath, ApiError, errorText, onMachine, type Agent, type Changes, type FileDiff, type LaunchOptions } from "../api";
 import { ResizeHandle, useStoredWidth, useViewportWidth } from "../components/resize";
 import { ChatPane } from "../map/Inspector";
 import type { Scope } from "../pages/Changes";
@@ -516,7 +516,7 @@ export default function CodePage() {
       if (to) {
         await api(apiPath`/api/agents/${to.id}/send`, { body: { text, dismiss } });
       } else {
-        const o = await api<LaunchOptions>("/api/launch");
+        const o = await api<LaunchOptions>(`/api/launch${onMachine(worktree.machine)}`);
         const harness = o.harnesses.find((h) => h.id === o.default_harness) ?? o.harnesses[0];
         const started = await api<{ agent_id: string }>("/api/sessions", {
           body: {

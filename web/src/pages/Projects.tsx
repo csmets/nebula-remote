@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { ago, api, apiPath, errorText, projectsByActivity, setProjectMuted, type Agent, type Tree, type Worktree, type WorktreeCheck } from "../api";
-import { field } from "../components/form";
+import { ago, api, apiPath, errorText, onMachine, projectsByActivity, setProjectMuted, type Agent, type Tree, type Worktree, type WorktreeCheck } from "../api";
+import { field, Segmented } from "../components/form";
 import { BellIcon, Button, Card, Header, IssueIcon, NotesIcon, PullRequestIcon, StatusDot, useNow } from "../components/ui";
 import { openCount, useNotes } from "../notes/Notes";
 import { RulesLink } from "../rules/Rules";
@@ -80,7 +80,7 @@ export function ProjectPage() {
             <div className="truncate font-mono text-xs text-muted">{project.path}</div>
           </div>
         }
-        right={<MuteButton projectId={id} muted={project.muted} />}
+        right={<MuteButton projectId={id} muted={project.muted} machine={project.machine} />}
       />
       <main className="mx-auto max-w-2xl space-y-4 px-4 py-4 pb-10">
         {project.muted && <p className="text-sm text-muted">Notifications are muted for this project.</p>}
@@ -132,11 +132,11 @@ function NotesCard({ projectId }: { projectId: string }) {
   );
 }
 
-function MuteButton({ projectId, muted }: { projectId: string; muted: boolean }) {
+function MuteButton({ projectId, muted, machine }: { projectId: string; muted: boolean; machine?: string }) {
   const [busy, setBusy] = useState(false);
   const toggle = async () => {
     setBusy(true);
-    await setProjectMuted(projectId, !muted).catch(() => {});
+    await setProjectMuted(projectId, !muted, machine).catch(() => {});
     setBusy(false);
   };
   return (
@@ -319,22 +319,33 @@ export function AddProject() {
 
 /** A new empty project, or a repo already on disk. */
 export function AddProjectForm({ onAdded }: { onAdded: (projectId: string) => void }) {
+  const { tree } = useLive();
+  const machines = tree?.machines ?? [];
+  // Which machine it goes on: "" is this one.
+  const [machine, setMachine] = useState("");
   const [candidates, setCandidates] = useState<{ dir: string; repos: { name: string; path: string }[] } | null>(null);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    api<{ dir: string; repos: { name: string; path: string }[] }>("/api/projects/candidates").then(setCandidates, (e) =>
-      setError(errorText(e)),
+    let current = true;
+    setCandidates(null);
+    setError(null);
+    api<{ dir: string; repos: { name: string; path: string }[] }>(`/api/projects/candidates${onMachine(machine)}`).then(
+      (c) => current && setCandidates(c),
+      (e) => current && setError(errorText(e)),
     );
-  }, []);
+    return () => {
+      current = false;
+    };
+  }, [machine]);
 
   const add = async (key: string, body: { path?: string; name?: string }) => {
     setBusy(key);
     setError(null);
     try {
-      const { project_id } = await api<{ project_id: string }>("/api/projects", { body });
+      const { project_id } = await api<{ project_id: string }>(`/api/projects${onMachine(machine)}`, { body });
       onAdded(project_id);
     } catch (e) {
       setError(errorText(e));
@@ -345,6 +356,13 @@ export function AddProjectForm({ onAdded }: { onAdded: (projectId: string) => vo
   return (
     <>
       <div className="space-y-4">
+        {machines.length > 0 && (
+          <Segmented<string>
+            value={machine}
+            onChange={setMachine}
+            options={[["", "This machine"], ...machines.map((m): [string, string] => [m.id, m.name])]}
+          />
+        )}
         {error && <p className="rounded-lg bg-red/10 p-3 text-sm text-red">{error}</p>}
         <Card>
           <h2 className="font-medium">New empty project</h2>

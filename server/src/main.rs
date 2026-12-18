@@ -527,7 +527,13 @@ fn host(args: &HostArgs) -> Result<IpAddr> {
 
 fn cert_hosts(ip: IpAddr, tailnet: Option<&Tailnet>) -> Vec<String> {
     let name = config::hostname();
-    let mut hosts = vec![ip.to_string(), "localhost".into(), "127.0.0.1".into()];
+    // What machines linked to this one check, wherever they reach it.
+    let mut hosts = vec![
+        ip.to_string(),
+        "localhost".into(),
+        "127.0.0.1".into(),
+        nebula_remote::peers::cert_name(&config::instance_id()),
+    ];
     if !name.is_empty() {
         hosts.push(name.clone());
         hosts.push(format!("{name}.local"));
@@ -571,16 +577,40 @@ async fn serve(args: ServeArgs) -> Result<()> {
         rules::hook::prune();
     });
 
+    let root_ca = cert::root_ca().context("reading mkcert's root CA")?;
+    let peers = nebula_remote::peers::Peers::load();
+    let discovery = nebula_remote::discover::Discovery::start(
+        ip,
+        port,
+        &nebula_remote::discover::Hello::of_this_machine(&root_ca),
+        peers.clone(),
+    );
+    // Stopping (systemd's SIGTERM, or Ctrl-C) takes the LAN announcement back first.
+    tokio::spawn({
+        let discovery = discovery.clone();
+        async move {
+            let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) else { return };
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            discovery.stop();
+            std::process::exit(0);
+        }
+    });
     let state = AppState {
         hub,
         auth: auth.clone(),
         notifier,
-        root_ca: Arc::new(cert::root_ca().context("reading mkcert's root CA")?),
+        root_ca: Arc::new(root_ca),
         projects_dir: Arc::new(args.projects_dir.unwrap_or_else(|| {
             std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("projects")
         })),
         tailnet_url: Default::default(),
+        peers,
+        discovery,
     };
+    state.peers.start();
     let tailnet_url = state.tailnet_url.clone();
     let app = api::router(state, args.web_dir);
     let tls = RustlsConfig::from_pem_file(&certs.cert, &certs.key).await?;
@@ -643,13 +673,23 @@ async fn serve_tailnet(
 }
 
 fn print_pairing(auth: &Auth, host: &str, port: u16) -> Result<()> {
-    let code = auth.new_pairing_code(None)?;
+    let root_ca = cert::root_ca().ok();
+    let code = auth.new_pairing_code(None, root_ca.as_deref())?;
     let url = format!("https://{host}:{port}/pair#{code}");
     let qr = QrCode::new(url.as_bytes())?
         .render::<Dense1x2>()
         .quiet_zone(true)
         .build();
     println!("\n{qr}\nPair a phone: scan the code, or open {url}");
-    println!("Pairing code {code} — works once, for 10 minutes.\n");
+    println!("Pairing code {code} — works once, for 10 minutes.");
+    // Linking another machine to this one takes the same code: its last
+    // group tells that machine it reached this one.
+    let fingerprint = root_ca.map(|ca| nebula_remote::peers::own_fingerprint(&ca)).unwrap_or_default();
+    println!("To link another machine's nebula-remote to this one, enter this code and https://{host}:{port} in its Settings → Machines.");
+    if !fingerprint.is_empty() {
+        println!("This machine's fingerprint: {fingerprint}\n");
+    } else {
+        println!();
+    }
     Ok(())
 }

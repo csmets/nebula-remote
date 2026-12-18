@@ -405,11 +405,65 @@ and its old pairing is removed, so nothing arrives twice. Then turn
 notifications on again, add the new page to the home screen, and remove the
 old icon. It works at home too, as long as Tailscale is on.
 
+## Machines
+
+Running nebula on more than one computer (a desktop and a MacBook, say)?
+Link them, and one page shows every machine's projects and sessions: on the
+map, in the inbox, in the new-session form. Everything you do to a session
+happens on the machine it runs on: replies, terminals, changes, notes,
+archiving. Starting a session in one of its projects starts it there.
+
+1. Run nebula-remote on both (`make install-service` on each).
+2. Here, open **Settings → Machines** (or **New → Link a machine** on the
+   map). Machines running nebula-remote on this network or your tailnet
+   are listed under **Nearby**: tap **Link…** beside the one you want.
+3. On that machine, open **Settings → Machines** and tap **Show a code**
+   (or run `nebula-remote pair` there). Enter all of it here, three groups:
+   `XXXX-XXXX-YYYY`.
+
+Not listed? **Not listed? Type its address** takes `192.168.1.50`,
+`mac.local` or its tailnet name, with the code.
+
+Its projects get a tab with its name on the map. While it can't be reached
+they're faded, as they last were. The link is one of that machine's
+`nebula-remote devices`. **Unlink…** in Settings ends it from this side,
+`nebula-remote revoke` from the other.
+
+The code's last group is made from that machine's certificate authority.
+Before the code leaves this machine, it checks the CA of whatever answered
+at that address against it, so something answering in that machine's place
+(a spoofed `mac.local`, a fake entry under Nearby) is refused and never sees
+the code. From then on only a certificate that CA issued for that machine's
+own id (`<id>.nebula-remote.invalid`, which each server adds to its own
+certificate) is accepted, at any address. A phone can pair with the same
+code; it needs only the first two groups.
+
+Link them both ways if you'd like to be able to open either one. Each
+machine still sends its own notifications, so pair the phone with each
+one whose notifications you want. On the desktop the firewall rule in
+[Setup](#setup) already lets the Mac in. On the Mac, allow incoming
+connections when macOS asks.
+
+Each server announces itself on the LAN over mDNS (`_nebula-remote._tcp`,
+on its LAN address only) and asks your tailnet's computers whether they
+run it (`/api/hello` on 8443), so finding one needs UDP 5353 open for
+multicast: ufw's default `before.rules` allows it. A linked machine that
+turns up at another address (a new DHCP lease, or the LAN while Tailscale's
+down) is followed there once it can't be reached where it was, and kept
+once it's reached there. Being found grants nothing: linking still takes a
+code from that machine, checked as above.
+
+A linked machine is trusted with what you do to its own sessions, not with
+this one. Its answers are served here as JSON, text or pictures only, under
+this machine's sandbox policy, so nothing it sends runs as a page here. Its
+items' ids must be plain ids, and they never take over one of this
+machine's own ids or routes.
+
 ## Commands
 
 | | |
 |---|---|
-| `nebula-remote pair` | Code + QR to pair a phone (at the Tailscale address when it's up) |
+| `nebula-remote pair` | Code + QR to pair a phone (at the Tailscale address when it's up), or to link another machine to this one |
 | `nebula-remote devices` | List paired devices |
 | `nebula-remote revoke <id>` | Unpair one (and drop its notifications) |
 | `nebula-remote group …` | Run by a group's orchestrator (see [Groups](#groups)) |
@@ -423,7 +477,7 @@ old icon. It works at home too, as long as Tailscale is on.
 | `make uninstall-service` | Stop and remove the service |
 
 Data lives in `~/.local/share/nebula-remote/` (TLS cert, VAPID key, paired
-device token hashes, push subscriptions, notification settings, the map's
+device token hashes, linked machines and their tokens, push subscriptions, notification settings, the map's
 layout, groups and their orchestrators' folders, projects' rules and each
 session's rules report). The local CA is mkcert's, in
 `~/.local/share/mkcert/`. Its private key never leaves the PC.

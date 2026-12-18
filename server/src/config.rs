@@ -69,10 +69,54 @@ pub async fn tailnet() -> Option<Tailnet> {
     Some(Tailnet { ip, name })
 }
 
+/// This machine's host name, without `.local`: `/etc/hostname` on Linux,
+/// `hostname` where there's none (macOS).
 pub fn hostname() -> String {
-    std::fs::read_to_string("/etc/hostname")
-        .map(|h| h.trim().to_string())
-        .unwrap_or_default()
+    let name = std::fs::read_to_string("/etc/hostname")
+        .ok()
+        .or_else(|| run("hostname", &[]))
+        .unwrap_or_default();
+    let name = name.trim();
+    name.strip_suffix(".local").unwrap_or(name).to_string()
+}
+
+/// What another machine calls this one: macOS's computer name
+/// ("Clyde's MacBook Pro"), else the host name.
+pub fn machine_name() -> String {
+    run("scutil", &["--get", "ComputerName"])
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(hostname)
+}
+
+fn run(program: &str, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// This server's own id, made once: how a linked machine tells it apart
+/// from itself, and from a second link to the same machine.
+pub fn instance_id() -> String {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        let path = data_dir().join("instance");
+        if let Some(id) = std::fs::read_to_string(&path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            return id;
+        }
+        let mut bytes = [0u8; 8];
+        rand::fill(&mut bytes);
+        let id = hex::encode(bytes);
+        if let Err(e) = write_private(&path, id.as_bytes()) {
+            tracing::warn!(error = %e, "couldn't keep this server's instance id");
+        }
+        id
+    })
+    .clone()
 }
 
 /// Writes through a temp file and a rename, readable by this user only.
