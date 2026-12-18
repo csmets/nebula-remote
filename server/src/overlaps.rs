@@ -14,7 +14,7 @@ use crate::outcome::git::lines_in;
 use anyhow::{bail, Context, Result};
 use nebula_core::{Agent, AgentRole, Project, Worktree};
 use serde::Serialize;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Untracked files listed per checkout: past this, a generated folder
@@ -343,8 +343,9 @@ fn choose<'a>(explicit: Option<&str>, projects: &'a [Project], worktrees: &[Work
         .and_then(|id| agents.iter().find(|a| a.id.as_str() == id));
     if caller.is_some_and(|a| a.role == AgentRole::Orchestrator) {
         if let Ok(group) = crate::groups::resolve(None) {
-            let ids: HashSet<&str> = group.projects.iter().map(String::as_str).collect();
-            return Ok(projects.iter().filter(|p| ids.contains(p.id.as_str())).collect());
+            if let Some(ids) = group.scope() {
+                return Ok(projects.iter().filter(|p| ids.contains(p.id.as_str())).collect());
+            }
         }
         return Ok(projects.iter().collect());
     }

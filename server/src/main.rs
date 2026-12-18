@@ -53,6 +53,10 @@ enum Command {
     /// worker in one of them, and hear when it finishes. Groups themselves
     /// are made on the map.
     Group(GroupArgs),
+    /// Task orchestrators: one per piece of work, as many as you like, in
+    /// any project or a few. The global orchestrator starts them (`task
+    /// new`); each runs its own workers with the rest.
+    Task(TaskArgs),
     /// The files parallel checkouts of a project both change, and what the
     /// base changed under a branch since it left. Run it before starting
     /// workers, to keep their tasks off each other's files.
@@ -218,6 +222,70 @@ enum GroupCommand {
     Release { session: String },
 }
 
+#[derive(clap::Args)]
+struct TaskArgs {
+    /// The task's id or name (default: the task whose orchestrator runs this).
+    #[arg(long, global = true)]
+    task: Option<String>,
+    #[command(subcommand)]
+    command: TaskCommand,
+}
+
+#[derive(Subcommand)]
+enum TaskCommand {
+    /// Start a task orchestrator: a session of its own that plans this task,
+    /// starts and coordinates its workers, and hears when they finish.
+    New {
+        /// A short name for the task ("Login redirect", "Q3 cleanup").
+        #[arg(long)]
+        name: String,
+        /// Keep it to this project (name or id); repeat for several.
+        /// Without it, it may work in any project.
+        #[arg(long = "project", value_name = "PROJECT")]
+        projects: Vec<String>,
+        /// Its color on the map (a name `nebula-remote color list` shows,
+        /// or #rrggbb); its workers' worktrees get it. Default: a free one.
+        #[arg(long)]
+        color: Option<String>,
+        /// What it should do: its first prompt. Several words need no quotes.
+        #[arg(required = true, trailing_var_arg = true)]
+        brief: Vec<String>,
+    },
+    /// Every task orchestrator, with its workers.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// The task's projects, and its workers with their status.
+    Show {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Start a worker on part of the task. Its worktree gets the task's color.
+    Spawn {
+        /// The project's name or id.
+        #[arg(long)]
+        project: String,
+        /// Work on this branch, in its worktree (cut when there's none);
+        /// without it, in the root checkout.
+        #[arg(long)]
+        branch: Option<String>,
+        /// The session's name (default: it titles itself).
+        #[arg(long)]
+        name: Option<String>,
+        /// A color other than the task's own.
+        #[arg(long)]
+        color: Option<String>,
+        /// What the worker should do; several words need no quotes.
+        #[arg(required = true, trailing_var_arg = true)]
+        work: Vec<String>,
+    },
+    /// Coordinate a session that was started some other way.
+    Adopt { session: String },
+    /// Stop hearing about a worker.
+    Release { session: String },
+}
+
 #[derive(Subcommand)]
 enum OrchestratorCommand {
     /// Make the orchestrator session, once, in a folder of its own.
@@ -320,6 +388,27 @@ async fn main() -> Result<()> {
                 }
                 GroupCommand::Adopt { session } => groups::adopt(&group, &session).await,
                 GroupCommand::Release { session } => groups::release_cli(&group, &session),
+            }
+        }
+        Command::Task(args) => {
+            let task = || -> Result<groups::Group> {
+                let task = groups::resolve(args.task.as_deref())?;
+                anyhow::ensure!(task.is_task(), "“{}” is a group: use `nebula-remote group`", task.name);
+                Ok(task)
+            };
+            match args.command {
+                TaskCommand::New { name, projects, color, brief } => {
+                    let how = groups::NewTask { name: &name, projects: &projects, color: color.as_deref(), brief: &brief.join(" ") };
+                    groups::new_task_cli(how).await
+                }
+                TaskCommand::List { json } => groups::list_tasks_cli(json).await,
+                TaskCommand::Show { json } => groups::show(&task()?, json).await,
+                TaskCommand::Spawn { project, branch, name, color, work } => {
+                    let spawn = groups::Spawn { project: &project, branch: branch.as_deref(), name: name.as_deref(), color: color.as_deref() };
+                    groups::spawn(&task()?, spawn, &work.join(" ")).await
+                }
+                TaskCommand::Adopt { session } => groups::adopt(&task()?, &session).await,
+                TaskCommand::Release { session } => groups::release_cli(&task()?, &session),
             }
         }
         Command::Overlaps { project, json } => nebula_remote::overlaps::cli(project.as_deref(), json).await,

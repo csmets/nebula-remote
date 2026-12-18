@@ -139,7 +139,7 @@ export function ProjectPanel({
     .sort((a, b) => Number(b.is_main) - Number(a.is_main) || a.branch.localeCompare(b.branch));
   const agentsIn = (id: string) => tree.agents.filter((a) => a.worktree_id === id).sort((a, b) => a.id.localeCompare(b.id));
   const sessions = tree.agents.filter((a) => worktrees.some((w) => w.id === a.worktree_id)).length;
-  const group = tree.groups.find((g) => g.projects.includes(project.id));
+  const group = tree.groups.find((g) => g.kind !== "task" && g.projects.includes(project.id));
   const done = archivable(tree.agents.filter((a) => worktrees.some((w) => w.id === a.worktree_id)));
   const [tab, setTab] = useState<ProjectTab>(openOn !== undefined ? "issues" : lastProjectTab);
   const notes = useNotes(project.id);
@@ -184,6 +184,7 @@ export function ProjectPanel({
               group
                 ? { label: `Open the group “${group.name}”`, hint: "Its orchestrator and workers", onClick: () => onSelect({ kind: "group", id: group.id }) }
                 : { label: "Group with other projects…", hint: "Plan a feature across them, with an orchestrator", onClick: () => onSelect({ kind: "new-group", projects: [project.id] }) },
+              { label: "Task orchestrator here…", hint: "An orchestrator of its own for one piece of work", onClick: () => onSelect({ kind: "new-task", projects: [project.id] }) },
               { label: "Rename…", hint: "Only nebula's label: the folder keeps its name", onClick: () => setRenaming(true) },
               {
                 label: project.muted ? "Unmute notifications" : "Mute notifications",

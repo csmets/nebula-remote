@@ -112,6 +112,8 @@ export function Inspector({
         <GroupPanel key={group.id} tree={tree} group={group} onSelect={onSelect} onClose={onClose} />
       ) : selection.kind === "new-group" ? (
         <NewGroupPanel tree={tree} projects={selection.projects} onCreated={onCreated} onClose={onClose} />
+      ) : selection.kind === "new-task" ? (
+        <NewGroupPanel task tree={tree} projects={selection.projects} onCreated={onCreated} onClose={onClose} />
       ) : (
         <>
           <PanelHeader title="Gone" subtitle="It was archived or removed." onClose={onClose} />

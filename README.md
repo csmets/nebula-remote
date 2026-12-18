@@ -247,6 +247,44 @@ Drag a group by its header to move all of its projects. Its panel's
 **Projects** tab adds and removes projects, and hands any session in them to
 the orchestrator (**Coordinate**) or takes it back (**Release**).
 
+## Task orchestrators
+
+nebula's orchestrator sees every project, which is too much for work that
+has nothing in common. A **task orchestrator** is an orchestrator for one
+piece of work. You can run as many as you like, each in its own lane. Two
+can work in the same repo, each in its own worktrees, without mixing up
+whose sessions are whose.
+
+Start one from the map (**New → Task orchestrator**, or **Task
+orchestrator here…** on a project's menu). Give it a name, say what it
+should do, and if you want, pick the projects it should keep to. With none
+picked, it may work in any project. Or ask nebula's orchestrator, by typing
+or by voice ("start an orchestrator for the login redirect in the API"). It
+runs `nebula-remote task new` and hands the task over.
+
+Each one gets a color of its own. Every worker it starts gets a worktree in
+that color, so the map shows which worktrees belong to which task. Running
+tasks are listed under the map's top bar: tap one for its orchestrator's
+chat, its workers, and the projects it keeps to. Like a group's
+orchestrator, it plans the work, shows you the plan, starts its workers,
+hears when each finishes or needs you, and reports when it's all done. A
+session works for one orchestrator at a time: handing it to another one
+(**Coordinate**) takes it away from the first. **End task** stops the
+orchestrator. Its workers, their worktrees and their colors stay.
+
+It runs in `~/.local/share/nebula-remote/groups/<id>/` (shown in nebula as
+"*Name* (task)"), with its settings in `~/.local/share/nebula-remote/tasks/<id>.json`,
+and uses these from its own session:
+
+| | |
+|---|---|
+| `nebula-remote task show` | Its projects, and its workers with their status |
+| `nebula-remote task spawn --project <p> --branch <b> <work>` | Start a worker (its worktree gets the task's color) |
+| `nebula-remote task adopt <session>` / `release <session>` | Coordinate a session started by hand, or stop |
+
+nebula's orchestrator uses `nebula-remote task new --name <name> [--project
+<p>]... [--color <c>] <task>` and `nebula-remote task list`.
+
 ## Overlaps
 
 Parallel branches are cheap until two of them edit the same file: then one
@@ -304,6 +342,7 @@ old icon. It works at home too, as long as Tailscale is on.
 | `nebula-remote devices` | List paired devices |
 | `nebula-remote revoke <id>` | Unpair one (and drop its notifications) |
 | `nebula-remote group …` | Run by a group's orchestrator (see [Groups](#groups)) |
+| `nebula-remote task …` | Start and run task orchestrators (see [Task orchestrators](#task-orchestrators)) |
 | `nebula-remote overlaps [--project p] [--json]` | Files parallel branches both change (see [Overlaps](#overlaps)) |
 | `nebula-remote cert` | Reissue the HTTPS certificate (done automatically when an address changes) |
 | `journalctl --user -u nebula-remote -f` | Server log |

@@ -11,6 +11,8 @@
       "Bash(nebula ask:*)",
       "Bash(nebula-remote overlaps:*)",
       "Bash(nebula-remote color:*)",
+      "Bash(nebula-remote task new:*)",
+      "Bash(nebula-remote task list:*)",
       "Bash(gh pr view:*)",
       "Bash(gh pr list:*)",
       "Bash(gh pr checks:*)",

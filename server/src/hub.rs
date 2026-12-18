@@ -342,13 +342,17 @@ impl Hub {
     }
 
     /// Picks up colors set from the CLI (an orchestrator's), which writes
-    /// the files without telling the server.
+    /// the files without telling the server, and task orchestrators the
+    /// global orchestrator started the same way.
     pub async fn watch_colors(self: Arc<Self>) {
         loop {
             tokio::time::sleep(COLOR_CHECK).await;
             let fresh = colors::all();
+            let tasks = self.groups.reload_tasks();
             if *self.colors.read() != fresh {
                 *self.colors.write() = fresh;
+                self.bump();
+            } else if tasks {
                 self.bump();
             }
         }
@@ -769,7 +773,8 @@ impl Hub {
         let tree = self.tree.read();
         let projects: Vec<Project> = tree.projects.values().cloned().collect();
         let worktrees: Vec<Worktree> = tree.worktrees.values().cloned().collect();
-        groups::resolve_members(group, &projects, &worktrees)
+        let agents: Vec<Agent> = tree.agents.values().cloned().collect();
+        groups::resolve_members(group, &projects, &worktrees, &agents)
     }
 
     /// The project that is a group's orchestrator folder.
@@ -1046,6 +1051,9 @@ impl Hub {
                 let orchestrator = groups::find_orchestrator(&g, &all_projects, &all_worktrees, &all_agents);
                 let folder = groups::folder_project(&g.id, all_projects.iter().copied());
                 GroupView {
+                    kind: g.kind,
+                    color: g.color,
+                    brief: g.brief,
                     projects: g.projects.iter().filter(|p| tree.projects.contains_key(&ProjectId::from((*p).clone()))).cloned().collect(),
                     orchestrator: orchestrator.map(|a| a.id.to_string()),
                     orchestrator_project: folder.map(|p| p.id.to_string()),
@@ -1093,8 +1101,14 @@ struct ArchivedView {
 #[derive(Serialize)]
 struct GroupView {
     id: String,
+    /// A group of projects, or a task orchestrator.
+    kind: groups::Kind,
     name: String,
-    /// Its projects that nebula still has.
+    /// A task's color, which its workers' worktrees get.
+    color: Option<String>,
+    /// What a task was started for.
+    brief: Option<String>,
+    /// Its projects that nebula still has (a task with none: any project).
     projects: Vec<String>,
     /// Its orchestrator session, while there is one.
     orchestrator: Option<String>,

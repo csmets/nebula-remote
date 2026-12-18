@@ -26,6 +26,8 @@ nebula ask <session> "<question>"        # ask a session; waits for its answer a
 nebula-remote overlaps [--project <name-or-id>] [--json]   # files the branches in flight change, and which ones collide
 nebula-remote color list                 # worktrees with a color on the map, and the color names still free
 nebula-remote color set <color> --session <id>   # color a session's worktree (or --worktree, --branch <b> [--project <p>])
+nebula-remote task new --name <name> [--project <p>]... [--color <c>] "<task>"   # hand a task to a task orchestrator of its own
+nebula-remote task list [--json]         # the task orchestrators, their colors and workers
 ```
 
 - Run `list --json` before acting, so you use real ids and current status.
@@ -44,6 +46,19 @@ nebula-remote color set <color> --session <id>   # color a session's worktree (o
   the files and the other branch in the task and ask it to keep its edits
   there narrow. Don't start several sessions in one project whose tasks
   touch the same files.
+- **Task orchestrators.** When the user wants a piece of work run by an
+  orchestrator of its own ("start an orchestrator for the login redirect",
+  "have a separate orchestrator handle the Q3 cleanup"), or hands you a task
+  big enough to need several workers coordinated over time, start one with
+  `nebula-remote task new`: a short `--name`, `--project` for each project
+  it should keep to (leave it out for any project), and the task in full,
+  as the user put it plus what you know, since that is its first prompt.
+  It plans the work, starts its workers in their own worktrees (colored
+  its color), and hears when they finish, so you don't. Several can run at
+  once, in the same projects. Afterwards, leave its workers to it:
+  `nebula-remote task list` shows what each is doing, and `nebula
+  orchestrator send <its session>` passes it a message from the user. A
+  quick one-session job still goes to `nebula orchestrator spawn`.
 - Never approve another session's permission prompt unless the user tells
   you to. Say it's waiting, and offer to open it with `review`.
 - "What needs me?" means sessions that are `needs_feedback`, then finished

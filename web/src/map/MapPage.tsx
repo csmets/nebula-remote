@@ -20,6 +20,7 @@ import { OverlapPopup } from "../overlaps/Overlaps";
 import { restoreAll } from "./Archived";
 import { MapMenu, type MenuTarget } from "./MapMenu";
 import { GroupFrame, GroupIcon } from "./GroupFrame";
+import { TaskDock } from "./TaskDock";
 import { FilterButton, isFiltering, passes, readLabels, useMapFilter, type Labels, type MapFilter } from "./Filter";
 import { Inspector, PANEL_DEFAULT, panelWidthFor } from "./Inspector";
 import { Menu } from "./panel";
@@ -288,12 +289,22 @@ export function MapPage() {
     },
     [view, flyTo],
   );
+  /** Where a task orchestrator's workers are on the map. */
+  const taskRect = useCallback(
+    (id: string): Rect | null => {
+      const task = tree?.groups.find((g) => g.id === id);
+      if (!task) return null;
+      const worktrees = new Set(task.workers.map((w) => tree?.agents.find((a) => a.id === w)?.worktree_id));
+      return bounds([...worktrees].map((w) => (w ? cardRect(w) : null)).filter((r): r is Rect => r !== null));
+    },
+    [tree, cardRect],
+  );
   const focusGroup = useCallback(
     (id: string) => {
       setSelection({ kind: "group", id });
-      focusRect(frames.get(id) ?? null, true, 1);
+      focusRect(frames.get(id) ?? taskRect(id), true, 1);
     },
-    [frames, focusRect],
+    [frames, taskRect, focusRect],
   );
   const focusAgent = useCallback(
     (id: string) => {
@@ -345,7 +356,7 @@ export function MapPage() {
         : made.kind === "worktree"
           ? tree.worktrees.some((w) => w.id === made.id) && cardRect(made.id) !== null
           : made.kind === "group"
-            ? tree.groups.some((g) => g.id === made.id) && frames.has(made.id)
+            ? tree.groups.some((g) => g.id === made.id && (g.kind === "task" || frames.has(made.id)))
             : tree.projects.some((p) => p.id === made.id) && districtRect(made.id) !== null;
     if (there) {
       setMade(null);
@@ -625,7 +636,7 @@ export function MapPage() {
       rect = d && { ...d, w: Math.min(d.w, 600), h: 70 };
     } else if (sel.kind === "group") {
       const f = frames.get(sel.id);
-      rect = f ? { ...f, w: Math.min(f.w, 700), h: GROUP_HEAD } : null;
+      rect = f ? { ...f, w: Math.min(f.w, 700), h: GROUP_HEAD } : taskRect(sel.id);
     } else if (sel.kind === "worktree" || sel.kind === "agent") {
       const worktreeId = sel.kind === "worktree" ? sel.id : tree.agents.find((a) => a.id === sel.id)?.worktree_id;
       rect = worktreeId ? cardRect(worktreeId) : null;
@@ -752,6 +763,7 @@ export function MapPage() {
         onNewSession={() => newSession()}
         onAddProject={() => setSelection({ kind: "add-project" })}
         onNewGroup={() => setSelection({ kind: "new-group" })}
+        onNewTask={() => setSelection({ kind: "new-task" })}
         filterButton={
           <FilterButton
             filter={filter}
@@ -763,6 +775,8 @@ export function MapPage() {
           />
         }
       />
+
+      {tree && <TaskDock tree={tree} selected={selection?.kind === "group" ? selection.id : null} onPick={focusGroup} />}
 
       <div className="absolute bottom-3 left-3 flex items-center gap-1 rounded-xl border border-line bg-surface/90 p-1 shadow-lg backdrop-blur">
         <IconButton label="Zoom out (-)" onClick={() => zoomBy(1 / 1.4)}>
@@ -916,6 +930,7 @@ function Hud({
   onNewSession,
   onAddProject,
   onNewGroup,
+  onNewTask,
   filterButton,
 }: {
   totals: Record<Heat, number>;
@@ -926,6 +941,7 @@ function Hud({
   onNewSession: () => void;
   onAddProject: () => void;
   onNewGroup: () => void;
+  onNewTask: () => void;
   filterButton: ReactNode;
 }) {
   const shown = (["needs", "running", "done"] as const).filter((h) => totals[h] > 0);
@@ -966,6 +982,7 @@ function Hud({
         items={[
           { label: "New session", hint: "Where you're looking, or pick a place", keys: "N", onClick: onNewSession },
           { label: "Add a project", hint: "A repo on disk, or a new empty one", onClick: onAddProject },
+          { label: "Task orchestrator", hint: "An orchestrator of its own for one piece of work", onClick: onNewTask },
           { label: "Group projects", hint: "Plan a feature across repos, with an orchestrator", onClick: onNewGroup },
         ]}
       />
@@ -1030,7 +1047,9 @@ function Search({ tree, onPick, onClose }: { tree: Tree; onPick: (p: Pick) => vo
     }
     for (const g of tree.groups) {
       const names = g.projects.map((id) => projectName.get(id) ?? "").filter(Boolean);
-      out.push({ kind: "group", id: g.id, label: g.name, sub: `group · ${names.join(" + ")}`, hay: `${g.name} ${names.join(" ")} group`.toLowerCase(), rank: 5 });
+      const task = g.kind === "task";
+      const sub = task ? `task orchestrator · ${names.join(" + ") || "any project"}` : `group · ${names.join(" + ")}`;
+      out.push({ kind: "group", id: g.id, label: g.name, sub, hay: `${g.name} ${names.join(" ")} ${task ? "task orchestrator" : "group"}`.toLowerCase(), rank: 5 });
     }
     return out;
   }, [tree]);
