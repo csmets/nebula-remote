@@ -518,13 +518,18 @@ struct Place {
     top: PathBuf,
 }
 
-/// The project with rules on whose checkout (or one of its worktrees)
-/// holds `cwd`. Cheap when no project has rules: no git then.
+/// The project whose checkout (or one of its worktrees) holds `cwd`, when
+/// it has a rule on. Cheap when no project has rules: no git then.
 async fn locate(cwd: &Path) -> Option<Place> {
-    let projects = super::all();
-    if projects.is_empty() {
+    if !super::any() {
         return None;
     }
+    locate_in(&super::dir(), cwd).await
+}
+
+/// Each project's rules are its own: a session gets the rules of the one
+/// project its checkout belongs to, matched by exact path, or none.
+async fn locate_in(dir: &Path, cwd: &Path) -> Option<Place> {
     let out = git(cwd, &["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], None).await.ok()?;
     let mut lines = out.lines();
     let top = PathBuf::from(lines.next()?);
@@ -532,7 +537,18 @@ async fn locate(cwd: &Path) -> Option<Place> {
     // A worktree's common dir is the main checkout's `.git`.
     let repo = if common.file_name().is_some_and(|n| n == ".git") { common.parent()?.to_path_buf() } else { top.clone() };
     let same = |a: &Path, b: &Path| a == b || a.canonicalize().ok().is_some_and(|a| b.canonicalize().is_ok_and(|b| a == b));
-    let (project, rules) = projects.into_iter().find(|(_, r)| same(&r.root, &repo) || same(&r.root, &top))?;
+    // A checkout that is a project of its own goes by its own rules (or
+    // none), even when git shares it with another project's repo. Only a
+    // plain worktree goes by the repo it was cut from.
+    let projects = super::listed_in(dir);
+    let (project, rules) = projects
+        .iter()
+        .find(|(_, r)| same(&r.root, &top))
+        .or_else(|| projects.iter().find(|(_, r)| same(&r.root, &repo)))
+        .cloned()?;
+    if rules.active().is_empty() {
+        return None;
+    }
     Some(Place { project, rules, top })
 }
 
@@ -752,6 +768,42 @@ mod tests {
     fn sh(dir: &Path, script: &str) {
         let ok = std::process::Command::new("sh").arg("-c").arg(script).current_dir(dir).status().unwrap().success();
         assert!(ok, "{script}");
+    }
+
+    #[tokio::test]
+    async fn each_project_gets_its_own_rules_and_no_other() {
+        let base = super::super::tests::temp("rules-projects");
+        let data = base.join("rules");
+        let (a, b, solo) = (base.join("api"), base.join("web"), base.join("scratch"));
+        for repo in [&a, &b, &solo] {
+            std::fs::create_dir_all(repo).unwrap();
+            sh(repo, "git init -q && git config user.email t@t && git config user.name t && echo x > f && git add -A && git commit -qm x");
+        }
+        // A worktree of api, a repo nested inside api, and a project that is a
+        // worktree of api but a project of its own.
+        sh(&a, &format!("git worktree add -q {} -b feature", base.join("api-feature").display()));
+        sh(&a, &format!("git worktree add -q {} -b other", base.join("api-as-project").display()));
+        sh(&a, "mkdir -p vendor/lib && cd vendor/lib && git init -q");
+        super::super::add_in(&data, "pApi", &a, "Account for thousands of users.").unwrap();
+        super::super::add_in(&data, "pWeb", &b, "Every page works on a phone.").unwrap();
+        super::super::add_in(&data, "pOwn", &base.join("api-as-project"), "Its own rule.").unwrap();
+
+        let rules_at = |dir: PathBuf| {
+            let data = data.clone();
+            async move { locate_in(&data, &dir).await.map(|p| (p.project, p.rules.active().iter().map(|r| r.text.clone()).collect::<Vec<_>>())) }
+        };
+        assert_eq!(rules_at(a.clone()).await, Some(("pApi".into(), vec!["Account for thousands of users.".into()])));
+        assert_eq!(rules_at(a.join("vendor")).await.unwrap().0, "pApi", "a folder inside the project");
+        assert_eq!(rules_at(base.join("api-feature")).await.unwrap().0, "pApi", "a worktree of the project");
+        assert_eq!(rules_at(b.clone()).await, Some(("pWeb".into(), vec!["Every page works on a phone.".into()])));
+        assert_eq!(rules_at(base.join("api-as-project")).await.unwrap().0, "pOwn", "a project of its own, though git shares api's repo");
+        assert_eq!(rules_at(a.join("vendor/lib")).await, None, "a repo nested inside a project isn't that project");
+        assert_eq!(rules_at(solo.clone()).await, None, "a repo that isn't a project with rules");
+
+        // A project whose rules are all off gets none, not another's.
+        super::super::edit_in(&data, "pOwn", &base.join("api-as-project"), "r1", super::super::Edit { enabled: Some(false), ..Default::default() }).unwrap();
+        assert_eq!(rules_at(base.join("api-as-project")).await, None);
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[tokio::test]

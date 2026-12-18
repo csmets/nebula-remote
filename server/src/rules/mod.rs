@@ -84,7 +84,7 @@ fn safe_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-fn dir() -> PathBuf {
+pub(crate) fn dir() -> PathBuf {
     data_dir().join("rules")
 }
 
@@ -180,18 +180,22 @@ fn remove_in(dir: &Path, project: &str, root: &Path, id: &str) -> Result<()> {
     })
 }
 
-/// Every project with a rule on, and its rules.
-fn all_in(dir: &Path) -> Vec<(String, Rules)> {
+/// Every project that has, or had, rules: switched off or deleted ones too.
+pub(crate) fn listed_in(dir: &Path) -> Vec<(String, Rules)> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     entries
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().into_string().ok()?;
             let project = name.strip_suffix(".json")?;
-            let rules = load_in(dir, project).ok()?;
-            (!rules.active().is_empty()).then(|| (project.to_string(), rules))
+            Some((project.to_string(), load_in(dir, project).ok()?))
         })
         .collect()
+}
+
+/// Every project with a rule on, and its rules.
+fn all_in(dir: &Path) -> Vec<(String, Rules)> {
+    listed_in(dir).into_iter().filter(|(_, r)| !r.active().is_empty()).collect()
 }
 
 /// The project's rules, in the order they were added.
