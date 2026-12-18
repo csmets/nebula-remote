@@ -112,6 +112,7 @@ export function MapMenu({
       },
       { label: "Restart…", hint: "Its CLI is killed and resumed", onClick: () => setMode("restart") },
       w && { label: "New session beside it", hint: "In the same checkout", onClick: () => (onClose(), onNew({ worktree: w.id })) },
+      w && { label: "Terminal in its checkout", hint: "A shell, as nebula opens one", onClick: () => (onClose(), onSelect({ kind: "worktree", id: w.id, terminal: Date.now() })) },
       w && colorItem(w.color, () => setMode("color"), true),
       {
         label: "Archive",
@@ -162,6 +163,7 @@ export function MapMenu({
     items = [
       { label: "New session here", keys: "N", onClick: () => (onClose(), onNew({ worktree: w.id })) },
       { label: "Open", hint: "Its sessions and changes", onClick: () => (onClose(), onSelect({ kind: "worktree", id: w.id })) },
+      { label: "Open a terminal", hint: "A shell in this checkout", keys: "T", onClick: () => (onClose(), onSelect({ kind: "worktree", id: w.id, terminal: Date.now() })) },
       done.length > 0 && {
         label: done.length === agents.length ? `Archive ${done.length === 1 ? "its session" : `all ${done.length} sessions`}` : `Archive ${plural(done.length, "finished session")}`,
         hint: done.length < agents.length ? "Leaves the ones working or waiting on you" : undefined,

@@ -205,6 +205,17 @@ export interface Worktree {
   color: string | null;
 }
 
+/** A terminal nebula keeps open in a checkout: a shell, or the RUN TERMINAL. */
+export interface Shell {
+  id: string;
+  worktree_id: string;
+  name: string;
+  /** Whether its shell is running; opening it starts one that isn't. */
+  alive: boolean;
+  /** Set on the worktree's RUN TERMINAL: the command it runs. */
+  run_command: string | null;
+}
+
 export interface Agent {
   id: string;
   worktree_id: string;
@@ -284,6 +295,8 @@ export interface Tree {
   projects: Project[];
   worktrees: Worktree[];
   agents: Agent[];
+  /** The shells nebula keeps open in checkouts, in nebula's order. */
+  terminals?: Shell[];
   /** Newest first. */
   archived: ArchivedAgent[];
   groups: Group[];

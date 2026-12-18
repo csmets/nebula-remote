@@ -21,7 +21,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use crate::launch;
-use nebula_core::{AgentId, AgentKind, ClientRequest, ProjectId, ServerEvent, WorktreeCheck, WorktreeId};
+use nebula_core::{
+    AgentId, AgentKind, ClientRequest, EntityId, ProjectId, ServerEvent, SessionRef, TerminalId, WorktreeCheck, WorktreeId,
+};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
@@ -61,6 +63,10 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/agents/{id}/delete", post(delete_agent))
         .route("/agents/{id}/rename", post(rename_agent))
         .route("/agents/{id}/terminal", get(terminal))
+        .route("/worktrees/{id}/terminals", post(new_shell))
+        .route("/terminals/{id}/terminal", get(shell_terminal))
+        .route("/terminals/{id}/rename", post(rename_shell))
+        .route("/terminals/{id}/close", post(close_shell))
         .route("/launch", get(launch_options))
         .route("/sessions", post(new_session))
         .route("/projects", post(add_project))
@@ -488,6 +494,17 @@ struct TerminalQuery {
     fit: Option<String>,
 }
 
+/// The `fit` a terminal asked for, checked.
+fn fit_of(query: &TerminalQuery) -> ApiResult<Option<(u16, u16)>> {
+    let Some(fit) = query.fit.as_deref() else { return Ok(None) };
+    let parsed = fit
+        .split_once('x')
+        .and_then(|(c, r)| Some((c.parse::<u16>().ok()?, r.parse::<u16>().ok()?)))
+        .filter(|&(c, r)| crate::terminal::sane_size(c, r));
+    Ok(Some(parsed.ok_or_else(|| bad("fit must be COLSxROWS"))?))
+}
+
+/// A session's live terminal.
 async fn terminal(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -500,18 +517,87 @@ async fn terminal(
         return Err((StatusCode::FORBIDDEN, "cross-origin terminal refused".into()));
     }
     let id = known(&state, id)?;
-    let fit = match query.fit.as_deref() {
+    let options = crate::terminal::Options { start: query.start, fit: fit_of(&query)? };
+    Ok(ws.on_upgrade(move |socket| crate::terminal::bridge(socket, SessionRef::Agent(id), options)))
+}
+
+// -- shells: the terminals nebula keeps open in a checkout --
+
+fn known_shell(state: &AppState, id: String) -> ApiResult<TerminalId> {
+    let id = TerminalId::from(id);
+    match state.hub.terminal(&id) {
+        Some(_) => Ok(id),
+        None => Err((StatusCode::NOT_FOUND, "no such terminal".into())),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct NewShell {
+    name: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ShellMade {
+    id: String,
+}
+
+/// Opens a shell in a checkout, as nebula's `t` does: it shows in nebula too.
+async fn new_shell(State(state): State<AppState>, Path(id): Path<String>, body: Option<Json<NewShell>>) -> ApiResult<Json<ShellMade>> {
+    let worktree = WorktreeId::from(id);
+    if state.hub.worktree(&worktree).is_none() {
+        return Err((StatusCode::NOT_FOUND, "no such worktree".into()));
+    }
+    let name = match body.and_then(|Json(b)| b.name) {
+        Some(name) => Some(clean_name(&name)?).filter(|n| !n.is_empty()),
         None => None,
-        Some(fit) => {
-            let parsed = fit
-                .split_once('x')
-                .and_then(|(c, r)| Some((c.parse::<u16>().ok()?, r.parse::<u16>().ok()?)))
-                .filter(|(c, r)| (20..=400).contains(c) && (8..=200).contains(r));
-            Some(parsed.ok_or_else(|| bad("fit must be COLSxROWS"))?)
-        }
     };
-    let options = crate::terminal::Options { start: query.start, fit };
-    Ok(ws.on_upgrade(move |socket| crate::terminal::bridge(socket, id, options)))
+    let req = ClientRequest::CreateTerminal { req_id: 1, worktree: worktree.clone(), name };
+    let made = crate::daemon::rpc(req, Some(1), |event| match event {
+        ServerEvent::Ack { req_id: 1, created } => Some(created),
+        _ => None,
+    })
+    .await
+    .map_err(failed)?;
+    let Some(EntityId::Terminal(id)) = made else {
+        return Err(failed("nebula made no terminal"));
+    };
+    tracing::info!(worktree = %worktree, terminal = %id, "opened a shell");
+    Ok(Json(ShellMade { id: id.to_string() }))
+}
+
+/// A shell's live terminal. Attaching starts one whose shell has exited.
+async fn shell_terminal(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<TerminalQuery>,
+    uri: Uri,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> ApiResult<Response> {
+    if !same_origin(&uri, &headers) {
+        return Err((StatusCode::FORBIDDEN, "cross-origin terminal refused".into()));
+    }
+    let id = known_shell(&state, id)?;
+    let options = crate::terminal::Options { start: true, fit: fit_of(&query)? };
+    Ok(ws.on_upgrade(move |socket| crate::terminal::bridge(socket, SessionRef::Terminal(id), options)))
+}
+
+async fn rename_shell(State(state): State<AppState>, Path(id): Path<String>, Json(body): Json<Rename>) -> ApiResult<StatusCode> {
+    let id = known_shell(&state, id)?;
+    let name = clean_name(&body.name)?;
+    if name.is_empty() {
+        return Err(bad("a terminal needs a name"));
+    }
+    crate::daemon::acked(ClientRequest::RenameTerminal { req_id: 1, id, name }, 1).await.map_err(failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Closes a shell, killing whatever it runs, in nebula too.
+async fn close_shell(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    let id = known_shell(&state, id)?;
+    crate::daemon::acked(ClientRequest::CloseTerminal { req_id: 1, id: id.clone() }, 1).await.map_err(failed)?;
+    tracing::info!(terminal = %id, "closed a shell");
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn launch_options() -> Json<launch::Options> {
