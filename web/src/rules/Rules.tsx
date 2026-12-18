@@ -88,8 +88,8 @@ export function RuleList({ state }: { state: RulesState }) {
   return (
     <div className="space-y-3">
       <p className="px-1 text-sm text-muted">
-        Every Claude session in this project gets these with each prompt, and can't finish a turn that changed code until it has checked its work against
-        each one. What it found shows on the session's card. They're kept on the PC, not in the repo.
+        Every Claude session in this project is given these when it starts (and again if its memory is compacted), and can't finish a turn that changed
+        code until it has checked its work against each one. What it found shows on the session's card. They're kept on the PC, not in the repo.
       </p>
       {hooks && active > 0 && !hooks.installed && <HooksMissing hooks={hooks} onInstall={state.installHooks} />}
       <NewRule onAdd={state.add} />

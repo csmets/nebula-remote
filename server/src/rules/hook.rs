@@ -1,9 +1,13 @@
-//! The two Claude Code hooks that hold agents to a project's rules, and the
+//! The Claude Code hooks that hold agents to a project's rules, and the
 //! report an agent files.
 //!
-//! - **UserPromptSubmit** puts the rules in front of the agent with every
-//!   prompt, so a long session or a compacted context can't lose them, and
-//!   notes what the code was when the turn began.
+//! - **SessionStart** puts the rules in front of the agent once per context:
+//!   when the session starts, resumes or is cleared, and again after its
+//!   context is compacted, when an earlier copy may be gone. Not on every
+//!   prompt: that piled a copy into the context per message.
+//! - **UserPromptSubmit** adds nothing to the context: it notes what the
+//!   code was when the turn began, so Stop can tell whether the turn
+//!   changed it.
 //! - **Stop** refuses to let a turn end when it changed the code and the
 //!   agent hasn't checked that code against every rule. The refusal is what
 //!   the agent reads next: the rules, and the command that records what it
@@ -43,6 +47,7 @@ struct Input {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
+    Start,
     Prompt,
     Stop,
 }
@@ -151,6 +156,7 @@ pub async fn run(event: Event) {
     }
     let answer = match serde_json::from_str::<Input>(&raw) {
         Ok(input) => match event {
+            Event::Start => start(&input).await,
             Event::Prompt => prompt(&input).await,
             Event::Stop => stop(&input).await,
         },
@@ -163,9 +169,21 @@ pub async fn run(event: Event) {
     }
 }
 
+/// The rules, once per context.
+async fn start(input: &Input) -> Result<Option<String>> {
+    let Some(place) = locate(&input.cwd).await else { return Ok(None) };
+    let out = serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": reminder(&place.rules.active()),
+        }
+    });
+    Ok(Some(out.to_string()))
+}
+
+/// Notes where the turn begins; says nothing to the agent.
 async fn prompt(input: &Input) -> Result<Option<String>> {
     let Some(place) = locate(&input.cwd).await else { return Ok(None) };
-    let active = place.rules.active();
     let mut session = load_session(&input.session_id).unwrap_or_default();
     session.project = place.project.clone();
     session.top = place.top.clone();
@@ -178,13 +196,7 @@ async fn prompt(input: &Input) -> Result<Option<String>> {
     };
     session.refused = 0;
     save_session(&input.session_id, &session)?;
-    let out = serde_json::json!({
-        "hookSpecificOutput": {
-            "hookEventName": "UserPromptSubmit",
-            "additionalContext": reminder(&active),
-        }
-    });
-    Ok(Some(out.to_string()))
+    Ok(None)
 }
 
 async fn stop(input: &Input) -> Result<Option<String>> {
@@ -272,9 +284,9 @@ fn one_line(text: &str) -> String {
 
 fn reminder(active: &[&Rule]) -> String {
     format!(
-        "[nebula-remote rules] The user holds every change to this project to these rules, for the whole session, \
-         whatever the prompt says:\n\n{}\n\nKeep them in mind as you work. Before a turn that changes code can end, \
-         you'll check your work against each one and record what you found.",
+        "[nebula-remote rules] The user holds every change to this project to these rules, whatever a prompt \
+         says:\n\n{}\n\nKeep them in mind as you work. Before a turn that changes code can end, you'll check it \
+         against each one.",
         rule_lines(active)
     )
 }

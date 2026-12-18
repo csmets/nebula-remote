@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 /// The events hooked, the word after `rules hook`, and how long Claude Code
 /// gives the hook (seconds): reading a big worktree's code takes a moment.
-const EVENTS: [(&str, &str, u64); 2] = [("UserPromptSubmit", "prompt", 30), ("Stop", "stop", 60)];
+const EVENTS: [(&str, &str, u64); 3] = [("SessionStart", "start", 30), ("UserPromptSubmit", "prompt", 30), ("Stop", "stop", 60)];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Status {
@@ -289,6 +289,7 @@ mod tests {
         assert_eq!(stop[0]["hooks"][0]["command"], "notify-send done");
         assert_eq!(stop[1]["hooks"][0]["command"], format!("[ -x {BIN} ] || exit 0; {BIN} rules hook stop || true"));
         assert_eq!(v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"], format!("[ -x {BIN} ] || exit 0; {BIN} rules hook prompt || true"));
+        assert_eq!(v["hooks"]["SessionStart"][0]["hooks"][0]["command"], format!("[ -x {BIN} ] || exit 0; {BIN} rules hook start || true"));
         let allow: Vec<&str> = v["permissions"]["allow"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
         assert_eq!(allow[0], "Bash(ls:*)");
         assert!(allow.contains(&"Bash(nebula-remote rules report:*)"));
@@ -309,6 +310,7 @@ mod tests {
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 1);
         assert!(v["hooks"].get("UserPromptSubmit").is_none());
+        assert!(v["hooks"].get("SessionStart").is_none());
         assert_eq!(v["permissions"]["allow"], json!(["Bash(ls:*)"]));
         assert!(!remove_at(&path).unwrap());
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();

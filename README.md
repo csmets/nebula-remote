@@ -153,11 +153,12 @@ are held to instead: on the map they're the project panel's **Rules** tab,
 on the phone **Rules** on the project's page. They're kept on the PC, in
 `~/.local/share/nebula-remote/rules/`, never in the repo.
 
-Two Claude Code hooks do the holding, in every Claude session working in
+Claude Code hooks do the holding, in every Claude session working in
 the project (its worktrees too), started from nebula or not:
 
-- **Every prompt** puts the rules in front of the agent again, so a long
-  session or a compacted context can't lose them.
+- **Each session starts** with the rules, and gets them again whenever
+  Claude compacts its context, the one time an earlier copy could be lost.
+  That's once per context, not once per message, so they don't pile up.
 - **A turn that changed code can't end** until the agent has checked its
   work against each rule and recorded what it found:
   `nebula-remote rules report`, one line per rule, `pass`, `fail` (it
@@ -177,7 +178,8 @@ The hooks are in Claude Code's user settings (`~/.claude/settings.json`),
 put there when a project gets its first rule, beside whatever else is
 there. In a project without rules they stop at once. They run the
 `nebula-remote` that `make install-service` links into `~/.local/bin`; one
-without `rules` does nothing. Sessions already running pick them up when
+without `rules` does nothing. A hook on every prompt notes where each turn
+starts (to tell whether it changed code) and adds nothing to the context. Sessions already running pick them up when
 they restart. Other harnesses (Codex, Cursor) have no such hooks, so their
 sessions aren't held to the rules.
 

@@ -396,9 +396,13 @@ hooks, in a throwaway repo and data folder), and by driving the hooks by
 hand for the paths an agent rarely takes.
 
 - **Hooks, not instructions.** A rule in CLAUDE.md is one more paragraph
-  an agent can drift from. `UserPromptSubmit` returns the rules as
-  `additionalContext` on every prompt, so they're never more than a turn
-  old. `Stop` answers `{"decision": "block", "reason": …}` and the reason
+  an agent can drift from. `SessionStart` returns the rules as
+  `additionalContext` once per context: at startup, resume and `/clear`,
+  and after compaction (`source: "compact"`), when an earlier copy may be
+  gone. They were first sent on every `UserPromptSubmit`, which put a copy
+  into the conversation per message (~70 tokens plus the rules each time).
+  Stop's refusal lists them anyway when it matters. `UserPromptSubmit` now
+  only marks the turn's start and prints nothing. `Stop` answers `{"decision": "block", "reason": …}` and the reason
   is what the agent reads next. Claude Code shows the user that refusal as
   "stop hook problem". Told the rules up front, the agent met them
   unprompted (a docstring, an empty-list guard). Refused, it re-read the

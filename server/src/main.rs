@@ -78,7 +78,8 @@ enum Command {
     #[command(subcommand)]
     Color(ColorCommand),
     /// A project's rules: what every change to it must meet. Claude Code
-    /// hooks put them in front of every agent working in the project, and
+    /// hooks put them in front of every agent working in the project (once
+    /// per context: at its start and after compaction), and
     /// won't let a turn that changed code end until the agent has checked
     /// its work against each one (`rules report`). Rules are written on the
     /// map or the phone.
@@ -110,13 +111,15 @@ enum RulesCommand {
     Uninstall,
     /// Whether the hooks are in.
     Status,
-    /// What Claude Code runs: `prompt` (UserPromptSubmit) or `stop` (Stop).
+    /// What Claude Code runs: `start` (SessionStart), `prompt`
+    /// (UserPromptSubmit) or `stop` (Stop).
     #[command(hide = true)]
     Hook { event: HookEvent },
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum HookEvent {
+    Start,
     Prompt,
     Stop,
 }
@@ -372,6 +375,7 @@ async fn main() -> Result<()> {
     // A hook's stdout is its answer to Claude Code: nothing else may go there.
     if let Some(Command::Rules(RulesCommand::Hook { event })) = cli.command {
         let event = match event {
+            HookEvent::Start => rules::hook::Event::Start,
             HookEvent::Prompt => rules::hook::Event::Prompt,
             HookEvent::Stop => rules::hook::Event::Stop,
         };
