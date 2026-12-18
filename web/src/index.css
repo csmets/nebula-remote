@@ -245,7 +245,41 @@ body {
   pointer-events: none;
 }
 
+/* A worktree's RUN TERMINAL at work: green bars bounce, a different look
+ * from a session's amber ring, so an app running and an agent working
+ * never read as the same thing. The component sizes the box; this only
+ * moves the bars in it. */
+@keyframes run-bar {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+.run-bars > span {
+  flex: 1;
+  height: 100%;
+  border-radius: 1px;
+  background: var(--green);
+  transform-origin: bottom;
+  animation: run-bar 0.9s ease-in-out infinite;
+}
+.run-bars > span:nth-child(2) {
+  animation-delay: -0.3s;
+}
+.run-bars > span:nth-child(3) {
+  animation-delay: -0.6s;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .run-bars > span {
+    animation: none;
+  }
+  .run-bars > span:nth-child(2) {
+    transform: scaleY(0.65);
+  }
   .map-breathe,
   .map-breathe-slow,
   .work-spin::before,

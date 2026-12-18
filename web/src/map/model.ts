@@ -1,4 +1,4 @@
-import type { Agent, Group, Project, Tree, Worktree } from "../api";
+import type { Agent, Group, Project, Shell, Tree, Worktree } from "../api";
 
 /** How much a session wants you: nebula's red, amber and blue, else nothing. */
 export type Heat = "needs" | "running" | "done" | "idle";
@@ -16,8 +16,16 @@ function hottest(heats: Heat[]): Heat {
   return heats.reduce<Heat>((best, h) => (HEAT_RANK[h] < HEAT_RANK[best] ? h : best), "idle");
 }
 
+/** A checkout's RUN TERMINAL while it runs: nebula counts the worktree as
+ * running for as long as its shell is alive. */
+export function runningApp(tree: Tree, worktreeId: string): Shell | undefined {
+  return (tree.terminals ?? []).find((t) => t.worktree_id === worktreeId && t.run_command !== null && t.alive);
+}
+
 export interface WorktreeNode {
   worktree: Worktree;
+  /** Its RUN TERMINAL, while it runs. */
+  app?: Shell;
   /** In the order they were made, so rows don't shuffle as statuses change. */
   agents: Agent[];
   heat: Heat;
@@ -56,6 +64,8 @@ export interface ProjectNode {
   heat: Heat;
   /** The latest status change of any of its sessions. */
   last: number;
+  /** How many of its checkouts have their RUN TERMINAL running. */
+  apps: number;
 }
 
 /** The tree as the map draws it. Orders stay put while statuses change, so
@@ -75,7 +85,8 @@ export function buildModel(tree: Tree): ProjectNode[] {
       .filter((w) => w.project_id === project.id)
       .map((worktree) => {
         const agents = (byWorktree.get(worktree.id) ?? []).sort((a, b) => a.id.localeCompare(b.id));
-        return { worktree, agents, heat: hottest(agents.map(heatOf)), ...sharedFiles(tree, worktree.id) };
+        const app = runningApp(tree, worktree.id);
+        return { worktree, agents, app, heat: hottest(agents.map(heatOf)), ...sharedFiles(tree, worktree.id) };
       })
       // A side worktree with no sessions still shows, as nebula shows it:
       // one an agent cut in another project has none of its own.
@@ -89,13 +100,14 @@ export function buildModel(tree: Tree): ProjectNode[] {
       counts,
       heat: hottest(agents.map(heatOf)),
       last: agents.reduce((m, a) => Math.max(m, a.status_changed_at), 0),
+      apps: worktrees.filter((w) => w.app).length,
     };
   });
 }
 
-/** Nothing to look at: no sessions, and no worktree beside its root. */
+/** Nothing to look at: no sessions, no app running, and no worktree beside its root. */
 export function isEmpty(node: ProjectNode): boolean {
-  return node.worktrees.every((w) => w.worktree.is_main && w.agents.length === 0);
+  return node.worktrees.every((w) => w.worktree.is_main && w.agents.length === 0 && !w.app);
 }
 
 /** Sessions in the order `.` walks them: waiting on you, working, unread finishes. */

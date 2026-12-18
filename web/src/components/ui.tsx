@@ -120,6 +120,18 @@ export function BellIcon({ off, className }: { off?: boolean; className?: string
   );
 }
 
+/** A worktree's RUN TERMINAL at work: three green bars bouncing. Size it
+ * with a class; the bars fill the box. */
+export function RunBars({ className = "size-3", title }: { className?: string; title?: string }) {
+  return (
+    <span className={`run-bars inline-flex shrink-0 items-end gap-[15%] ${className}`} title={title} role={title ? "img" : undefined} aria-label={title}>
+      <span />
+      <span />
+      <span />
+    </span>
+  );
+}
+
 export function HourglassIcon({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">

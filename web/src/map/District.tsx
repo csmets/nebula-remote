@@ -2,7 +2,7 @@ import { memo, type CSSProperties, type MouseEvent as ReactMouseEvent, type Poin
 import type { FromIssue } from "../issues/Issues";
 import type { FromNote } from "../notes/Notes";
 import { ago, etaOf, type Agent, type Machine } from "../api";
-import { HourglassIcon } from "../components/ui";
+import { HourglassIcon, RunBars } from "../components/ui";
 import { OverlapBadge } from "../overlaps/Overlaps";
 import type { Detail } from "./camera";
 import { CARD_HEAD, HEAD, PAD, ROW_H, type CardBox, type DistrictBox, type Point } from "./layout";
@@ -149,7 +149,7 @@ export const District = memo(function District({ node, box, pos, labels, machine
               }}
               title={`New session in ${node.project.name}`}
               aria-label={`New session in ${node.project.name}`}
-              className={`${node.counts.needs + node.counts.running + node.counts.done ? "" : "ml-auto"} flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-line bg-surface px-3 text-sm font-medium text-muted opacity-0 shadow-sm group-hover:opacity-100 hover:text-text focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100`}
+              className={`${node.counts.needs + node.counts.running + node.counts.done + node.apps ? "" : "ml-auto"} flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-line bg-surface px-3 text-sm font-medium text-muted opacity-0 shadow-sm group-hover:opacity-100 hover:text-text focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100`}
             >
               <PlusIcon className="size-4" /> Session
             </button>
@@ -264,7 +264,7 @@ function Colors({ node, style }: { node: ProjectNode; style?: CSSProperties }) {
 
 function Counts({ node, now, className = "", style }: { node: ProjectNode; now: number; className?: string; style?: CSSProperties }) {
   const shown = (["needs", "running", "done"] as const).filter((h) => node.counts[h] > 0);
-  if (shown.length === 0) return null;
+  if (shown.length === 0 && node.apps === 0) return null;
   const busy = longRunning(node.worktrees.flatMap((w) => w.agents), now);
   return (
     <span className={`flex items-center gap-[0.8em] font-medium ${className}`} style={style}>
@@ -280,6 +280,12 @@ function Counts({ node, now, className = "", style }: { node: ProjectNode; now: 
           )}
         </span>
       ))}
+      {node.apps > 0 && (
+        <span className="flex items-center gap-[0.35em] text-green" title={node.apps === 1 ? "1 app running" : `${node.apps} apps running`}>
+          <RunBars className="size-[0.75em]" />
+          {node.apps}
+        </span>
+      )}
     </span>
   );
 }
@@ -294,18 +300,24 @@ export function busyTitle(n: number) {
 }
 
 function FarCard({ card }: { card: CardBox }) {
+  const { heat, app } = card.node;
   const color = card.node.worktree.color;
   return (
     <div
-      className={`absolute overflow-hidden rounded-2xl border-2 ${HEAT_LOOK[card.node.heat].fill} ${HEAT_LOOK[card.node.heat].edge} ${
-        card.node.heat === "running" ? "work-shimmer" : ""
+      className={`absolute overflow-hidden rounded-2xl border-2 ${HEAT_LOOK[heat].fill} ${heat === "idle" && app ? APP_EDGE : HEAT_LOOK[heat].edge} ${
+        heat === "running" ? "work-shimmer" : ""
       }`}
       style={{ left: card.x, top: card.y, width: card.w, height: card.h }}
     >
       {color && <div style={{ height: CARD_HEAD, background: color }} />}
+      {/* Zoomed out the rows are gone: its app's bars are drawn big, in a corner the label leaves clear. */}
+      {app && <RunBars className="absolute right-[6%] bottom-[10%] aspect-square h-[40%] max-h-28" />}
     </div>
   );
 }
+
+/** A card whose only news is its app running. */
+const APP_EDGE = "border-green/60";
 
 /** How wide a worktree's color runs down its card's left edge. */
 const STRIPE = { near: 6, mid: 10 } as const;
@@ -329,7 +341,7 @@ function Card({
   onMenu: OpenMenu;
   onOverlap: OpenOverlap;
 }) {
-  const { worktree, agents, heat, shared, sharedWithBranches } = card.node;
+  const { worktree, agents, app, heat, shared, sharedWithBranches } = card.node;
   const selected = selection?.kind === "worktree" && selection.id === worktree.id;
   const near = detail === "near";
   const { color } = worktree;
@@ -338,7 +350,7 @@ function Card({
     <div
       className={`absolute overflow-hidden rounded-2xl border bg-surface shadow-sm ${
         selected ? "ring-3 ring-accent" : ""
-      } ${heat === "idle" ? "border-line" : HEAT_LOOK[heat].edge}`}
+      } ${heat === "idle" ? (app ? APP_EDGE : "border-line") : HEAT_LOOK[heat].edge}`}
       style={{ left: card.x, top: card.y, width: card.w, height: card.h, paddingLeft: stripe }}
     >
       {color && <div className="pointer-events-none absolute inset-y-0 left-0" style={{ width: stripe, background: color }} />}
@@ -356,6 +368,12 @@ function Card({
             {worktree.is_main ? "root" : worktree.branch}
           </span>
           {worktree.is_main && near && <span className="shrink-0 font-mono text-[11px] text-muted">{worktree.branch}</span>}
+          {app && (
+            <span className="flex shrink-0 items-center gap-1 text-green" title={`Running: ${app.run_command}`}>
+              <RunBars className={near ? "size-3" : "size-5"} />
+              {near && <span className="text-[11px] font-medium">running</span>}
+            </span>
+          )}
         </button>
         {shared > 0 && (
           <OverlapBadge files={shared} withBranches={sharedWithBranches} large={!near} onOpen={(x, y) => onOverlap(worktree.id, x, y)} />
