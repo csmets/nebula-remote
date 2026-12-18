@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
-import { api, ApiError, errorText, type Rule, type RuleCheck, type Rules, type RulesOutcome } from "../api";
+import { api, ApiError, errorText, machineOfProject, onMachine, type Rule, type RuleCheck, type Rules, type RulesOutcome } from "../api";
 import { Header } from "../components/ui";
 import { GrowingText } from "../notes/Notes";
 import { useLive } from "../tree";
 
 /** A project's rules, kept fresh while they're on screen. */
 export function useRules(projectId: string) {
+  const { tree } = useLive();
+  const machine = machineOfProject(tree, projectId);
   const [data, setData] = useState<Rules | null>(null);
   const [error, setError] = useState<string | null>(null);
   // A load that started before a change would bring back the rules as they
@@ -67,7 +69,7 @@ export function useRules(projectId: string) {
       (rules) => rules.filter((r) => r.id !== id),
     );
   const installHooks = async () => {
-    await api(`/api/rules/hooks`, { method: "POST" });
+    await api(`/api/rules/hooks${onMachine(machine)}`, { method: "POST" });
     await load();
   };
 

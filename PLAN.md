@@ -83,6 +83,9 @@ The server can drive agents that run shell commands, so:
 | Task orchestrators | As many orchestrators as you like, one per piece of work, in any project or a few | ✅ — see Task orchestrator findings |
 | Estimates | How long each session's current prompt is likely to take, on the map and the inbox | ✅ — see Estimates findings |
 | Rules | A project's rules, held to by every Claude session in it through hooks, with each session's report on its card | ✅ — see Rules findings |
+| Machines 1 | Link another machine's nebula-remote by address and pairing code: its sessions on this map, everything done to them forwarded there, terminals too | ✅ — see Machines findings |
+| Machines 2 | Find machines on the LAN (mDNS) and the tailnet, instead of typing an address; a pairing code from the page | ✅ — see Machines findings |
+| Machines 3 | One phone pairing for every machine (relay a linked machine's notifications); orchestrators starting workers on another machine | Not started |
 | Next? | Voice replies (phone mic → text), read-aloud of answers | Not started |
 
 ## Phase 0 findings
@@ -436,3 +439,146 @@ hand for the paths an agent rarely takes.
 - **The agent runs the binary the hook ran.** By name when that's the
   `~/.local/bin` link, so `Bash(nebula-remote rules report:*)` allows it;
   else by its path (a build being tried out), allowed by path too.
+
+## Machines findings
+
+Verified with two isolated nebula daemons and two nebula-remote servers on
+one PC (`NEBULA_RUNTIME_DIR` / `NEBULA_DATA_DIR` / `NEBULA_REMOTE_DATA`, a
+stub `tailscale` so neither served on the tailnet): linking, a project
+added on the other machine and a worktree made there through this one, a
+note written there, its launch options, a shell opened there and typed into
+through this server's WebSocket, the other server stopped and restarted,
+a link revoked on the other side, linking both ways, and linking a machine
+to itself. Then the map, Settings and the new-session form in headless
+Chromium.
+
+- **Forward the API, not the daemon socket.** Transcripts, git, files,
+  notes, rules, diagrams and estimates are read from the disk of the machine
+  the session runs on. Forwarding `/api` requests to that machine's own
+  nebula-remote gets every feature for free, including ones added later; a
+  remote daemon socket would have needed each of them rewritten.
+- **Ids are ULIDs (groups: 40 random bits), so trees merge without
+  renaming.** Each linked machine's tree is folded into this one's with
+  `machine` on every item. A request is routed by the id after its first
+  path segment (`/agents/{id}/…`, `/worktrees/{id}/…`), else by
+  `project_id` / `worktree_id` / `task` / `projects` in the body of
+  `POST /sessions`, `/worktrees` and `/groups`, else by `?machine=` (launch
+  options, adding a project, prefs, the rules hooks). Anything else is this
+  machine's. A body whose ids are on two machines is refused: a session,
+  group or task works on one machine.
+- **Linking is pairing.** The other machine's `nebula-remote pair` code is
+  traded for a device token, so the link is one of its `devices` and
+  `revoke` there ends it. Unlinking asks it to forget the token
+  (`POST /api/me/unpair`); unreachable, `revoke` it there later.
+- **Its CA is pinned when linked.** `/ca.crt` is fetched once without
+  checking (trust on first use), and from then on only certificates that CA
+  signed are accepted for that machine. The name a certificate was issued
+  for isn't checked: the machine may be reached as `mac.local` or a tailnet
+  name its certificate doesn't list, and its mkcert CA signs only for it.
+  Both sides print the fingerprint (`pair` there, Settings → Machines here)
+  to compare.
+- **Terminals are joined byte for byte.** The browser's upgrade is sent on
+  as an HTTP/1.1 upgrade (the client is HTTP/1.1 only for that), the other
+  machine's `101` comes back with its `Sec-WebSocket-Accept`, and the two
+  upgraded connections are copied into each other. No WebSocket library,
+  and nothing re-framed.
+- **Two machines can link each other.** A machine follows the other's
+  `/api/events?local=1`, its own sessions only, and a forwarded request
+  carries `x-nebula-remote-forwarded`, which is never forwarded again. So
+  nothing echoes.
+- **Unreachable keeps what it last sent, faded.** The stream is dead after
+  45 s without its 15 s keep-alive; it's tried again after 1, 2, 4 … 30 s.
+  A request meanwhile gets a 502 naming the machine. A `401` (unpaired there)
+  drops its sessions and says to link it again.
+- **A revoked device's event stream ends.** It used to run on until it
+  reconnected, for phones too: the device was only checked when it opened.
+  It's now checked at every change and every 30 s.
+- **Per machine, still.** Notifications come from each machine's own
+  server, so a phone paired only here hears nothing from a linked machine.
+  Tidy and Decisions show this machine's only, and "open in the editor"
+  opens it on the machine the worktree is on.
+
+### Finding machines (Machines 2)
+
+Verified with three servers on one PC (two on the LAN address, one on
+loopback), a stub `tailscale` printing a made-up tailnet for one of them,
+and `avahi-browse` as an outside witness: each server found the others,
+linking one found on the tailnet with a code made on its Settings page,
+a code used twice, a linked machine restarted on another port, and every
+server stopping.
+
+- **mDNS on the LAN, asked on the tailnet.** Tailscale carries no
+  multicast, so each server announces `_nebula-remote._tcp` with
+  `mdns-sd` (TXT: its instance id, name and CA fingerprint) and the
+  tailnet's online computers are asked for `/api/hello` on 8443, at most
+  once a minute and only while Settings → Machines is open. Phones (`OS`
+  android/iOS) aren't asked.
+- **Announced on the LAN address only.** `mdns-sd` would otherwise answer
+  on every interface, docker bridges and `tailscale0` included; it's
+  limited to the interface the server listens on. `--host 0.0.0.0`
+  announces the LAN address.
+- **Taken back when it stops.** SIGTERM and Ctrl-C unregister the
+  announcement first, so other machines drop it at once instead of when
+  their caches run out (avahi saw none left).
+- **The listener is a plain thread inside the runtime.** `mdns-sd` hands
+  events over a blocking channel; the thread enters the tokio runtime,
+  because following a machine that moved starts a task (without it, it
+  panicked and stopped listening).
+- **A linked machine is followed only once it can't be reached.** Every
+  address a machine is seen at is kept (the last four). The link moves
+  when the follower fails to connect there, or when it's seen somewhere
+  new while unreachable. Never while it's reachable: a laptop linked by its
+  tailnet address stays on it at home. Never when it answered refusing
+  (unpaired). An address claimed by a fake announcement gets nowhere: the
+  pinned CA has to sign what answers there before the token is sent.
+- **A pairing code from the page.** Settings → Machines → **Show a code**
+  (`POST /api/pair/code`, paired devices only, same-origin) makes the same
+  one-use, ten-minute code `nebula-remote pair` does, so linking needs no
+  terminal on either side. A phone can pair with it too.
+- **`/api/hello` is public and says little:** the app, the machine's name,
+  its instance id and CA fingerprint, all of them already in its mDNS
+  announcement or `/ca.crt`.
+
+### Security review (Machines 1 and 2)
+
+A review of both phases found three problems, all in this branch's code,
+fixed before merging. Each fix has a test, and each was checked again with
+servers on one PC, one of them with a CA of its own (`CAROOT`) to stand in
+for an impostor.
+
+- **A spoofed machine could take the pairing code.** Nearby entries are
+  whatever mDNS or `/api/hello` claims, and linking sent the code to the
+  address it was given after fetching its CA unchecked. Anyone on the LAN or
+  tailnet could announce a linked machine's public name and fingerprint at
+  their own address, take the code and pair with the real machine (a shell
+  there). Now a linking code carries a check group, 20 bits from the secret
+  and the SHA-256 of the CA of the machine that made it. The linking side
+  checks it against the CA it fetched before the code goes anywhere, and
+  sends only the secret, to a server that CA vouches for. A stand-in with a
+  CA of its own gets the check right one time in a million, and never sees
+  the code. `/ca.crt` must hold exactly one certificate: a second one
+  beside the real CA would have been trusted too.
+- **A linked machine's answer could run as a page here.** Forwarded
+  answers kept the other machine's `Content-Type` and CSP, and this origin
+  holds this machine's own device cookie. A link to a forwarded URL in its
+  transcript, answered with HTML, ran script here: shells on this machine.
+  Now only JSON, event streams, plain text and raster images keep their
+  type. SVG keeps its type but downloads when opened on its own, and
+  anything else is an `application/octet-stream` download. Every answer gets
+  `nosniff` and this machine's own sandbox CSP.
+- **A linked machine could take over this machine's routes.** Routing by
+  the second path segment of any route let it claim ids like `layout` or
+  `nearby` (capturing `/map/layout`, which leaked every project id). Ids
+  with `../` let a click on its item reach this machine's own endpoints
+  (removing a project, unpairing the browser). Now only routes that take an
+  id there (as axum matched them) route by it, and `/machines/*` never does.
+  This machine's own ids always stay here (`Hub::owns`). A machine can't
+  take over another's ids. Items whose ids aren't plain (`[A-Za-z0-9_-]`,
+  up to 64) are left out of its tree.
+- **Hardening:** the pinned verifier used to accept any certificate from
+  the pinned CA, for any name. That CA is mkcert's, which also signs every
+  dev certificate made on that machine. Each server now adds
+  `<instance>.nebula-remote.invalid` to its own certificate, and a linked
+  machine is checked for exactly that name, at any address. A moved link's
+  new address is saved only once it's reached there.
+

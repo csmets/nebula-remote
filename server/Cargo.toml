@@ -26,4 +26,11 @@ reqwest = { version = "0.13.5", default-features = false, features = ["rustls", 
 parking_lot = "0.13.0"
 vt100 = "0.16"
 wayland-client = "0.31"
+# Linked machines: their certificate authority pinned, their terminals'
+# WebSockets joined end to end.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+hyper = "1"
+hyper-util = { version = "0.1", features = ["tokio"] }
+# Finding other machines running nebula-remote on the LAN.
+mdns-sd = "0.23"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
-import { ago, etaOf, placeOf, type Agent, type Tree } from "../api";
+import { ago, etaOf, machineById, placeOf, type Agent, type Tree } from "../api";
 import { BellIcon, Button, GearLink, Header, IssuesLink, MapLink, NotesLink, ProjectsLink, PullRequestsLink, StatusDot, statusLook, useNow } from "../components/ui";
 import { DoneSection } from "../outcome/OutcomeCard";
 import { DecisionsLink } from "../decisions/Decisions";
@@ -129,6 +129,7 @@ function Idle({ agents, tree, now }: { agents: Agent[]; tree: Tree; now: number 
                 <path d="M9 6l6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
               <span className="font-medium">{project.name}</span>
+              {project.machine && <span className="truncate text-xs text-muted">on {machineById(tree, project.machine)?.name}</span>}
               <span className="ml-auto text-xs text-muted">{agents.length}</span>
             </summary>
             <div className="space-y-2 px-3 pb-3">

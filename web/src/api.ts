@@ -8,6 +8,8 @@ export type Status =
 
 export interface Project {
   id: string;
+  /** The linked machine it's on; none: this one. */
+  machine?: string;
   name: string;
   path: string;
   /** Its sessions never notify. */
@@ -34,6 +36,48 @@ export interface Me {
   name: string;
   /** This PC's Tailscale address, while Tailscale is up. */
   tailnet_url: string | null;
+  /** This machine, as one linking to it sees it. */
+  machine?: { name: string; instance: string; fingerprint: string };
+}
+
+/** Another machine running nebula-remote, found on the LAN (mDNS) or the
+ * tailnet. Finding it grants nothing: linking takes a code from it. */
+export interface Nearby {
+  instance: string;
+  name: string;
+  /** What to link it by. */
+  url: string;
+  via: "lan" | "tailnet";
+  /** What it says its fingerprint is. */
+  fingerprint: string;
+  /** Its machine id here, when it's linked already. */
+  linked: string | null;
+}
+
+/** A pairing code made from the page, for another machine to link this one. */
+export interface PairingCode {
+  code: string;
+  expires_at: number;
+  /** Where this machine is reached. */
+  urls: string[];
+}
+
+/** Another machine's nebula-remote, linked to this one: its sessions are in
+ * the tree too, each item tagged with its id. */
+export interface Machine {
+  id: string;
+  name: string;
+  url: string;
+  /** Its sessions are coming through. */
+  online: boolean;
+  /** nebula runs there. */
+  connected: boolean;
+  error: string | null;
+  /** Its certificate's fingerprint: what `nebula-remote pair` prints there. */
+  fingerprint: string;
+  /** This machine's device id there, for `nebula-remote revoke`. */
+  device_id: string;
+  linked_at: number;
 }
 
 export interface FileDiff {
@@ -198,6 +242,8 @@ export interface WorktreeCheck {
 
 export interface Worktree {
   id: string;
+  /** The linked machine it's on; none: this one. */
+  machine?: string;
   project_id: string;
   branch: string;
   is_main: boolean;
@@ -208,6 +254,8 @@ export interface Worktree {
 /** A terminal nebula keeps open in a checkout: a shell, or the RUN TERMINAL. */
 export interface Shell {
   id: string;
+  /** The linked machine it's on; none: this one. */
+  machine?: string;
   worktree_id: string;
   name: string;
   /** Whether its shell is running; opening it starts one that isn't. */
@@ -218,6 +266,8 @@ export interface Shell {
 
 export interface Agent {
   id: string;
+  /** The linked machine it's on; none: this one. */
+  machine?: string;
   worktree_id: string;
   name: string;
   status: Status;
@@ -244,6 +294,8 @@ export interface Agent {
  * in any project or a few, sharing projects, with no frame on the map. */
 export interface Group {
   id: string;
+  /** The linked machine it's on; none: this one. */
+  machine?: string;
   kind: "group" | "task";
   name: string;
   /** A task's color: its workers' worktrees get it. */
@@ -328,6 +380,8 @@ export interface RulesOutcome {
 /** A session archived in nebula: off the map, kept to restore or delete. */
 export interface ArchivedAgent {
   id: string;
+  /** The linked machine it's on; none: this one. */
+  machine?: string;
   worktree_id: string;
   name: string;
   /** Epoch ms; 0 when nebula didn't record it. */
@@ -338,6 +392,8 @@ export interface ArchivedAgent {
 
 export interface Tree {
   connected: boolean;
+  /** Other machines linked to this one. */
+  machines?: Machine[];
   projects: Project[];
   worktrees: Worktree[];
   agents: Agent[];
@@ -463,13 +519,16 @@ export async function api<T>(path: string, init?: { method?: string; body?: unkn
   return (type.includes("application/json") ? res.json() : undefined) as Promise<T>;
 }
 
-/** Where a session lives, for labels. */
+/** Where a session lives, for labels: its project's name says which
+ * linked machine it's on, when it's on one. */
 export function placeOf(tree: Tree, agent: Agent) {
   const worktree = tree.worktrees.find((w) => w.id === agent.worktree_id);
   const project = tree.projects.find((p) => p.id === worktree?.project_id);
+  const machine = machineById(tree, project?.machine);
   return {
     projectId: project?.id,
-    project: project?.name ?? "",
+    project: machine ? `${project?.name ?? ""} on ${machine.name}` : (project?.name ?? ""),
+    machine,
     muted: project?.muted ?? false,
     branch: worktree?.branch ?? "",
     isMain: worktree?.is_main ?? false,
@@ -486,11 +545,29 @@ export function projectsByActivity(tree: Tree) {
   return [...tree.projects].sort((a, b) => (last.get(b.id) ?? 0) - (last.get(a.id) ?? 0) || a.name.localeCompare(b.name));
 }
 
-/** Mutes or unmutes a project's notifications. */
-export async function setProjectMuted(id: string, muted: boolean) {
-  const prefs = await api<PrefsView>("/api/prefs");
+/** Mutes or unmutes a project's notifications, on the machine it's on. */
+export async function setProjectMuted(id: string, muted: boolean, machine?: string) {
+  const path = `/api/prefs${onMachine(machine)}`;
+  const prefs = await api<PrefsView>(path);
   const others = prefs.muted_projects.filter((p) => p !== id);
-  return api<PrefsView>("/api/prefs", { body: { ...prefs, muted_projects: muted ? [...others, id] : others } });
+  return api<PrefsView>(path, { body: { ...prefs, muted_projects: muted ? [...others, id] : others } });
+}
+
+/** `?machine=…` for a request about a linked machine (`&` to add it to a
+ * query), else nothing. Requests naming a session, worktree, project or
+ * group by id find their machine on their own. */
+export function onMachine(machine: string | null | undefined, join: "?" | "&" = "?") {
+  return machine ? `${join}machine=${encodeURIComponent(machine)}` : "";
+}
+
+/** The linked machine a project is on; undefined: this one. */
+export function machineOfProject(tree: Tree | null, projectId: string | undefined) {
+  return projectId ? tree?.projects.find((p) => p.id === projectId)?.machine : undefined;
+}
+
+/** A linked machine, by its id. */
+export function machineById(tree: Tree | null, id: string | undefined) {
+  return id ? tree?.machines?.find((m) => m.id === id) : undefined;
 }
 
 export function errorText(e: unknown) {

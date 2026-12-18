@@ -7,6 +7,7 @@ use crate::discussion::{self, Author, Discussion, Opening, Thread};
 use crate::hub::Hub;
 use crate::notes;
 use crate::notify::{Notifier, Payload, Subscription};
+use crate::peers::Peers;
 use crate::prefs::Prefs;
 use crate::presence::Desk;
 use crate::screen::{self, Conflict, Dialog};
@@ -44,11 +45,20 @@ pub struct AppState {
     /// This server's address on the tailnet (`https://pc.tailnet.ts.net:8443`),
     /// once Tailscale is up.
     pub tailnet_url: Arc<RwLock<Option<String>>>,
+    /// Other machines linked to this one: their sessions show here too.
+    pub peers: Arc<Peers>,
+    /// Other machines running nebula-remote, found on the LAN and tailnet.
+    pub discovery: Arc<crate::discover::Discovery>,
 }
 
 pub fn router(state: AppState, web_dir: PathBuf) -> Router {
     let private = Router::new()
         .route("/me", get(me))
+        .route("/me/unpair", post(unpair_me))
+        .route("/machines", post(link_machine))
+        .route("/machines/nearby", get(nearby_machines))
+        .route("/pair/code", post(pairing_code))
+        .route("/machines/{id}/unlink", post(unlink_machine))
         .route("/state", get(tree))
         .route("/events", get(events))
         .route("/agents/{id}/transcript", get(transcript))
@@ -124,9 +134,12 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .merge(crate::outcome::routes())
         .merge(crate::tidy::routes())
         .merge(crate::decisions::routes())
+        // Paired first, then sent on if it's about another machine.
+        .route_layer(middleware::from_fn_with_state(state.clone(), to_machine))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_device));
     let api = Router::new()
         .route("/health", get(|| async { "ok" }))
+        .route("/hello", get(hello))
         .route("/pair", post(pair))
         .route("/push/key", get(push_key))
         .merge(private)
@@ -152,6 +165,47 @@ async fn require_device(State(state): State<AppState>, mut req: Request, next: N
             next.run(req).await
         }
         None => (StatusCode::UNAUTHORIZED, "not paired").into_response(),
+    }
+}
+
+/// The request is about a linked machine's session, worktree, project or
+/// group (by the id in its path or body, or `?machine=`): it goes there.
+async fn to_machine(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    if state.peers.is_empty() || req.headers().contains_key(crate::peers::FORWARDED) {
+        return next.run(req).await;
+    }
+    let matched = req.extensions().get::<axum::extract::MatchedPath>().map(|m| m.as_str().to_string());
+    let ours = |id: &str| state.hub.owns(id);
+    let target = match state.peers.target(req.uri().path(), req.uri().query(), matched.as_deref(), ours) {
+        Ok(target) => target,
+        Err(e) => return e.into_response(),
+    };
+    if let Some(machine) = target {
+        // A terminal is a GET, so the write check above it doesn't cover
+        // it: checked here, as this machine's own terminals check it.
+        let upgrade = req.headers().get(header::UPGRADE).is_some();
+        if upgrade && !same_origin(req.uri(), req.headers()) {
+            return (StatusCode::FORBIDDEN, "cross-origin terminal refused").into_response();
+        }
+        return state.peers.forward(&machine, req).await;
+    }
+    // A new session, worktree or group names its project in the body.
+    if req.method() != Method::POST || !matches!(req.uri().path(), "/sessions" | "/worktrees" | "/groups") {
+        return next.run(req).await;
+    }
+    let (parts, body) = req.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 1024 * 1024).await else {
+        return (StatusCode::PAYLOAD_TOO_LARGE, "too big").into_response();
+    };
+    let target = match serde_json::from_slice::<serde_json::Value>(&bytes) {
+        Ok(json) => state.peers.target_of_body(&json, |id: &str| state.hub.owns(id)),
+        Err(_) => Ok(None),
+    };
+    let req = Request::from_parts(parts, axum::body::Body::from(bytes));
+    match target {
+        Ok(Some(machine)) => state.peers.forward(&machine, req).await,
+        Ok(None) => next.run(req).await,
+        Err(e) => e.into_response(),
     }
 }
 
@@ -248,17 +302,98 @@ struct Me {
     #[serde(flatten)]
     device: DeviceView,
     tailnet_url: Option<String>,
+    machine: MachineInfo,
+}
+
+/// This machine, as another one linking to it sees it.
+#[derive(Serialize)]
+struct MachineInfo {
+    name: String,
+    /// This server's own id: a machine can't link to itself, or twice.
+    instance: String,
+    /// Its CA's fingerprint, to compare with what a linked machine shows.
+    fingerprint: String,
 }
 
 async fn me(State(state): State<AppState>, Extension(device): Extension<Device>) -> Json<Me> {
-    Json(Me { device: DeviceView::from(&device), tailnet_url: state.tailnet_url.read().clone() })
+    Json(Me {
+        device: DeviceView::from(&device),
+        tailnet_url: state.tailnet_url.read().clone(),
+        machine: MachineInfo {
+            name: crate::config::machine_name(),
+            instance: crate::config::instance_id(),
+            fingerprint: crate::peers::own_fingerprint(&state.root_ca),
+        },
+    })
+}
+
+/// Unpairs the device asking: a machine linked to this one, unlinking.
+async fn unpair_me(State(state): State<AppState>, Extension(device): Extension<Device>) -> ApiResult<StatusCode> {
+    state.auth.revoke(&device.id).map_err(failed)?;
+    state.notifier.forget_device(&device.id).map_err(failed)?;
+    tracing::info!(device = %device.id, name = %device.name, "a device unpaired itself");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct LinkMachine {
+    address: String,
+    code: String,
+}
+
+/// Links another machine's nebula-remote, with a code from `nebula-remote
+/// pair` there.
+async fn link_machine(State(state): State<AppState>, Json(body): Json<LinkMachine>) -> ApiResult<Json<crate::peers::MachineView>> {
+    let machine = state.peers.link_machine(&body.address, &body.code).await.map_err(|e| bad(format!("{e:#}")))?;
+    Ok(Json(machine))
+}
+
+/// What this server is, to anyone who asks: how another machine looking
+/// for nebula-remote on the tailnet tells it's one, and which.
+async fn hello(State(state): State<AppState>) -> Json<crate::discover::Hello> {
+    Json(crate::discover::Hello::of_this_machine(&state.root_ca))
+}
+
+#[derive(Deserialize, Default)]
+struct NearbyQuery {
+    /// Ask the tailnet again now, instead of using its last answers.
+    fresh: Option<String>,
+}
+
+async fn nearby_machines(State(state): State<AppState>, Query(q): Query<NearbyQuery>) -> Json<serde_json::Value> {
+    let found = state.discovery.nearby(q.fresh.is_some()).await;
+    Json(serde_json::json!({ "machines": found }))
+}
+
+#[derive(Serialize)]
+struct PairingCode {
+    code: String,
+    expires_at: i64,
+    /// Where this machine is reached: its LAN address, and its tailnet one
+    /// while Tailscale is up.
+    urls: Vec<String>,
+}
+
+/// A pairing code, made from the page: what another machine links this one
+/// with (or a phone pairs with), without a terminal here.
+async fn pairing_code(State(state): State<AppState>, Extension(device): Extension<Device>) -> ApiResult<Json<PairingCode>> {
+    let code = state.auth.new_pairing_code(None, Some(&state.root_ca)).map_err(failed)?;
+    tracing::info!(device = %device.name, "made a pairing code from the page");
+    let mut urls = vec![state.discovery.url.clone()];
+    urls.extend(state.tailnet_url.read().clone());
+    Ok(Json(PairingCode { code, expires_at: crate::config::now_ms() + crate::auth::CODE_TTL_MS, urls }))
+}
+
+async fn unlink_machine(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    state.peers.unlink(&id).await.map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Moves this device to the tailnet address: a pairing code that unpairs
 /// this device once the phone has paired there.
 async fn handoff(State(state): State<AppState>, Extension(device): Extension<Device>) -> ApiResult<Json<serde_json::Value>> {
     let base = state.tailnet_url.read().clone().ok_or_else(|| bad("Tailscale isn't running on your PC"))?;
-    let code = state.auth.new_pairing_code(Some(&device.id)).map_err(failed)?;
+    let code = state.auth.new_pairing_code(Some(&device.id), None).map_err(failed)?;
     Ok(Json(serde_json::json!({ "url": format!("{base}/pair#{code}") })))
 }
 
@@ -278,19 +413,55 @@ async fn set_prefs(State(state): State<AppState>, Json(prefs): Json<Prefs>) -> A
     Ok(get_prefs(State(state)).await)
 }
 
-async fn tree(State(state): State<AppState>) -> Json<crate::hub::View> {
-    Json(state.hub.view())
+#[derive(Deserialize, Default)]
+struct TreeQuery {
+    /// This machine's own sessions only, without its linked machines': what
+    /// a machine linked to this one follows, so two linked both ways don't
+    /// echo each other's.
+    local: Option<String>,
+}
+
+/// The tree: this machine's, with its linked machines' folded in.
+fn full_view(state: &AppState, local: bool) -> serde_json::Value {
+    let view = serde_json::to_value(state.hub.view()).unwrap_or_default();
+    if local || state.peers.is_empty() {
+        view
+    } else {
+        state.peers.merge(view)
+    }
+}
+
+async fn tree(State(state): State<AppState>, Query(q): Query<TreeQuery>) -> Json<serde_json::Value> {
+    Json(full_view(&state, q.local.is_some()))
 }
 
 /// The whole tree on connect and again after every change. It is a few KB,
 /// and a phone that slept just takes the next one instead of replaying
-/// deltas.
-async fn events(State(state): State<AppState>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let hub = state.hub.clone();
-    let stream = WatchStream::new(hub.changes()).map(move |_| {
-        let json = serde_json::to_string(&hub.view()).unwrap_or_default();
-        Ok(Event::default().event("state").data(json))
-    });
+/// deltas. It ends once its device is unpaired (checked at every change, and
+/// every 30 s), so a revoked phone or linked machine stops seeing it.
+async fn events(
+    State(state): State<AppState>,
+    Extension(device): Extension<Device>,
+    Query(q): Query<TreeQuery>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let local = q.local.is_some();
+    // true: something changed; false: only time to check the device.
+    let ours = WatchStream::new(state.hub.changes()).map(|_| true);
+    let changes: std::pin::Pin<Box<dyn Stream<Item = bool> + std::marker::Send>> = if local {
+        Box::pin(ours)
+    } else {
+        Box::pin(ours.merge(WatchStream::new(state.peers.changes()).map(|_| true)))
+    };
+    let checks = tokio_stream::wrappers::IntervalStream::new(tokio::time::interval(std::time::Duration::from_secs(30))).map(|_| false);
+    let auth = state.auth.clone();
+    let stream = changes
+        .merge(checks)
+        .take_while(move |_| auth.devices().iter().any(|d| d.id == device.id))
+        .filter(|changed| *changed)
+        .map(move |_| {
+            let json = serde_json::to_string(&full_view(&state, local)).unwrap_or_default();
+            Ok(Event::default().event("state").data(json))
+        });
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 

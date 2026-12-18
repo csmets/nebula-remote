@@ -4,7 +4,7 @@ import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
-import { ago, api, errorText, projectsByActivity, type Agent, type Changes, type FileDiff, type OpenPr, type PrDetail, type PrList, type Tree } from "../api";
+import { ago, api, errorText, machineOfProject, projectsByActivity, type Agent, type Changes, type FileDiff, type OpenPr, type PrDetail, type PrList, type Tree } from "../api";
 import { AgentFields, useAgentChoice } from "../components/agent";
 import { field, Label, Segmented } from "../components/form";
 import { Header, StatusDot, useNow } from "../components/ui";
@@ -432,7 +432,8 @@ function StartReview({
   taken: string[];
   onStarted: (agentId: string) => void;
 }) {
-  const choice = useAgentChoice();
+  const { tree } = useLive();
+  const choice = useAgentChoice(machineOfProject(tree, projectId));
   const again = taken.length > 0;
   // The name the server gives an unnamed session.
   let free = 1;
