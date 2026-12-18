@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
-import { api, errorText, type Harness, type LaunchOptions } from "../api";
+import { api, errorText, onMachine, type Harness, type LaunchOptions } from "../api";
 import { field, Label } from "./form";
 
 const OTHER = "\u0000other";
 
 /** Which agent a new session runs — harness, model, effort and preset — with
- * nebula's own defaults picked to start with. */
-export function useAgentChoice() {
+ * nebula's own defaults picked to start with. `machine`: the linked machine
+ * it starts on, whose agents and presets these are. */
+export function useAgentChoice(machine?: string) {
   const [options, setOptions] = useState<LaunchOptions | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [preset, setPreset] = useState("");
@@ -25,14 +26,22 @@ export function useAgentChoice() {
   }
 
   useEffect(() => {
-    api<LaunchOptions>("/api/launch").then(
+    let current = true;
+    setError(null);
+    api<LaunchOptions>(`/api/launch${onMachine(machine)}`).then(
       (o) => {
+        if (!current) return;
         setOptions(o);
+        // Another machine has its own presets.
+        setPreset((p) => (o.presets.some((x) => x.name === p) ? p : ""));
         pickHarness(o.harnesses.find((h) => h.id === o.default_harness) ?? o.harnesses[0]);
       },
-      (e) => setError(errorText(e)),
+      (e) => current && setError(errorText(e)),
     );
-  }, []);
+    return () => {
+      current = false;
+    };
+  }, [machine]);
 
   const harness = options?.harnesses.find((h) => h.id === harnessId);
   const chosenPreset = options?.presets.find((p) => p.name === preset);

@@ -20,6 +20,7 @@ pub mod notify;
 pub mod orchestrator;
 pub mod outcome;
 pub mod overlaps;
+pub mod peers;
 pub mod prefs;
 pub mod presence;
 pub mod prs;

@@ -580,7 +580,9 @@ async fn serve(args: ServeArgs) -> Result<()> {
             std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("projects")
         })),
         tailnet_url: Default::default(),
+        peers: nebula_remote::peers::Peers::load(),
     };
+    state.peers.start();
     let tailnet_url = state.tailnet_url.clone();
     let app = api::router(state, args.web_dir);
     let tls = RustlsConfig::from_pem_file(&certs.cert, &certs.key).await?;
@@ -650,6 +652,15 @@ fn print_pairing(auth: &Auth, host: &str, port: u16) -> Result<()> {
         .quiet_zone(true)
         .build();
     println!("\n{qr}\nPair a phone: scan the code, or open {url}");
-    println!("Pairing code {code} — works once, for 10 minutes.\n");
+    println!("Pairing code {code} — works once, for 10 minutes.");
+    // Linking another machine to this one takes the same code: it shows
+    // this fingerprint once linked, to compare.
+    let fingerprint = cert::root_ca().map(|ca| nebula_remote::peers::own_fingerprint(&ca)).unwrap_or_default();
+    println!("To link another machine's nebula-remote to this one, enter this code and https://{host}:{port} in its Settings → Machines.");
+    if !fingerprint.is_empty() {
+        println!("This machine's fingerprint: {fingerprint}\n");
+    } else {
+        println!();
+    }
     Ok(())
 }

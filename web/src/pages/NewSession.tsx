@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
-import { api, errorText, projectsByActivity } from "../api";
+import { api, errorText, machineById, projectsByActivity } from "../api";
 import { AgentFields, useAgentChoice } from "../components/agent";
 import { field, Label, Segmented } from "../components/form";
 import { Header } from "../components/ui";
@@ -70,20 +70,29 @@ export function NewSessionForm({
       </Link>
     );
   const { tree } = useLive();
-  const choice = useAgentChoice();
-  const { options, harness, preset: chosenPreset } = choice;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   const task = tree?.groups.find((g) => g.id === taskId && g.kind === "task");
-  // A task kept to some projects starts sessions in those alone.
+  // A task kept to some projects starts sessions in those alone, and any
+  // task on its own machine: its orchestrator runs there.
   const keepTo = task?.projects.join(" ") ?? "";
+  const taskMachine = task ? (task.machine ?? "") : null;
   const projects = useMemo(
-    () => (tree ? projectsByActivity(tree).filter((p) => !keepTo || keepTo.split(" ").includes(p.id)) : []),
-    [tree, keepTo],
+    () =>
+      tree
+        ? projectsByActivity(tree).filter(
+            (p) => (!keepTo || keepTo.split(" ").includes(p.id)) && (taskMachine === null || (p.machine ?? "") === taskMachine),
+          )
+        : [],
+    [tree, keepTo, taskMachine],
   );
   const startIn = tree?.worktrees.find((w) => w.id === initialWorktree);
   const [projectId, setProjectId] = useState(initialProject ?? startIn?.project_id ?? "");
+  // The machine it starts on: its agents, models and presets.
+  const machine = tree?.projects.find((p) => p.id === projectId)?.machine;
+  const choice = useAgentChoice(machine);
+  const { options, harness, preset: chosenPreset } = choice;
   // A task's sessions work on branches of their own, in its color.
   const [where, setWhere] = useState<Where>(startIn ? (startIn.is_main ? "main" : "existing") : fromIssue || taskId ? "new" : "main");
   const [worktreeId, setWorktreeId] = useState(startIn && !startIn.is_main ? startIn.id : "");
@@ -178,7 +187,7 @@ export function NewSessionForm({
           >
             {projects.map((p) => (
               <option key={p.id} value={p.id}>
-                {p.name}
+                {p.machine ? `${p.name} — on ${machineById(tree, p.machine)?.name ?? "another machine"}` : p.name}
               </option>
             ))}
           </select>

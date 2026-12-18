@@ -202,7 +202,7 @@ export function ProjectPanel({
               {
                 label: project.muted ? "Unmute notifications" : "Mute notifications",
                 hint: project.muted ? "Its sessions notify again" : "Its sessions stop notifying",
-                onClick: () => setProjectMuted(project.id, !project.muted).catch((e) => setError(errorText(e))),
+                onClick: () => setProjectMuted(project.id, !project.muted, project.machine).catch((e) => setError(errorText(e))),
               },
               { label: "Remove from nebula…", hint: "The folder stays on disk", danger: true, onClick: () => setRemoving(true) },
             ]}

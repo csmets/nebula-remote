@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ago, api, errorText, type Agent, type Group, type Project, type Tree } from "../api";
+import { ago, api, errorText, machineById, type Agent, type Group, type Project, type Tree } from "../api";
 import { field, Label } from "../components/form";
 import { tint } from "./colors";
 import { useNow } from "../components/ui";
@@ -71,6 +71,8 @@ export function NewGroupPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const options = useMemo(() => candidates(tree), [tree]);
+  // The machine the picked projects are on ("" this one); null: none picked.
+  const pickedOn = picked.length > 0 ? (tree.projects.find((p) => p.id === picked[0])?.machine ?? "") : null;
 
   const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
   const create = async () => {
@@ -132,15 +134,28 @@ export function NewGroupPanel({
             {options.map((p) => {
               // Tasks share projects; a group's frame holds a project alone.
               const taken = task ? undefined : groupOf(tree, p.id);
+              // Its orchestrator runs on one machine, so its projects are all there.
+              const elsewhere = pickedOn !== null && (p.machine ?? "") !== pickedOn && !picked.includes(p.id);
+              const machine = machineById(tree, p.machine);
               return (
                 <li key={p.id}>
-                  <label className={`flex items-center gap-3 px-3 py-2.5 ${taken ? "opacity-50" : "cursor-pointer hover:bg-surface-2"}`}>
-                    <input type="checkbox" disabled={Boolean(taken)} checked={picked.includes(p.id)} onChange={() => toggle(p.id)} className="size-4 accent-(--accent)" />
+                  <label className={`flex items-center gap-3 px-3 py-2.5 ${taken || elsewhere ? "opacity-50" : "cursor-pointer hover:bg-surface-2"}`}>
+                    <input
+                      type="checkbox"
+                      disabled={Boolean(taken) || elsewhere}
+                      checked={picked.includes(p.id)}
+                      onChange={() => toggle(p.id)}
+                      className="size-4 accent-(--accent)"
+                    />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-medium">{p.name}</span>
+                      <span className="block truncate text-sm font-medium">
+                        {p.name}
+                        {machine && <span className="font-normal text-muted"> on {machine.name}</span>}
+                      </span>
                       <span className="block truncate font-mono text-xs text-muted">{p.path}</span>
                     </span>
                     {taken && <span className="shrink-0 text-xs text-muted">in {taken.name}</span>}
+                    {!taken && elsewhere && <span className="shrink-0 text-xs text-muted">another machine</span>}
                   </label>
                 </li>
               );

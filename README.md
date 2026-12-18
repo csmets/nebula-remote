@@ -405,11 +405,37 @@ and its old pairing is removed, so nothing arrives twice. Then turn
 notifications on again, add the new page to the home screen, and remove the
 old icon. It works at home too, as long as Tailscale is on.
 
+## Machines
+
+Running nebula on more than one computer (a desktop and a MacBook, say)?
+Link them, and one page shows every machine's projects and sessions: on the
+map, in the inbox, in the new-session form. Everything you do to a session
+happens on the machine it runs on: replies, terminals, changes, notes,
+archiving. Starting a session in one of its projects starts it there.
+
+1. Run nebula-remote on both (`make install-service` on each).
+2. On the other machine, run `nebula-remote pair`.
+3. Here, open **Settings → Machines**, type its address (`192.168.1.50`,
+   `mac.local`, or its tailnet name) and the code, and tap **Link**.
+
+Its projects get a tab with its name on the map. While it can't be reached
+they're faded, as they last were. Its certificate authority is trusted
+from the moment you link it: compare the fingerprint Settings shows with
+the one `nebula-remote pair` printed there. The link is one of that
+machine's `nebula-remote devices`. **Unlink…** in Settings ends it from
+this side, `nebula-remote revoke` from the other.
+
+Link them both ways if you'd like to be able to open either one. Each
+machine still sends its own notifications, so pair the phone with each
+one whose notifications you want. On the desktop the firewall rule in
+[Setup](#setup) already lets the Mac in. On the Mac, allow incoming
+connections when macOS asks.
+
 ## Commands
 
 | | |
 |---|---|
-| `nebula-remote pair` | Code + QR to pair a phone (at the Tailscale address when it's up) |
+| `nebula-remote pair` | Code + QR to pair a phone (at the Tailscale address when it's up), or to link another machine to this one |
 | `nebula-remote devices` | List paired devices |
 | `nebula-remote revoke <id>` | Unpair one (and drop its notifications) |
 | `nebula-remote group …` | Run by a group's orchestrator (see [Groups](#groups)) |
@@ -423,7 +449,7 @@ old icon. It works at home too, as long as Tailscale is on.
 | `make uninstall-service` | Stop and remove the service |
 
 Data lives in `~/.local/share/nebula-remote/` (TLS cert, VAPID key, paired
-device token hashes, push subscriptions, notification settings, the map's
+device token hashes, linked machines and their tokens, push subscriptions, notification settings, the map's
 layout, groups and their orchestrators' folders, projects' rules and each
 session's rules report). The local CA is mkcert's, in
 `~/.local/share/mkcert/`. Its private key never leaves the PC.

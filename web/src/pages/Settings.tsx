@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { api, errorText, projectsByActivity, setProjectMuted, type Desk, type Me, type Prefs, type PrefsView } from "../api";
+import { api, errorText, machineById, projectsByActivity, setProjectMuted, type Desk, type Me, type Prefs, type PrefsView } from "../api";
 import { Segmented, Switch } from "../components/form";
 import { Button, Card, Header } from "../components/ui";
 import { disablePush, enablePush, pushState, type PushState } from "../push";
 import { useLive } from "../tree";
 import { TidySettingsCard } from "../tidy/Tidy";
+import { MachinesCard } from "../machines/Machines";
 import { CertSteps } from "./Pair";
 
 const DESK_TEXT: Record<Desk, string> = {
@@ -195,6 +196,8 @@ export function Settings() {
           <AtDesk />
         </Card>
 
+        <MachinesCard me={device} />
+
         {tree && tree.projects.length > 0 && (
           <Card>
             <h2 className="font-medium">Muted projects</h2>
@@ -202,8 +205,11 @@ export function Settings() {
             <div className="mt-2 divide-y divide-line">
               {projectsByActivity(tree).map((p) => (
                 <div key={p.id} className="flex items-center gap-3 py-2.5">
-                  <span className={`flex-1 truncate text-sm ${p.muted ? "text-muted" : ""}`}>{p.name}</span>
-                  <Switch label={`Mute ${p.name}`} checked={p.muted} onChange={(muted) => setProjectMuted(p.id, muted).catch(() => {})} />
+                  <span className={`flex-1 truncate text-sm ${p.muted ? "text-muted" : ""}`}>
+                    {p.name}
+                    {p.machine && <span className="text-muted"> on {machineById(tree, p.machine)?.name}</span>}
+                  </span>
+                  <Switch label={`Mute ${p.name}`} checked={p.muted} onChange={(muted) => setProjectMuted(p.id, muted, p.machine).catch(() => {})} />
                 </div>
               ))}
             </div>

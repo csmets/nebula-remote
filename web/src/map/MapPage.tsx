@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { Link, useSearchParams } from "react-router";
-import { api, type Tree } from "../api";
+import { api, machineById, type Tree } from "../api";
 import { useStoredWidth } from "../components/resize";
 import { HourglassIcon, useNow } from "../components/ui";
 import { useLive } from "../tree";
@@ -760,6 +760,7 @@ export function MapPage() {
                 box={boxes.get(n.project.id)!}
                 pos={positions[n.project.id]}
                 labels={labels?.[n.project.id]}
+                machine={machineById(tree, n.project.machine)}
                 ghost={!visible.has(n.project.id)}
                 detail={detail}
                 selection={selection}

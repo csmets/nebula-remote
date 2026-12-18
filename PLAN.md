@@ -83,6 +83,9 @@ The server can drive agents that run shell commands, so:
 | Task orchestrators | As many orchestrators as you like, one per piece of work, in any project or a few | ✅ — see Task orchestrator findings |
 | Estimates | How long each session's current prompt is likely to take, on the map and the inbox | ✅ — see Estimates findings |
 | Rules | A project's rules, held to by every Claude session in it through hooks, with each session's report on its card | ✅ — see Rules findings |
+| Machines 1 | Link another machine's nebula-remote by address and pairing code: its sessions on this map, everything done to them forwarded there, terminals too | ✅ — see Machines findings |
+| Machines 2 | Find machines on the LAN (mDNS) and the tailnet, instead of typing an address | Not started |
+| Machines 3 | One phone pairing for every machine (relay a linked machine's notifications); orchestrators starting workers on another machine | Not started |
 | Next? | Voice replies (phone mic → text), read-aloud of answers | Not started |
 
 ## Phase 0 findings
@@ -436,3 +439,62 @@ hand for the paths an agent rarely takes.
 - **The agent runs the binary the hook ran.** By name when that's the
   `~/.local/bin` link, so `Bash(nebula-remote rules report:*)` allows it;
   else by its path (a build being tried out), allowed by path too.
+
+## Machines findings
+
+Verified with two isolated nebula daemons and two nebula-remote servers on
+one PC (`NEBULA_RUNTIME_DIR` / `NEBULA_DATA_DIR` / `NEBULA_REMOTE_DATA`, a
+stub `tailscale` so neither served on the tailnet): linking, a project
+added on the other machine and a worktree made there through this one, a
+note written there, its launch options, a shell opened there and typed into
+through this server's WebSocket, the other server stopped and restarted,
+a link revoked on the other side, linking both ways, and linking a machine
+to itself. Then the map, Settings and the new-session form in headless
+Chromium.
+
+- **Forward the API, not the daemon socket.** Transcripts, git, files,
+  notes, rules, diagrams and estimates are read from the disk of the machine
+  the session runs on. Forwarding `/api` requests to that machine's own
+  nebula-remote gets every feature for free, including ones added later; a
+  remote daemon socket would have needed each of them rewritten.
+- **Ids are ULIDs (groups: 40 random bits), so trees merge without
+  renaming.** Each linked machine's tree is folded into this one's with
+  `machine` on every item. A request is routed by the id after its first
+  path segment (`/agents/{id}/…`, `/worktrees/{id}/…`), else by
+  `project_id` / `worktree_id` / `task` / `projects` in the body of
+  `POST /sessions`, `/worktrees` and `/groups`, else by `?machine=` (launch
+  options, adding a project, prefs, the rules hooks). Anything else is this
+  machine's. A body whose ids are on two machines is refused: a session,
+  group or task works on one machine.
+- **Linking is pairing.** The other machine's `nebula-remote pair` code is
+  traded for a device token, so the link is one of its `devices` and
+  `revoke` there ends it. Unlinking asks it to forget the token
+  (`POST /api/me/unpair`); unreachable, `revoke` it there later.
+- **Its CA is pinned when linked.** `/ca.crt` is fetched once without
+  checking (trust on first use), and from then on only certificates that CA
+  signed are accepted for that machine. The name a certificate was issued
+  for isn't checked: the machine may be reached as `mac.local` or a tailnet
+  name its certificate doesn't list, and its mkcert CA signs only for it.
+  Both sides print the fingerprint (`pair` there, Settings → Machines here)
+  to compare.
+- **Terminals are joined byte for byte.** The browser's upgrade is sent on
+  as an HTTP/1.1 upgrade (the client is HTTP/1.1 only for that), the other
+  machine's `101` comes back with its `Sec-WebSocket-Accept`, and the two
+  upgraded connections are copied into each other. No WebSocket library,
+  and nothing re-framed.
+- **Two machines can link each other.** A machine follows the other's
+  `/api/events?local=1`, its own sessions only, and a forwarded request
+  carries `x-nebula-remote-forwarded`, which is never forwarded again. So
+  nothing echoes.
+- **Unreachable keeps what it last sent, faded.** The stream is dead after
+  45 s without its 15 s keep-alive; it's tried again after 1, 2, 4 … 30 s.
+  A request meanwhile gets a 502 naming the machine. A `401` (unpaired there)
+  drops its sessions and says to link it again.
+- **A revoked device's event stream ends.** It used to run on until it
+  reconnected, for phones too: the device was only checked when it opened.
+  It's now checked at every change and every 30 s.
+- **Per machine, still.** Notifications come from each machine's own
+  server, so a phone paired only here hears nothing from a linked machine.
+  Tidy and Decisions show this machine's only, and "open in the editor"
+  opens it on the machine the worktree is on.
+

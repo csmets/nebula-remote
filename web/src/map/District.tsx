@@ -1,7 +1,7 @@
 import { memo, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type { FromIssue } from "../issues/Issues";
 import type { FromNote } from "../notes/Notes";
-import { ago, etaOf, type Agent } from "../api";
+import { ago, etaOf, type Agent, type Machine } from "../api";
 import { HourglassIcon } from "../components/ui";
 import { OverlapBadge } from "../overlaps/Overlaps";
 import type { Detail } from "./camera";
@@ -87,6 +87,8 @@ interface Props {
   box: DistrictBox;
   pos: Point;
   labels?: string[];
+  /** The linked machine it's on; none: this one. */
+  machine?: Machine;
   /** The filter leaves it off: it's only on the map while it's selected. */
   ghost?: boolean;
   detail: Detail;
@@ -101,16 +103,20 @@ interface Props {
 }
 
 /** One project's region on the map. */
-export const District = memo(function District({ node, box, pos, labels, ghost, detail, selection, now, onSelect, onNew, onMenu, onOverlap, onGrab, onFocus }: Props) {
+export const District = memo(function District({ node, box, pos, labels, machine, ghost, detail, selection, now, onSelect, onNew, onMenu, onOverlap, onGrab, onFocus }: Props) {
   const look = HEAT_LOOK[node.heat];
   const far = detail === "far";
   const picked = selection?.kind === "project" && selection.id === node.project.id;
+  // A machine that can't be reached: what it last sent, faded.
+  const away = machine && !machine.online;
   return (
-    <div className={`absolute ${ghost ? "opacity-55" : ""}`} style={{ left: pos.x, top: pos.y, width: box.w, height: box.h }}>
+    <div className={`absolute ${ghost || away ? "opacity-55" : ""}`} style={{ left: pos.x, top: pos.y, width: box.w, height: box.h }}>
       {look.glow && (
         <div className={`pointer-events-none absolute inset-0 rounded-[30px] ${look.glow} ${node.heat === "needs" ? "map-breathe" : ""}`} />
       )}
       <div className={`absolute inset-0 rounded-[30px] border-2 bg-surface/45 ${look.edge} ${picked ? "ring-4 ring-accent" : ""}`} />
+      {/* Which machine it's on, as a tab on its edge: out of the header's way. */}
+      {machine && !far && <MachineChip machine={machine} className="absolute -top-3 left-7 z-10 shadow-sm" />}
 
       <header
         onPointerDown={(e) => onGrab(e, node.project.id)}
@@ -181,7 +187,7 @@ export const District = memo(function District({ node, box, pos, labels, ghost, 
           ),
         )}
 
-      {far && <FarLabel node={node} width={box.w} now={now} />}
+      {far && <FarLabel node={node} machine={machine} width={box.w} now={now} />}
     </div>
   );
 });
@@ -189,7 +195,7 @@ export const District = memo(function District({ node, box, pos, labels, ghost, 
 /** Zoomed out, the name and counts are drawn at a size that stays legible:
  * they divide by the zoom (`--k`, set on the world), up to what fits across
  * the region, so neighbours never run into each other. */
-function FarLabel({ node, width, now }: { node: ProjectNode; width: number; now: number }) {
+function FarLabel({ node, machine, width, now }: { node: ProjectNode; machine?: Machine; width: number; now: number }) {
   const look = HEAT_LOOK[node.heat];
   // Semibold sans runs about 0.6em a character.
   const fits = (width - 48) / (0.6 * Math.max(4, node.project.name.length));
@@ -205,10 +211,40 @@ function FarLabel({ node, width, now }: { node: ProjectNode; width: number; now:
         >
           {node.project.name}
         </span>
+        {machine && (
+          <span className="flex max-w-full items-center gap-[0.3em] truncate text-muted" style={{ fontSize: `min(calc(12px / var(--k)), ${fits * 0.75}px)` }}>
+            <MachineIcon className="size-[1em] shrink-0" />
+            {machine.name}
+            {!machine.online && " · offline"}
+          </span>
+        )}
         <Counts node={node} now={now} style={{ fontSize: `min(calc(12px / var(--k)), ${fits * 0.75}px)` }} />
         <Colors node={node} style={{ fontSize: `min(calc(12px / var(--k)), ${fits * 0.75}px)` }} />
       </div>
     </div>
+  );
+}
+
+/** The linked machine a project is on, beside its name. */
+export function MachineChip({ machine, className = "" }: { machine: Machine; className?: string }) {
+  return (
+    <span
+      className={`flex max-w-52 items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs ${machine.online ? "border-line bg-surface text-muted" : "border-amber/50 bg-amber/10 text-amber"} ${className}`}
+      title={machine.online ? `On ${machine.name} (${machine.url})` : (machine.error ?? `${machine.name} can't be reached`)}
+    >
+      <MachineIcon className="size-3.5 shrink-0" />
+      <span className="truncate">{machine.name}</span>
+      {!machine.online && <span className="shrink-0">· offline</span>}
+    </span>
+  );
+}
+
+export function MachineIcon({ className = "" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden>
+      <rect x="3" y="4" width="18" height="12" rx="2" />
+      <path d="M8 20h8M12 16v4" />
+    </svg>
   );
 }
 
