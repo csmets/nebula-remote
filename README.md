@@ -6,6 +6,12 @@ notification when one asks something or finishes. It talks to the same nebula
 daemon as the desktop TUI, so both always agree. See [PLAN.md](PLAN.md) for
 the design and what's next.
 
+> **Built for one person.** I'm making nebula-remote for myself, around the way
+> I like to work: my phone, my PC, my network, my habits. Some of that is
+> baked in, like the LAN address in the setup steps below. It may not fit how
+> you work, and I'm not trying to make it fit everyone. If it's close but not
+> quite right, fork it and change whatever you like to make it work for you.
+
 ## Setup
 
 On the PC, once:
