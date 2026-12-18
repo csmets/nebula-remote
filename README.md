@@ -144,6 +144,49 @@ the task, so you can still pick the branch and agent and edit the task
 before starting. The session is then listed on the note; tap it to open.
 Notes are kept on the PC, in `~/.local/share/nebula-remote/notes/`.
 
+## Rules
+
+Some things every change to a project must do, whatever the task: "account
+for thousands of users", "no new dependencies without saying why". Written
+into a CLAUDE.md, they get lost in a long session. A project's **rules**
+are held to instead: on the map they're the project panel's **Rules** tab,
+on the phone **Rules** on the project's page. They're kept on the PC, in
+`~/.local/share/nebula-remote/rules/`, never in the repo.
+
+Two Claude Code hooks do the holding, in every Claude session working in
+the project (its worktrees too), started from nebula or not:
+
+- **Every prompt** puts the rules in front of the agent again, so a long
+  session or a compacted context can't lose them.
+- **A turn that changed code can't end** until the agent has checked its
+  work against each rule and recorded what it found:
+  `nebula-remote rules report`, one line per rule, `pass`, `fail` (it
+  couldn't meet it, and says why) or `na` (doesn't apply), with the file and
+  line. A report that skips a rule is refused, and code changed after the
+  report needs a new one. A turn that changed nothing (a question, a plan, a
+  commit or a push) isn't asked. An agent that still hasn't reported after
+  being asked three times is let go, marked **not checked**.
+
+What it found is on the session's card, beside what it changed and the
+tests it ran: how many rules it met, the ones it didn't with its reason, and
+the rest under **Details**. A finish notification says "1 rule not met" or
+"rules not checked". Switch a rule off to keep it without holding agents to
+it.
+
+The hooks are in Claude Code's user settings (`~/.claude/settings.json`),
+put there when a project gets its first rule, beside whatever else is
+there. In a project without rules they stop at once. They run the
+`nebula-remote` that `make install-service` links into `~/.local/bin`; one
+without `rules` does nothing. Sessions already running pick them up when
+they restart. Other harnesses (Codex, Cursor) have no such hooks, so their
+sessions aren't held to the rules.
+
+| | |
+|---|---|
+| `nebula-remote rules show` | The rules of the project you're in |
+| `nebula-remote rules status` | Whether the hooks are in, and which projects have rules |
+| `nebula-remote rules install` / `uninstall` | Put the hooks in, or take them out |
+
 ## Issues
 
 A project's open GitHub issues, as nebula's issues modal shows them: the
@@ -358,6 +401,7 @@ old icon. It works at home too, as long as Tailscale is on.
 | `nebula-remote group …` | Run by a group's orchestrator (see [Groups](#groups)) |
 | `nebula-remote task …` | Start and run task orchestrators (see [Task orchestrators](#task-orchestrators)) |
 | `nebula-remote overlaps [--project p] [--json]` | Files parallel branches both change (see [Overlaps](#overlaps)) |
+| `nebula-remote rules …` | A project's rules and their hooks (see [Rules](#rules)) |
 | `nebula-remote cert` | Reissue the HTTPS certificate (done automatically when an address changes) |
 | `journalctl --user -u nebula-remote -f` | Server log |
 | `make sync-nebula` | After `nebula upgrade`: rebuild against the new protocol |
@@ -366,5 +410,6 @@ old icon. It works at home too, as long as Tailscale is on.
 
 Data lives in `~/.local/share/nebula-remote/` (TLS cert, VAPID key, paired
 device token hashes, push subscriptions, notification settings, the map's
-layout, groups and their orchestrators' folders). The local CA is mkcert's, in
+layout, groups and their orchestrators' folders, projects' rules and each
+session's rules report). The local CA is mkcert's, in
 `~/.local/share/mkcert/`. Its private key never leaves the PC.

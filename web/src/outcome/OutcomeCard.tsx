@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { ago, errorText, placeOf, type Agent, type Tree } from "../api";
 import { Composer } from "../components/Composer";
 import { BellIcon, StatusDot, statusLook } from "../components/ui";
+import { RulesFacts } from "../rules/Rules";
 import { leftOpen, useOutcome, type CheckRun, type Outcome, type OutcomePr } from "./outcome";
 import { archiveWithUndo, showToast } from "./toast";
 
@@ -185,6 +186,11 @@ export function OutcomeFacts({
             ))}
             {outcome.checks_earlier && <span className="text-xs text-muted">in an earlier turn</span>}
           </span>
+        </Row>
+      )}
+      {outcome.rules && (
+        <Row label="Rules" tone={outcome.rules.state === "unchecked" || outcome.rules.results.some((r) => r.verdict === "fail") ? "text-red" : "text-muted"}>
+          <RulesFacts rules={outcome.rules} large={large} />
         </Row>
       )}
     </dl>

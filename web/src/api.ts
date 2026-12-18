@@ -268,6 +268,52 @@ export interface Notes {
   version: number;
 }
 
+/** Something every change to a project must meet, checked by its agents. */
+export interface Rule {
+  /** `r1`, `r2`…: what an agent's report names it by. */
+  id: string;
+  /** Plain text, as typed. */
+  text: string;
+  /** Off: kept, but agents aren't held to it. */
+  enabled: boolean;
+  created_at: number;
+  /** When its text last changed: an edit sends the one it was made on. */
+  updated_at: number;
+}
+
+/** Whether Claude Code's settings run the hooks that hold agents to the rules. */
+export interface RuleHooks {
+  installed: boolean;
+  /** The settings file, `~` for home. */
+  settings: string;
+  error: string | null;
+}
+
+export interface Rules {
+  /** In the order they were added. */
+  rules: Rule[];
+  version: number;
+  hooks: RuleHooks;
+}
+
+/** What an agent found checking its work against one rule. */
+export interface RuleCheck {
+  id: string;
+  /** The rule's text when it was checked. */
+  rule: string;
+  verdict: "pass" | "fail" | "na";
+  note: string;
+}
+
+/** A session's rules report, on its outcome card. */
+export interface RulesOutcome {
+  /** checked: a report covers the code as the session left it. unchecked:
+   * it changed code and stopped without one; results are an earlier report's. */
+  state: "checked" | "unchecked";
+  results: RuleCheck[];
+  reported_at: number | null;
+}
+
 /** A session archived in nebula: off the map, kept to restore or delete. */
 export interface ArchivedAgent {
   id: string;

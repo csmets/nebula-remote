@@ -55,6 +55,8 @@ pub struct Outcome {
     pub checks: Vec<Run>,
     /// The turn ran none: these are from the last turn that did.
     pub checks_earlier: bool,
+    /// What it found checking its work against the project's rules.
+    pub rules: Option<crate::rules::hook::Card>,
     pub changed: Option<Diffstat>,
     pub changed_error: Option<String>,
     pub pr: Option<Pr>,
@@ -111,24 +113,25 @@ pub async fn read(hub: &Hub, id: &AgentId) -> Result<Outcome> {
     let worktree = hub.worktree(&agent.worktree_id).context("its worktree is gone")?;
     let repo = hub.project_path(&worktree.project_id).unwrap_or_else(|| worktree.path.clone());
 
-    let talk = match agent.kind {
+    let (talk, rules) = match agent.kind {
         AgentKind::Claude => match hub.fresh_session_id(id).await {
             Some(sid) => {
                 let transcripts = hub.transcripts.clone();
-                let conversation = tokio::task::spawn_blocking(move || transcripts.read(&sid)).await.ok().flatten();
-                conversation.map(|c| talk(&c)).unwrap_or_default()
+                let read = tokio::task::spawn_blocking(move || (transcripts.read(&sid), crate::rules::hook::card(&sid))).await.ok();
+                let (conversation, rules) = read.unwrap_or_default();
+                (conversation.map(|c| talk(&c)).unwrap_or_default(), rules)
             }
-            None => Talk::default(),
+            None => (Talk::default(), None),
         },
-        // Other harnesses keep no transcript nebula-remote reads.
-        _ => Talk::default(),
+        // Other harnesses keep no transcript nebula-remote reads, and run no hooks.
+        _ => (Talk::default(), None),
     };
     let facts = facts(&agent, &worktree, &repo).await;
     prune(hub);
-    Ok(compose(talk, facts))
+    Ok(compose(talk, rules, facts))
 }
 
-fn compose(talk: Talk, facts: Facts) -> Outcome {
+fn compose(talk: Talk, rules: Option<crate::rules::hook::Card>, facts: Facts) -> Outcome {
     let (changed, changed_error) = match facts.changed {
         Ok(stat) => (Some(stat), None),
         Err(e) => (None, Some(e)),
@@ -143,6 +146,7 @@ fn compose(talk: Talk, facts: Facts) -> Outcome {
         asks: talk.asks,
         checks: talk.checks,
         checks_earlier: talk.checks_earlier,
+        rules,
         changed,
         changed_error,
         pr,

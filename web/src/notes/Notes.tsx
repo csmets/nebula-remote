@@ -226,7 +226,7 @@ function PlayIcon() {
 }
 
 /** A textarea that grows with what's typed into it. */
-function GrowingText({
+export function GrowingText({
   value,
   onChange,
   onSubmit,

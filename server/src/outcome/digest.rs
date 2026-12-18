@@ -4,6 +4,7 @@
 //! ("6 finished, 3 PRs ready, 1 needs you"), in place of reading each.
 
 use super::checks::{Kind, Verdict};
+use crate::rules::hook::Verdict as Verdict_;
 use super::{kind_word, now_ms, Outcome};
 use crate::auth::Auth;
 use crate::hub::Hub;
@@ -75,6 +76,14 @@ pub fn facts(o: &Outcome) -> String {
             "✓"
         };
         parts.push(format!("{} {mark}", kind_word(kind)));
+    }
+    if let Some(rules) = &o.rules {
+        let failing = rules.results.iter().filter(|c| c.verdict == Verdict_::Fail).count();
+        parts.push(match (rules.state, failing) {
+            ("unchecked", _) => "rules not checked".into(),
+            (_, 0) => "rules ✓".into(),
+            (_, n) => format!("{n} rule{} not met", plural(n as u32)),
+        });
     }
     parts.join(", ")
 }
@@ -262,6 +271,7 @@ mod tests {
                 Run { label: "cargo build".into(), kind: Kind::Build, verdict: Verdict::Failed, command: String::new(), at: None, item: 0 },
             ],
             checks_earlier: false,
+            rules: None,
             changed: Some(Diffstat {
                 base: "origin/main".into(),
                 files: 6,
@@ -297,6 +307,21 @@ mod tests {
         o.changed.as_mut().unwrap().unpushed = None;
         o.changed.as_mut().unwrap().uncommitted = 2;
         assert_eq!(facts(&o), "6 files +210 −14, 2 uncommitted, not pushed");
+    }
+
+    #[test]
+    fn the_rules_report_on_one_line() {
+        use crate::rules::hook::{Card, Checked};
+        let check = |verdict| Checked { id: "r1".into(), rule: "scale".into(), verdict, note: "x".into() };
+        let mut o = outcome();
+        o.pr = None;
+        o.checks.clear();
+        o.rules = Some(Card { state: "checked", results: vec![check(Verdict_::Pass), check(Verdict_::Na)], reported_at: Some(1) });
+        assert_eq!(facts(&o), "6 files +210 −14, rules ✓");
+        o.rules = Some(Card { state: "checked", results: vec![check(Verdict_::Fail), check(Verdict_::Pass)], reported_at: Some(1) });
+        assert_eq!(facts(&o), "6 files +210 −14, 1 rule not met");
+        o.rules = Some(Card { state: "unchecked", results: vec![], reported_at: None });
+        assert_eq!(facts(&o), "6 files +210 −14, rules not checked");
     }
 
     #[test]
