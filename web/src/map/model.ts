@@ -77,8 +77,8 @@ export function buildModel(tree: Tree): ProjectNode[] {
         const agents = (byWorktree.get(worktree.id) ?? []).sort((a, b) => a.id.localeCompare(b.id));
         return { worktree, agents, heat: hottest(agents.map(heatOf)), ...sharedFiles(tree, worktree.id) };
       })
-      // A side worktree with no sessions left is nothing to look at.
-      .filter((n) => n.worktree.is_main || n.agents.length > 0)
+      // A side worktree with no sessions still shows, as nebula shows it:
+      // one an agent cut in another project has none of its own.
       .sort((a, b) => Number(b.worktree.is_main) - Number(a.worktree.is_main) || a.worktree.id.localeCompare(b.worktree.id));
     const agents = worktrees.flatMap((w) => w.agents);
     const counts: Record<Heat, number> = { needs: 0, running: 0, done: 0, idle: 0 };
@@ -91,6 +91,11 @@ export function buildModel(tree: Tree): ProjectNode[] {
       last: agents.reduce((m, a) => Math.max(m, a.status_changed_at), 0),
     };
   });
+}
+
+/** Nothing to look at: no sessions, and no worktree beside its root. */
+export function isEmpty(node: ProjectNode): boolean {
+  return node.worktrees.every((w) => w.worktree.is_main && w.agents.length === 0);
 }
 
 /** Sessions in the order `.` walks them: waiting on you, working, unread finishes. */

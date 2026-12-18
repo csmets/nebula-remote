@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import { Switch } from "../components/form";
-import type { ProjectNode } from "./model";
+import { isEmpty, type ProjectNode } from "./model";
 import { Popover } from "./panel";
 
 /** Labels by project id: set from a project's panel and kept on the PC, so
@@ -10,7 +10,7 @@ export type Labels = Record<string, string[]>;
 /** Which projects the map shows. Kept per screen: the phone can show less
  * than the desk does. */
 export interface MapFilter {
-  /** Leave off the projects with no sessions. */
+  /** Leave off the projects with no sessions and no side worktrees. */
   hideEmpty: boolean;
   /** Only the projects with one of these labels; none means any project. */
   labels: string[];
@@ -22,7 +22,7 @@ const EVERYTHING: MapFilter = { hideEmpty: false, labels: [] };
 export const isFiltering = (f: MapFilter) => f.hideEmpty || f.labels.length > 0;
 
 export function passes(node: ProjectNode, labels: string[] | undefined, f: MapFilter) {
-  if (f.hideEmpty && node.worktrees.every((w) => w.agents.length === 0)) return false;
+  if (f.hideEmpty && isEmpty(node)) return false;
   return f.labels.length === 0 || f.labels.some((l) => labels?.includes(l));
 }
 
@@ -81,7 +81,7 @@ export function FilterButton({
   onChange: (f: MapFilter) => void;
   /** Every label in use, with how many projects have it. */
   known: [string, number][];
-  /** How many projects have no sessions. */
+  /** How many projects have no sessions and no side worktrees. */
   empty: number;
   /** How many projects the filter leaves off. */
   hidden: number;
@@ -126,7 +126,7 @@ export function FilterButton({
               <div className="font-medium">
                 Hide empty projects <kbd className="ml-1 rounded border border-line px-1 font-mono text-[11px] font-normal text-muted">H</kbd>
               </div>
-              <p className="text-xs text-muted">{empty === 1 ? "1 project has" : `${empty} projects have`} no sessions</p>
+              <p className="text-xs text-muted">{empty === 1 ? "1 project has" : `${empty} projects have`} no sessions or worktrees</p>
             </div>
             <Switch label="Hide empty projects" checked={filter.hideEmpty} onChange={(hideEmpty) => onChange({ ...filter, hideEmpty })} />
           </div>
