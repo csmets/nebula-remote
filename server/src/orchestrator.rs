@@ -1,5 +1,7 @@
 //! nebula's ORCHESTRATOR SESSION: one agent that can list, read, message and
-//! spawn sessions in every project (`nebula orchestrator …`). nebula 0.46's
+//! spawn sessions in every project (`nebula orchestrator …`), and hand a
+//! piece of work to a task orchestrator of its own (`nebula-remote task
+//! new`, see [`crate::groups`]). nebula 0.46's
 //! daemon honours the role, but nothing in nebula creates the session or
 //! gives it its guidance yet. `setup` does both: a folder of its own whose
 //! CLAUDE.md carries the guidance, registered as a project, with the
@@ -60,13 +62,13 @@ pub async fn setup(dir: &Path) -> Result<Setup> {
         return Ok(Setup::Existing(agent));
     }
     prepare_folder(dir)?;
-    let (_, id) = start_in(dir, "Orchestrator").await?;
+    let (_, id) = start_in(dir, "Orchestrator", None).await?;
     Ok(Setup::Created(id))
 }
 
 /// Registers `dir` as a project, unless it is one, and starts an
-/// orchestrator session called `name` in its checkout.
-pub(crate) async fn start_in(dir: &Path, name: &str) -> Result<(ProjectId, AgentId)> {
+/// orchestrator session called `name` in its checkout, on `first` if given.
+pub(crate) async fn start_in(dir: &Path, name: &str, first: Option<String>) -> Result<(ProjectId, AgentId)> {
     let dir = dir.canonicalize()?;
     let (projects, _, _) = daemon::snapshot().await?;
     let project = match projects.iter().find(|p| same_path(&p.repo_path, &dir)) {
@@ -84,7 +86,7 @@ pub(crate) async fn start_in(dir: &Path, name: &str) -> Result<(ProjectId, Agent
         effort: None,
         auto_title: false,
         cloud_prompt: None,
-        starting_prompt: None,
+        starting_prompt: first,
         issue_url: None,
         role: AgentRole::Orchestrator,
     };

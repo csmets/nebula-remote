@@ -228,11 +228,18 @@ export interface Agent {
 }
 
 /** Projects treated as one, with an orchestrator of their own that plans a
- * feature across them and coordinates the sessions building each part. */
+ * feature across them and coordinates the sessions building each part. Or,
+ * as a "task", an orchestrator for one piece of work: as many as you like,
+ * in any project or a few, sharing projects, with no frame on the map. */
 export interface Group {
   id: string;
+  kind: "group" | "task";
   name: string;
-  /** Its projects, in the order they joined. */
+  /** A task's color: its workers' worktrees get it. */
+  color: string | null;
+  /** What a task was started for. */
+  brief: string | null;
+  /** Its projects, in the order they joined. A task with none: any project. */
   projects: string[];
   /** Its orchestrator session, while there is one. */
   orchestrator: string | null;

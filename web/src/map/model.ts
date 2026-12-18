@@ -114,7 +114,8 @@ export interface GroupNode {
 export function buildGroups(tree: Tree, nodes: ProjectNode[]): GroupNode[] {
   const byId = new Map(nodes.map((n) => [n.project.id, n]));
   const agents = new Map(tree.agents.map((a) => [a.id, a]));
-  return tree.groups.map((group) => {
+  // Tasks draw no frame: their workers share their color instead.
+  return tree.groups.filter((g) => g.kind !== "task").map((group) => {
     const workers = group.workers.map((id) => agents.get(id)).filter((a): a is Agent => Boolean(a));
     return {
       group,

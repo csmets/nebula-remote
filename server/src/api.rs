@@ -1042,6 +1042,14 @@ async fn delete_note(State(state): State<AppState>, Path((id, note)): Path<(Stri
 struct NewGroup {
     name: String,
     projects: Vec<String>,
+    /// "task" for a task orchestrator: projects may be none (any), and
+    /// shared with other tasks and groups.
+    #[serde(default)]
+    kind: crate::groups::Kind,
+    /// A task's color; one nobody uses when left out.
+    color: Option<String>,
+    /// What a task is for: its orchestrator's first prompt.
+    brief: Option<String>,
 }
 
 /// Projects a group may hold: ones nebula has, and no orchestrator's folder.
@@ -1069,11 +1077,17 @@ struct GroupMade {
     error: Option<String>,
 }
 
-/// Makes a group, and starts its orchestrator.
+/// Makes a group or a task orchestrator, and starts its orchestrator.
 async fn new_group(State(state): State<AppState>, Json(body): Json<NewGroup>) -> ApiResult<Json<GroupMade>> {
     let projects = group_projects(&state, body.projects)?;
-    let group = state.hub.groups.create(&body.name, projects).map_err(action_failed)?;
-    tracing::info!(group = %group.id, name = %group.name, "made a group");
+    let group = match body.kind {
+        crate::groups::Kind::Group => state.hub.groups.create(&body.name, projects),
+        crate::groups::Kind::Task => {
+            state.hub.groups.create_task(&body.name, projects, body.color.as_deref(), body.brief.as_deref())
+        }
+    }
+    .map_err(action_failed)?;
+    tracing::info!(group = %group.id, kind = group.noun(), name = %group.name, "made a group");
     state.hub.groups_changed();
     let error = start_orchestrator(&state, &group.id).await.err().map(|(_, e)| e);
     Ok(Json(GroupMade { group_id: group.id, error }))
@@ -1087,7 +1101,7 @@ async fn start_orchestrator(state: &AppState, id: &str) -> ApiResult<String> {
     let members = state.hub.members(&group);
     let agent = crate::groups::start_orchestrator(&state.hub.groups, id, &members)
         .await
-        .map_err(|e| action_failed(e.context("starting the group's orchestrator")))?;
+        .map_err(|e| action_failed(e.context(format!("starting the {}'s orchestrator", group.noun()))))?;
     tracing::info!(group = %id, agent = %agent, "started a group's orchestrator");
     state.hub.groups_changed();
     Ok(agent.to_string())
@@ -1116,11 +1130,11 @@ async fn edit_group(State(state): State<AppState>, Path(id): Path<String>, Json(
     }
     if group.name != before.name {
         if let Some(project) = state.hub.group_project(&id) {
-            let name = crate::groups::project_name(&group.name);
+            let name = crate::groups::project_name(&group);
             let _ = crate::daemon::acked(ClientRequest::RenameProject { req_id: 1, id: project, name }, 1).await;
         }
         if let Some(agent) = state.hub.orchestrator_of(&group) {
-            let name = crate::groups::orchestrator_name(&group.name);
+            let name = crate::groups::orchestrator_name(&group);
             let _ = crate::daemon::acked(ClientRequest::RenameAgent { req_id: 1, id: agent.id, name }, 1).await;
         }
     }
@@ -1140,8 +1154,12 @@ async fn group_worker(State(state): State<AppState>, Path(id): Path<String>, Jso
     if body.track {
         let agent = known(&state, body.session)?;
         let project = state.hub.agent(&agent).and_then(|a| state.hub.worktree(&a.worktree_id)).map(|w| w.project_id);
-        if !project.is_some_and(|p| group.projects.iter().any(|g| g == p.as_str())) {
-            return Err(bad("that session isn't in one of the group's projects"));
+        let members = state.hub.members(&group);
+        if !project.is_some_and(|p| members.iter().any(|m| m.id == p.as_str())) {
+            return Err(bad(format!("that session isn't in one of the {}'s projects", group.noun())));
+        }
+        if state.hub.agent(&agent).is_some_and(|a| a.role == nebula_core::AgentRole::Orchestrator) {
+            return Err(bad("that session is an orchestrator, not a worker"));
         }
         crate::groups::track(&id, agent.as_str()).map_err(failed)?;
     } else {

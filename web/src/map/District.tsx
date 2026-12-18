@@ -21,6 +21,8 @@ export type Selection =
   | { kind: "group"; id: string }
   /** The new-group form, with projects already picked. */
   | { kind: "new-group"; projects?: string[] }
+  /** The new task orchestrator form, perhaps kept to some projects. */
+  | { kind: "new-task"; projects?: string[] }
   | null;
 
 /** Where a new session should start. */

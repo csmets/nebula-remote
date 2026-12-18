@@ -14,6 +14,15 @@
 //! - Its workers are files, `<data>/group-workers/<group>/<session>`, made
 //!   by `nebula-remote group spawn`. A file each, so the orchestrator can
 //!   start several at once without racing a shared file.
+//!
+//! A TASK ORCHESTRATOR is the same machinery for one piece of work rather
+//! than a set of repos: as many as you like, each with a name, a color its
+//! workers' worktrees get, and either a few projects to keep to or none
+//! (any project). Tasks may share projects, with each other and with a
+//! group, since they draw no frame on the map. Each is a file of its own,
+//! `<data>/tasks/<id>.json`, so the global orchestrator can start one from
+//! the CLI (`nebula-remote task new`) while the server runs; the server
+//! reads the folder again every couple of seconds.
 
 use crate::colors;
 use crate::config::{data_dir, now_ms, write_private};
@@ -34,19 +43,61 @@ use std::path::PathBuf;
 /// Starts a message nebula-remote typed into a group's orchestrator.
 pub const GROUP_TAG: &str = "[group]";
 const CLAUDE_MD: &str = include_str!("../../orchestrator/GROUP.md");
+const TASK_MD: &str = include_str!("../../orchestrator/TASK.md");
 const MAX_NAME: usize = 60;
+/// The most of a task's brief kept, in characters.
+const MAX_BRIEF: usize = 4000;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// Projects that make one product, framed together on the map.
+    #[default]
+    Group,
+    /// One piece of work, in any project or a few.
+    Task,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Group {
     pub id: String,
+    #[serde(default)]
+    pub kind: Kind,
     pub name: String,
-    /// nebula project ids, in the order they were added.
+    /// nebula project ids, in the order they were added. A task with none
+    /// may work in any project.
     pub projects: Vec<String>,
     /// Its orchestrator session, once started.
     #[serde(default)]
     pub orchestrator: Option<String>,
     #[serde(default)]
     pub created_at: i64,
+    /// A task's color (`#rrggbb`): its workers' worktrees get it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// What a task was started for, as the user or the global orchestrator
+    /// put it: its orchestrator's first prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
+}
+
+impl Group {
+    pub fn is_task(&self) -> bool {
+        self.kind == Kind::Task
+    }
+
+    /// The projects it keeps to, or None for any project.
+    pub fn scope(&self) -> Option<HashSet<&str>> {
+        (!self.projects.is_empty()).then(|| self.projects.iter().map(String::as_str).collect())
+    }
+
+    /// "group" or "task", for messages.
+    pub fn noun(&self) -> &'static str {
+        match self.kind {
+            Kind::Group => "group",
+            Kind::Task => "task",
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -73,13 +124,55 @@ fn workers_dir(group: &str) -> PathBuf {
     data_dir().join("group-workers").join(group)
 }
 
-/// Every group, as last saved. For the CLI, which only reads the file.
-pub fn read_all() -> Vec<Group> {
+fn tasks_dir() -> PathBuf {
+    data_dir().join("tasks")
+}
+
+fn task_path(id: &str) -> PathBuf {
+    tasks_dir().join(format!("{id}.json"))
+}
+
+/// Every group, as last saved.
+fn read_groups() -> Vec<Group> {
     std::fs::read(groups_path())
         .ok()
         .and_then(|b| serde_json::from_slice::<GroupsFile>(&b).ok())
-        .map(|f| f.groups)
+        .map(|f| f.groups.into_iter().filter(|g| !g.is_task()).collect())
         .unwrap_or_default()
+}
+
+/// Every task orchestrator, oldest first.
+fn read_tasks() -> Vec<Group> {
+    let Ok(entries) = std::fs::read_dir(tasks_dir()) else { return Vec::new() };
+    let mut tasks: Vec<Group> = entries
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| serde_json::from_slice::<Group>(&std::fs::read(e.path()).ok()?).ok())
+        .filter(|t| safe(&t.id) && is_task_id(&t.id))
+        .map(|mut t| {
+            t.kind = Kind::Task;
+            t
+        })
+        .collect();
+    tasks.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+    tasks
+}
+
+/// Task ids start with `t`, so a task's folder never takes a group's name.
+fn is_task_id(id: &str) -> bool {
+    id.starts_with('t')
+}
+
+fn save_task(task: &Group) -> Result<()> {
+    write_private(&task_path(&task.id), &serde_json::to_vec_pretty(task)?)
+}
+
+/// Every group and task orchestrator, as last saved. For the CLI, which
+/// only reads the files.
+pub fn read_all() -> Vec<Group> {
+    let mut all = read_groups();
+    all.extend(read_tasks());
+    all
 }
 
 /// The sessions that are some group's orchestrator.
@@ -97,6 +190,25 @@ impl GroupStore {
         Self { groups: RwLock::new(read_all()) }
     }
 
+    /// Reads the task files again, for tasks the CLI started or changed.
+    /// True when something changed.
+    pub fn reload_tasks(&self) -> bool {
+        let fresh = read_tasks();
+        let mut all = self.groups.write();
+        let same = {
+            let now: Vec<&Group> = all.iter().filter(|g| g.is_task()).collect();
+            now.len() == fresh.len()
+                && now.iter().zip(&fresh).all(|(a, b)| {
+                    serde_json::to_value(a).ok() == serde_json::to_value(b).ok()
+                })
+        };
+        if !same {
+            all.retain(|g| !g.is_task());
+            all.extend(fresh);
+        }
+        !same
+    }
+
     pub fn list(&self) -> Vec<Group> {
         self.groups.read().clone()
     }
@@ -105,23 +217,35 @@ impl GroupStore {
         self.groups.read().iter().find(|g| g.id == id).cloned()
     }
 
-    /// The group a project belongs to.
+    /// The group a project belongs to (tasks aside: they share projects).
     pub fn of_project(&self, project: &str) -> Option<Group> {
-        self.groups.read().iter().find(|g| g.projects.iter().any(|p| p == project)).cloned()
+        self.groups.read().iter().find(|g| !g.is_task() && g.projects.iter().any(|p| p == project)).cloned()
     }
 
     pub fn create(&self, name: &str, projects: Vec<String>) -> Result<Group> {
         let mut groups = self.groups.write();
         let group = Group {
-            id: new_id(),
+            id: new_id('g'),
+            kind: Kind::Group,
             name: clean_name(name)?,
             projects: members(&groups, None, projects)?,
             orchestrator: None,
             created_at: now_ms(),
+            color: None,
+            brief: None,
         };
         groups.push(group.clone());
         save(&groups)?;
         Ok(group)
+    }
+
+    /// A task orchestrator (not yet started): see [`new_task`].
+    pub fn create_task(&self, name: &str, projects: Vec<String>, color: Option<&str>, brief: Option<&str>) -> Result<Group> {
+        let mut groups = self.groups.write();
+        let taken: HashSet<String> = groups.iter().filter_map(|g| g.color.clone()).collect();
+        let task = new_task(name, projects, color, brief, &taken)?;
+        groups.push(task.clone());
+        Ok(task)
     }
 
     /// Renames the group, or sets its projects.
@@ -137,7 +261,11 @@ impl GroupStore {
             group.projects = projects;
         }
         let group = group.clone();
-        save(&groups)?;
+        if group.is_task() {
+            save_task(&group)?;
+        } else {
+            save(&groups)?;
+        }
         Ok(group)
     }
 
@@ -145,27 +273,69 @@ impl GroupStore {
         let mut groups = self.groups.write();
         let group = groups.iter_mut().find(|g| g.id == id).context("no such group")?;
         group.orchestrator = Some(agent.to_string());
-        save(&groups)
+        if group.is_task() {
+            let task = group.clone();
+            save_task(&task)
+        } else {
+            save(&groups)
+        }
     }
 
     pub fn remove(&self, id: &str) -> Result<Option<Group>> {
         let mut groups = self.groups.write();
         let Some(at) = groups.iter().position(|g| g.id == id) else { return Ok(None) };
         let group = groups.remove(at);
-        save(&groups)?;
+        if group.is_task() {
+            match std::fs::remove_file(task_path(&group.id)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        } else {
+            save(&groups)?;
+        }
         Ok(Some(group))
     }
 }
 
+/// Writes groups.json: the groups, never the tasks (a file each).
 fn save(groups: &[Group]) -> Result<()> {
-    let file = GroupsFile { groups: groups.to_vec() };
+    let file = GroupsFile { groups: groups.iter().filter(|g| !g.is_task()).cloned().collect() };
     write_private(&groups_path(), &serde_json::to_vec_pretty(&file)?)
 }
 
-fn new_id() -> String {
+fn new_id(prefix: char) -> String {
     let mut bytes = [0u8; 5];
     rand::fill(&mut bytes);
-    format!("g{}", hex::encode(bytes))
+    format!("{prefix}{}", hex::encode(bytes))
+}
+
+/// Makes a task orchestrator's file: its name, the projects it keeps to
+/// (none: any), its color (given, else one no task or worktree has yet)
+/// and its brief. `taken` is the other tasks' colors.
+pub fn new_task(name: &str, projects: Vec<String>, color: Option<&str>, brief: Option<&str>, taken: &HashSet<String>) -> Result<Group> {
+    let mut scope: Vec<String> = Vec::new();
+    for p in projects {
+        if !scope.contains(&p) {
+            scope.push(p);
+        }
+    }
+    let color = match color {
+        Some(c) => colors::parse(c)?,
+        None => colors::unused(taken),
+    };
+    let brief = brief.map(str::trim).filter(|b| !b.is_empty()).map(|b| b.chars().take(MAX_BRIEF).collect());
+    let task = Group {
+        id: new_id('t'),
+        kind: Kind::Task,
+        name: clean_name(name)?,
+        projects: scope,
+        orchestrator: None,
+        created_at: now_ms(),
+        color: Some(color),
+        brief,
+    };
+    save_task(&task)?;
+    Ok(task)
 }
 
 fn clean_name(name: &str) -> Result<String> {
@@ -180,7 +350,8 @@ fn clean_name(name: &str) -> Result<String> {
 }
 
 /// A group's projects: each once, and in no other group, since a project
-/// sits inside one group's frame on the map.
+/// sits inside one group's frame on the map. A task's: each once, and
+/// none at all means any project.
 fn members(groups: &[Group], this: Option<&str>, projects: Vec<String>) -> Result<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     for p in projects {
@@ -188,10 +359,13 @@ fn members(groups: &[Group], this: Option<&str>, projects: Vec<String>) -> Resul
             out.push(p);
         }
     }
+    if this.is_some_and(|id| groups.iter().any(|g| g.id == id && g.is_task())) {
+        return Ok(out);
+    }
     if out.is_empty() {
         return Err(Conflict("pick at least one project".into()).into());
     }
-    for g in groups.iter().filter(|g| Some(g.id.as_str()) != this) {
+    for g in groups.iter().filter(|g| Some(g.id.as_str()) != this && !g.is_task()) {
         if out.iter().any(|p| g.projects.contains(p)) {
             return Err(Conflict(format!("a project you picked is already in the group “{}”", g.name)).into());
         }
@@ -209,12 +383,19 @@ pub struct Member {
     pub branch: String,
 }
 
-/// The group's projects that nebula still has, in the group's order.
-pub fn resolve_members(group: &Group, projects: &[Project], worktrees: &[Worktree]) -> Vec<Member> {
-    group
-        .projects
-        .iter()
-        .filter_map(|id| projects.iter().find(|p| p.id.as_str() == id))
+/// The group's projects that nebula still has, in the group's order. For a
+/// task that keeps to no projects, every project but an orchestrator's own
+/// folder, by name.
+pub fn resolve_members(group: &Group, projects: &[Project], worktrees: &[Worktree], agents: &[Agent]) -> Vec<Member> {
+    let picked: Vec<&Project> = if group.is_task() && group.projects.is_empty() {
+        let mut all: Vec<&Project> = projects.iter().filter(|p| !orchestrator_folder(p, worktrees, agents)).collect();
+        all.sort_by_key(|p| p.name.to_lowercase());
+        all
+    } else {
+        group.projects.iter().filter_map(|id| projects.iter().find(|p| p.id.as_str() == id)).collect()
+    };
+    picked
+        .into_iter()
         .map(|p| Member {
             id: p.id.to_string(),
             name: p.name.clone(),
@@ -228,14 +409,24 @@ pub fn resolve_members(group: &Group, projects: &[Project], worktrees: &[Worktre
         .collect()
 }
 
-/// The session name of a group's orchestrator.
-pub fn orchestrator_name(group: &str) -> String {
-    format!("{group} orchestrator")
+/// A project that is an orchestrator's folder: a group's or task's, or
+/// one an orchestrator session runs in (the global one's).
+pub fn orchestrator_folder(project: &Project, worktrees: &[Worktree], agents: &[Agent]) -> bool {
+    project.repo_path.starts_with(root())
+        || agents.iter().any(|a| {
+            a.role == AgentRole::Orchestrator
+                && worktrees.iter().any(|w| w.id == a.worktree_id && w.project_id == project.id)
+        })
+}
+
+/// The session name of a group's or task's orchestrator.
+pub fn orchestrator_name(group: &Group) -> String {
+    format!("{} orchestrator", group.name)
 }
 
 /// The name its folder goes by in nebula.
-pub fn project_name(group: &str) -> String {
-    format!("{group} (group)")
+pub fn project_name(group: &Group) -> String {
+    format!("{} ({})", group.name, group.noun())
 }
 
 /// Writes the orchestrator's folder: the guidance, the member list, and
@@ -243,10 +434,15 @@ pub fn project_name(group: &str) -> String {
 pub fn write_folder(group: &Group, members: &[Member]) -> Result<()> {
     let dir = folder(&group.id);
     std::fs::create_dir_all(dir.join(".claude"))?;
+    let exe = own_exe();
+    let (guidance, about) = match group.kind {
+        Kind::Group => (CLAUDE_MD.to_string(), ("group.md", group_md(group, members, exe.as_deref()))),
+        Kind::Task => (TASK_MD.to_string(), ("task.md", task_md(group, members, exe.as_deref()))),
+    };
     let files = [
-        (dir.join("CLAUDE.md"), CLAUDE_MD.to_string()),
-        (dir.join("group.md"), group_md(group, members, own_exe().as_deref())),
-        (dir.join(".claude/settings.json"), settings_json(members, own_exe().as_deref())?),
+        (dir.join("CLAUDE.md"), guidance),
+        (dir.join(about.0), about.1),
+        (dir.join(".claude/settings.json"), settings_json(members, exe.as_deref())?),
         // The folder is a git repo only because nebula's projects are;
         // nothing in it is worth committing.
         (dir.join(".gitignore"), "*\n".to_string()),
@@ -299,9 +495,59 @@ fn group_md(group: &Group, members: &[Member], exe: Option<&str>) -> String {
     out
 }
 
+fn task_md(task: &Group, members: &[Member], exe: Option<&str>) -> String {
+    let mut out = format!(
+        "# {}\n\nTask id `{}`. nebula-remote keeps this file current: it changes when the user edits the task.\n\n",
+        task.name, task.id
+    );
+    if let Some(color) = &task.color {
+        out.push_str(&format!(
+            "Your color on the map is {}: `nebula-remote task spawn` gives every worker's worktree this color, so the user sees which are yours.\n\n",
+            colors::describe(color)
+        ));
+    }
+    if let Some(exe) = exe {
+        out.push_str(&format!(
+            "The nebula-remote that manages this task is `{exe}`. If `nebula-remote task` isn't a \
+             command where you are (an older build comes first on PATH), run `{exe} task ...` instead \
+             (and `{exe} overlaps ...`, `{exe} color ...`).\n\n"
+        ));
+    }
+    if let Some(brief) = &task.brief {
+        out.push_str("## What you were started for\n\n");
+        for line in brief.lines() {
+            out.push_str(&format!("> {line}\n"));
+        }
+        out.push('\n');
+    }
+    out.push_str("## Projects\n\n");
+    if task.projects.is_empty() {
+        out.push_str(
+            "This task may work in any project. Today nebula has these (`nebula orchestrator list --json` \
+             has the current list):\n\n",
+        );
+    } else {
+        out.push_str("Keep to these projects: `task spawn` refuses any other.\n\n");
+    }
+    if members.is_empty() {
+        out.push_str("(none right now)\n");
+        return out;
+    }
+    out.push_str("| Project | Project id | Checkout | Root branch |\n|---|---|---|---|\n");
+    for m in members {
+        out.push_str(&format!("| {} | `{}` | `{}` | `{}` |\n", m.name, m.id, m.path.display(), m.branch));
+    }
+    out.push_str(
+        "\nYou can read every checkout above. Workers make their changes in worktrees of their own, \
+         on the branch you spawn them with.\n",
+    );
+    out
+}
+
 fn settings_json(members: &[Member], exe: Option<&str>) -> Result<String> {
     let mut allow: Vec<String> = [
         "Bash(nebula-remote group:*)",
+        "Bash(nebula-remote task:*)",
         "Bash(nebula-remote overlaps:*)",
         "Bash(nebula-remote color:*)",
         "Bash(nebula orchestrator list:*)",
@@ -320,9 +566,9 @@ fn settings_json(members: &[Member], exe: Option<&str>) -> Result<String> {
     .map(String::from)
     .into();
     if let Some(exe) = exe {
-        allow.insert(3, format!("Bash({exe} group:*)"));
-        allow.insert(4, format!("Bash({exe} overlaps:*)"));
-        allow.insert(5, format!("Bash({exe} color:*)"));
+        for (at, command) in ["group", "task", "overlaps", "color"].into_iter().enumerate() {
+            allow.insert(4 + at, format!("Bash({exe} {command}:*)"));
+        }
     }
     let dirs: Vec<String> = members.iter().map(|m| m.path.display().to_string()).collect();
     let settings = serde_json::json!({
@@ -335,12 +581,20 @@ fn settings_json(members: &[Member], exe: Option<&str>) -> Result<String> {
 /// and names its project for the group.
 pub async fn start_orchestrator(store: &GroupStore, id: &str, members: &[Member]) -> Result<AgentId> {
     let group = store.get(id).context("no such group")?;
-    write_folder(&group, members)?;
-    let (project, agent) = orchestrator::start_in(&folder(id), &orchestrator_name(&group.name)).await?;
+    let agent = start(&group, members).await?;
     store.set_orchestrator(id, &agent)?;
-    let rename = ClientRequest::RenameProject { req_id: 1, id: project, name: project_name(&group.name) };
+    Ok(agent)
+}
+
+/// Writes the folder, starts the orchestrator in it (a task's with its
+/// brief as the first prompt, the first time) and names the project.
+async fn start(group: &Group, members: &[Member]) -> Result<AgentId> {
+    write_folder(group, members)?;
+    let first = group.brief.clone().filter(|_| group.is_task() && group.orchestrator.is_none());
+    let (project, agent) = orchestrator::start_in(&folder(&group.id), &orchestrator_name(group), first).await?;
+    let rename = ClientRequest::RenameProject { req_id: 1, id: project, name: project_name(group) };
     if let Err(e) = daemon::acked(rename, 1).await {
-        tracing::warn!(group = %id, error = %e, "couldn't name the group's project");
+        tracing::warn!(group = %group.id, error = %e, "couldn't name the orchestrator's project");
     }
     Ok(agent)
 }
@@ -376,9 +630,16 @@ fn safe(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// Makes `agent` one of `group`'s workers, and no other group's or task's:
+/// a worker answers to one orchestrator, the one that hears its news.
 pub fn track(group: &str, agent: &str) -> Result<()> {
     if !safe(group) || !safe(agent) {
         bail!("not a session id: {agent:?}");
+    }
+    if let Ok(entries) = std::fs::read_dir(data_dir().join("group-workers")) {
+        for e in entries.flatten().filter(|e| e.file_name() != group) {
+            let _ = std::fs::remove_file(e.path().join(agent));
+        }
     }
     let dir = workers_dir(group);
     std::fs::create_dir_all(&dir)?;
@@ -481,7 +742,7 @@ pub fn resolve(explicit: Option<&str>) -> Result<Group> {
             return Ok(g.clone());
         }
     }
-    bail!("run this from a group's orchestrator session, or pass --group <id>")
+    bail!("run this from a group's or task's orchestrator session, or pass --group <id> (--task <id>)")
 }
 
 struct Tree {
@@ -496,6 +757,10 @@ async fn tree() -> Result<Tree> {
 }
 
 impl Tree {
+    fn members(&self, group: &Group) -> Vec<Member> {
+        resolve_members(group, &self.projects, &self.worktrees, &self.agents)
+    }
+
     fn place(&self, agent: &Agent) -> (String, Option<String>) {
         let worktree = self.worktrees.iter().find(|w| w.id == agent.worktree_id);
         let project = worktree
@@ -507,6 +772,25 @@ impl Tree {
 
     fn project_of(&self, agent: &Agent) -> Option<&ProjectId> {
         self.worktrees.iter().find(|w| w.id == agent.worktree_id).map(|w| &w.project_id)
+    }
+
+    /// A group's or task's tracked workers that nebula still has.
+    fn worker_views(&self, group: &str) -> Vec<WorkerView> {
+        workers(group)
+            .iter()
+            .filter_map(|id| self.agents.iter().find(|a| a.id.as_str() == id && !a.archived))
+            .map(|a| {
+                let (project, branch) = self.place(a);
+                WorkerView {
+                    id: a.id.to_string(),
+                    name: a.name.clone(),
+                    project,
+                    branch,
+                    status: a.status.as_str(),
+                    unseen: a.unseen,
+                }
+            })
+            .collect()
     }
 }
 
@@ -523,30 +807,26 @@ struct WorkerView {
 /// `nebula-remote group show`.
 pub async fn show(group: &Group, json: bool) -> Result<()> {
     let t = tree().await?;
-    let members = resolve_members(group, &t.projects, &t.worktrees);
-    let workers: Vec<WorkerView> = workers(&group.id)
-        .iter()
-        .filter_map(|id| t.agents.iter().find(|a| a.id.as_str() == id && !a.archived))
-        .map(|a| {
-            let (project, branch) = t.place(a);
-            WorkerView {
-                id: a.id.to_string(),
-                name: a.name.clone(),
-                project,
-                branch,
-                status: a.status.as_str(),
-                unseen: a.unseen,
-            }
-        })
-        .collect();
+    let members = t.members(group);
+    let workers = t.worker_views(&group.id);
     if json {
         let out = serde_json::json!({
-            "id": group.id, "name": group.name, "projects": members, "workers": workers,
+            "id": group.id, "kind": group.kind, "name": group.name, "color": group.color,
+            "any_project": group.is_task() && group.projects.is_empty(),
+            "projects": members, "workers": workers,
         });
         println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
     }
-    println!("Group “{}” ({})\n\nProjects:", group.name, group.id);
+    let any = group.is_task() && group.projects.is_empty();
+    match group.kind {
+        Kind::Group => println!("Group “{}” ({})", group.name, group.id),
+        Kind::Task => println!("Task “{}” ({})", group.name, group.id),
+    }
+    if let Some(color) = &group.color {
+        println!("Color: {}", colors::describe(color));
+    }
+    println!("\nProjects{}:", if any { " (any: this task isn't limited to some)" } else { "" });
     if members.is_empty() {
         println!("  (none: ask the user to add some)");
     }
@@ -555,7 +835,7 @@ pub async fn show(group: &Group, json: bool) -> Result<()> {
     }
     println!("\nWorkers:");
     if workers.is_empty() {
-        println!("  (none yet: start them with `nebula-remote group spawn`)");
+        println!("  (none yet: start them with `nebula-remote {} spawn`)", group.noun());
     }
     for w in &workers {
         let place = w.branch.as_ref().map_or_else(|| w.project.clone(), |b| format!("{} · {b}", w.project));
@@ -575,9 +855,9 @@ fn member<'a>(members: &'a [Member], raw: &str) -> Result<&'a Member> {
         [one] => Ok(one),
         [] => {
             let names: Vec<&str> = members.iter().map(|m| m.name.as_str()).collect();
-            bail!("{raw:?} isn't one of this group's projects ({})", names.join(", "))
+            bail!("{raw:?} isn't one of the projects you may work in ({})", names.join(", "))
         }
-        _ => bail!("several of the group's projects are called {raw:?}: use its id"),
+        _ => bail!("several projects are called {raw:?}: use its id"),
     }
 }
 
@@ -601,10 +881,10 @@ pub async fn spawn(group: &Group, how: Spawn<'_>, task: &str) -> Result<()> {
         bail!("give the worker a task");
     }
     // Checked first: a color that won't parse shouldn't leave a worker
-    // started and uncolored.
-    let color = color.map(colors::parse).transpose()?;
+    // started and uncolored. A task's workers get its color unless told.
+    let color = color.map(colors::parse).transpose()?.or_else(|| group.color.clone());
     let t = tree().await?;
-    let members = resolve_members(group, &t.projects, &t.worktrees);
+    let members = t.members(group);
     let m = member(&members, project)?;
     // The spawn runs as the group's orchestrator, whoever types it: the
     // daemon refuses any other caller, such as an ordinary session.
@@ -612,7 +892,7 @@ pub async fn spawn(group: &Group, how: Spawn<'_>, task: &str) -> Result<()> {
         .orchestrator
         .clone()
         .or_else(|| nebula_core::env::non_empty(nebula_core::env::AGENT_ID))
-        .context("the group has no orchestrator yet: start it from the map")?;
+        .with_context(|| format!("the {} has no orchestrator yet: start it from the map", group.noun()))?;
     let branch = branch.map(str::trim).filter(|b| !b.is_empty());
     let worktree = branch.and_then(|b| {
         t.worktrees.iter().find(|w| w.project_id.as_str() == m.id && w.id.as_str() == b).map(|w| w.id.clone())
@@ -662,15 +942,22 @@ pub async fn adopt(group: &Group, session: &str) -> Result<()> {
         .iter()
         .find(|a| a.id.as_str() == session && !a.archived)
         .with_context(|| format!("no session {session:?}"))?;
-    let in_group = t.project_of(agent).is_some_and(|p| group.projects.iter().any(|g| g == p.as_str()));
-    if !in_group {
-        bail!("“{}” isn't in one of this group's projects", agent.name);
+    let members = t.members(group);
+    let in_scope = t.project_of(agent).is_some_and(|p| members.iter().any(|m| m.id == p.as_str()));
+    if !in_scope {
+        bail!("“{}” isn't in one of this {}'s projects", agent.name, group.noun());
     }
     if agent.role == AgentRole::Orchestrator {
         bail!("“{}” is an orchestrator, not a worker", agent.name);
     }
+    let before = read_all()
+        .into_iter()
+        .find(|g| g.id != group.id && workers(&g.id).iter().any(|w| w == agent.id.as_str()));
     track(&group.id, agent.id.as_str())?;
-    println!("now coordinating “{}”", agent.name);
+    match before {
+        Some(g) => println!("now coordinating “{}”, which the {} “{}” coordinated until now", agent.name, g.noun(), g.name),
+        None => println!("now coordinating “{}”", agent.name),
+    }
     Ok(())
 }
 
@@ -679,7 +966,122 @@ pub fn release_cli(group: &Group, session: &str) -> Result<()> {
     if release(&group.id, session)? {
         println!("stopped tracking {session}");
     } else {
-        println!("{session} wasn't one of this group's workers");
+        println!("{session} wasn't one of this {}'s workers", group.noun());
+    }
+    Ok(())
+}
+
+// -- task orchestrators, from the CLI --
+
+/// What `nebula-remote task new` starts.
+pub struct NewTask<'a> {
+    pub name: &'a str,
+    /// Names or ids; none for any project.
+    pub projects: &'a [String],
+    pub color: Option<&'a str>,
+    pub brief: &'a str,
+}
+
+/// `nebula-remote task new`: a task orchestrator, started on its brief.
+/// The server picks its file up on its own.
+pub async fn new_task_cli(how: NewTask<'_>) -> Result<()> {
+    let t = tree().await?;
+    let mut scope = Vec::new();
+    for raw in how.projects {
+        let p = t
+            .projects
+            .iter()
+            .find(|p| p.id.as_str() == raw)
+            .or_else(|| t.projects.iter().find(|p| p.name.eq_ignore_ascii_case(raw.trim())))
+            .with_context(|| format!("no project {raw:?} (see `nebula orchestrator list`)"))?;
+        if orchestrator_folder(p, &t.worktrees, &t.agents) {
+            bail!("“{}” is an orchestrator's folder, not a project to work in", p.name);
+        }
+        scope.push(p.id.to_string());
+    }
+    let taken: HashSet<String> = read_all().into_iter().filter_map(|g| g.color).collect();
+    let brief = how.brief.trim();
+    if brief.is_empty() {
+        bail!("say what the task is: it's the new orchestrator's first prompt");
+    }
+    let mut task = new_task(how.name, scope, how.color, Some(brief), &taken)?;
+    let members = t.members(&task);
+    let agent = match start(&task, &members).await {
+        Ok(agent) => agent,
+        Err(e) => {
+            // Its file stays: the map offers to start it again.
+            return Err(e.context(format!("made the task {} but couldn't start its orchestrator", task.id)));
+        }
+    };
+    task.orchestrator = Some(agent.to_string());
+    save_task(&task)?;
+    let color = task.color.as_deref().map(colors::describe).unwrap_or_default();
+    println!("started the task orchestrator “{}” ({}), session {agent}, color {color}", task.name, task.id);
+    match task.scope() {
+        None => println!("it may work in any project"),
+        Some(_) => println!("it keeps to {}", members.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", ")),
+    }
+    println!("talk to it with `nebula orchestrator send {agent} \"...\"`; if Claude asks it to trust its folder, the user answers that in nebula");
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct TaskView {
+    id: String,
+    name: String,
+    color: Option<String>,
+    /// Its projects' names; empty for any.
+    projects: Vec<String>,
+    orchestrator: Option<String>,
+    status: Option<&'static str>,
+    workers: Vec<WorkerView>,
+}
+
+/// `nebula-remote task list`: every task orchestrator, with its workers.
+pub async fn list_tasks_cli(json: bool) -> Result<()> {
+    let t = tree().await?;
+    let views: Vec<TaskView> = read_tasks()
+        .into_iter()
+        .map(|task| {
+            let orchestrator = task
+                .orchestrator
+                .as_deref()
+                .and_then(|id| t.agents.iter().find(|a| a.id.as_str() == id && !a.archived));
+            TaskView {
+                projects: task
+                    .projects
+                    .iter()
+                    .filter_map(|id| t.projects.iter().find(|p| p.id.as_str() == id))
+                    .map(|p| p.name.clone())
+                    .collect(),
+                orchestrator: orchestrator.map(|a| a.id.to_string()),
+                status: orchestrator.map(|a| a.status.as_str()),
+                workers: t.worker_views(&task.id),
+                id: task.id,
+                name: task.name,
+                color: task.color,
+            }
+        })
+        .collect();
+    if json {
+        println!("{}", serde_json::to_string_pretty(&views)?);
+        return Ok(());
+    }
+    if views.is_empty() {
+        println!("no task orchestrators: start one with `nebula-remote task new --name <name> <task>`");
+    }
+    for v in &views {
+        let scope = if v.projects.is_empty() { "any project".to_string() } else { v.projects.join(", ") };
+        let color = v.color.as_deref().map(colors::describe).unwrap_or_default();
+        let who = match (&v.orchestrator, v.status) {
+            (Some(id), Some(status)) => format!("orchestrator {id} {status}"),
+            _ => "no orchestrator running".to_string(),
+        };
+        println!("{}  “{}”  {color}  {scope}  {who}", v.id, v.name);
+        for w in &v.workers {
+            let place = w.branch.as_ref().map_or_else(|| w.project.clone(), |b| format!("{} · {b}", w.project));
+            println!("    {}  {}  “{}”  {place}", w.id, w.status, w.name);
+        }
     }
     Ok(())
 }
@@ -691,11 +1093,44 @@ mod tests {
     fn group(id: &str, projects: &[&str]) -> Group {
         Group {
             id: id.into(),
+            kind: Kind::Group,
             name: id.to_uppercase(),
             projects: projects.iter().map(|p| p.to_string()).collect(),
             orchestrator: None,
             created_at: 0,
+            color: None,
+            brief: None,
         }
+    }
+
+    fn task(id: &str, projects: &[&str]) -> Group {
+        Group { kind: Kind::Task, color: Some("#12a594".into()), brief: Some("Fix the\nlogin".into()), ..group(id, projects) }
+    }
+
+    #[test]
+    fn tasks_share_projects_and_may_have_none() {
+        let groups = [group("a", &["p1", "p2"]), task("t1", &["p1"])];
+        // A group can't take a task's project... any more than another group's.
+        assert!(members(&groups, None, vec!["p2".into()]).is_err());
+        assert_eq!(members(&groups, None, vec!["p1x".into()]).unwrap(), ["p1x"]);
+        // A task takes a group's project, or none at all.
+        assert_eq!(members(&groups, Some("t1"), vec!["p2".into(), "p2".into()]).unwrap(), ["p2"]);
+        assert!(members(&groups, Some("t1"), vec![]).unwrap().is_empty());
+        assert!(task("t1", &[]).scope().is_none());
+        assert_eq!(task("t1", &["p1"]).scope().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn task_md_says_where_it_may_work() {
+        let m = Member { id: "p1".into(), name: "api".into(), path: "/home/u/api".into(), branch: "main".into() };
+        let any = task_md(&task("t1", &[]), std::slice::from_ref(&m), None);
+        assert!(any.contains("may work in any project"), "{any}");
+        assert!(any.contains("teal (#12a594)"), "{any}");
+        assert!(any.contains("> Fix the\n> login"), "{any}");
+        let kept = task_md(&task("t1", &["p1"]), &[m], None);
+        assert!(kept.contains("Keep to these projects"), "{kept}");
+        assert!(kept.contains("| api | `p1` | `/home/u/api` | `main` |"), "{kept}");
+        assert_eq!(project_name(&task("t1", &[])), "T1 (task)");
     }
 
     #[test]

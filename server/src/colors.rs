@@ -92,6 +92,22 @@ pub fn all() -> HashMap<String, String> {
         .collect()
 }
 
+/// A palette color no worktree has and not in `taken` (other tasks'), in
+/// the palette's order; when every one is used, the least used.
+pub fn unused(taken: &HashSet<String>) -> String {
+    let worktrees = all();
+    let uses = |hex: &str| {
+        worktrees.values().filter(|c| c.eq_ignore_ascii_case(hex)).count()
+            + taken.iter().filter(|c| c.eq_ignore_ascii_case(hex)).count()
+    };
+    PALETTE
+        .iter()
+        .filter(|(name, _)| *name != "gray")
+        .min_by_key(|(_, hex)| uses(hex))
+        .map(|(_, hex)| (*hex).to_string())
+        .unwrap_or_else(|| PALETTE[0].1.to_string())
+}
+
 /// Colors a worktree (a color from [`parse`]), or with None takes its
 /// color off.
 pub fn set(worktree: &str, color: Option<&str>) -> Result<()> {
@@ -177,8 +193,10 @@ fn branch_scope(project: Option<&str>, projects: &[Project], agents: &[Agent]) -
     let caller = nebula_core::env::non_empty(nebula_core::env::AGENT_ID);
     let orchestrating = caller.is_some_and(|id| agents.iter().any(|a| a.id.as_str() == id && a.role == AgentRole::Orchestrator));
     if orchestrating {
-        if let Ok(group) = crate::groups::resolve(None) {
-            return Ok((group.projects.into_iter().collect(), format!("the group “{}”", group.name)));
+        // A task that keeps to no projects may color any.
+        if let Some(group) = crate::groups::resolve(None).ok().filter(|g| g.scope().is_some()) {
+            let label = format!("the {} “{}”", group.noun(), group.name);
+            return Ok((group.projects.into_iter().collect(), label));
         }
     }
     Ok((projects.iter().map(|p| p.id.to_string()).collect(), "any project".into()))

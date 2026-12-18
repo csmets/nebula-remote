@@ -80,6 +80,7 @@ The server can drive agents that run shell commands, so:
 | 4. Polish | "At desk" mute, per-project mute, diff / PR view, Tailscale | ✅ — see Phase 4 findings |
 | 5. Review PRs | Open pull requests per project, a PR's diff, and PR sessions that review them | ✅ — see Phase 5 findings |
 | Groups | Projects grouped on the map, with an orchestrator that runs a feature across them | ✅ — see Groups findings |
+| Task orchestrators | As many orchestrators as you like, one per piece of work, in any project or a few | ✅ — see Task orchestrator findings |
 | Estimates | How long each session's current prompt is likely to take, on the map and the inbox | ✅ — see Estimates findings |
 | Next? | Voice replies (phone mic → text), read-aloud of answers | Not started |
 
@@ -294,6 +295,29 @@ sessions in an isolated nebula daemon on a shared clone of it.
   folder-trust prompt reaches the user (map, phone) but isn't queued as
   worker news: the orchestrator mustn't answer it, and its turn would only
   repeat what the user already sees.
+
+## Task orchestrator findings
+
+- **A task is a group of another kind.** Folder, worker files, worker news
+  and quiet-while-coordinating are the groups' machinery, keyed by id. A
+  task differs in four ways. Its projects may be none (any project) and
+  may be shared with other tasks and with a group. It has a color that
+  `task spawn` gives its workers' worktrees. Its brief is the
+  orchestrator's first prompt. And the map draws no frame for it, listing
+  it under the top bar instead.
+- **A file each, so the CLI can make one.** groups.json has one writer,
+  the server. The global orchestrator starts tasks from its shell, so each
+  task is `<data>/tasks/<id>.json`, which the CLI writes whole. The server
+  reads the folder again on the color watcher's tick. Task ids start with
+  `t`, and the folders sit beside the groups' (`<data>/groups/<id>`), so
+  `orchestrator::find`, tidy and the map's hidden orchestrator projects
+  treat them alike with no new cases.
+- **One orchestrator per worker.** Worker news goes to the first group or
+  task tracking the session. So tracking a session (spawn, adopt,
+  Coordinate) removes it from every other group's and task's workers.
+- **A free color.** A new task takes the first palette color (gray aside)
+  that no worktree and no other task has. Once every color is taken, it
+  takes the least-used one.
 
 ## Estimates findings
 
