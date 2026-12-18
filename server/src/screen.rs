@@ -31,6 +31,8 @@ pub const START_SIZE: (u16, u16) = (120, 40);
 
 const ESC: &[u8] = b"\x1b";
 const ENTER: &[u8] = b"\r";
+const SPACE: &[u8] = b" ";
+const BACKSPACE: &[u8] = b"\x7f";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Dialog {
@@ -38,6 +40,9 @@ pub struct Dialog {
     pub prompt: Vec<String>,
     pub options: Vec<DialogOption>,
     pub selected: usize,
+    /// A pick-several question: its options are checkboxes, toggled in
+    /// place, and an action row (Submit, Next) moves on.
+    pub multi: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -45,19 +50,34 @@ pub struct DialogOption {
     pub label: String,
     /// Wrapped continuation or the description under the label.
     pub detail: String,
-    /// Claude's "Type something." option: choosing it takes typed text.
+    /// Claude's "Type something" option: choosing it takes typed text. In a
+    /// pick-several question its label is the text typed so far, if any.
     pub free_text: bool,
+    /// In a pick-several question, whether the box is ticked; None for its
+    /// action rows and for every option of any other dialog.
+    pub checked: Option<bool>,
+}
+
+/// An option as read off the screen: its label's column, the label, and the
+/// deeper lines under it with their columns.
+struct Row {
+    indent: usize,
+    label: String,
+    detail: Vec<(usize, String)>,
 }
 
 /// Finds an open select dialog — Claude's permission prompts, questions,
 /// and their review step — from the cursor (`❯`) on its highlighted option.
-/// Options share that option's column; deeper lines continue the one above.
+/// Options share one column; deeper lines continue the one above. In a
+/// pick-several question the action row under the options (Submit, Next)
+/// sits deeper than the options but shallower than their text.
 pub fn dialog(lines: &[String]) -> Option<Dialog> {
     let cursor = lines.iter().rposition(|l| marker(l).is_some())?;
     let (before, after) = marker(&lines[cursor])?;
-    let column = before + 1 + indent(after);
+    // The options' column; the cursor's own row may sit deeper (an action row).
+    let column = before + 1 + indent(after).min(1);
 
-    let mut options: Vec<(String, Vec<String>)> = vec![(after.trim().to_string(), Vec::new())];
+    let mut rows = vec![Row { indent: before + 1 + indent(after), label: after.trim().to_string(), detail: Vec::new() }];
     let mut selected = 0;
     let mut hint = false;
 
@@ -70,9 +90,9 @@ pub fn dialog(lines: &[String]) -> Option<Dialog> {
             continue;
         }
         match indent(line).cmp(&column) {
-            std::cmp::Ordering::Greater => pending.insert(0, line.trim().to_string()),
+            std::cmp::Ordering::Greater => pending.insert(0, (indent(line), line.trim().to_string())),
             std::cmp::Ordering::Equal => {
-                options.insert(0, (line.trim().to_string(), std::mem::take(&mut pending)));
+                rows.insert(0, Row { indent: column, label: line.trim().to_string(), detail: std::mem::take(&mut pending) });
                 selected += 1;
                 first = i;
             }
@@ -92,30 +112,77 @@ pub fn dialog(lines: &[String]) -> Option<Dialog> {
             break;
         }
         match indent(line).cmp(&column) {
-            std::cmp::Ordering::Greater => options.last_mut()?.1.push(line.trim().to_string()),
-            std::cmp::Ordering::Equal => options.push((line.trim().to_string(), Vec::new())),
+            std::cmp::Ordering::Greater => rows.last_mut()?.detail.push((indent(line), line.trim().to_string())),
+            std::cmp::Ordering::Equal => rows.push(Row { indent: column, label: line.trim().to_string(), detail: Vec::new() }),
             std::cmp::Ordering::Less => break,
         }
     }
 
     // A numbered list, or a key hint under it, tells a dialog from the
     // prompt box (which also starts with `❯`).
-    let numbered = options.iter().all(|(label, _)| number(label).is_some());
-    if options.len() < 2 || !(numbered || hint) {
+    let numbered = rows.iter().filter(|r| r.indent == column).all(|r| number(&r.label).is_some());
+    let multi = rows.iter().any(|r| checkbox(number(&r.label).unwrap_or(&r.label)).is_some());
+    if rows.len() < 2 || !(numbered || hint) {
         return None;
     }
-    let options = options
+
+    // A pick-several question's action row reads as a line under the last
+    // option, shallower than that option's text: it is an option of its own.
+    if multi {
+        let mut split = Vec::new();
+        for (i, mut row) in rows.into_iter().enumerate() {
+            let text = row.indent + row.label.chars().count() - strip(&row.label).chars().count();
+            let actions = match row.detail.iter().position(|(at, _)| *at < text) {
+                Some(at) => row.detail.split_off(at),
+                None => Vec::new(),
+            };
+            if i == selected {
+                selected = split.len();
+            }
+            split.push(row);
+            split.extend(actions.into_iter().map(|(indent, label)| Row { indent, label, detail: Vec::new() }));
+        }
+        rows = split;
+    }
+
+    let last_box = rows.iter().rposition(|r| checkbox(number(&r.label).unwrap_or(&r.label)).is_some());
+    let options = rows
         .into_iter()
-        .map(|(label, detail)| {
-            let label = number(&label).unwrap_or(&label).to_string();
+        .enumerate()
+        .map(|(i, row)| {
+            let label = number(&row.label).unwrap_or(&row.label);
+            let checked = checkbox(label).map(|(ticked, _)| ticked);
+            let label = checkbox(label).map_or(label, |(_, rest)| rest).to_string();
             DialogOption {
-                free_text: label.starts_with("Type something"),
+                // Claude always ends a pick-several list with its free-text
+                // option, which shows what was typed in place of its label.
+                free_text: label.starts_with("Type something") || Some(i) == last_box,
                 label,
-                detail: detail.join(" "),
+                detail: row.detail.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join(" "),
+                checked,
             }
         })
         .collect();
-    Some(Dialog { prompt: prompt(lines, first), options, selected })
+    Some(Dialog { prompt: prompt(lines, first), options, selected, multi })
+}
+
+/// A label without its number and checkbox: where its text starts.
+fn strip(label: &str) -> &str {
+    let label = number(label).unwrap_or(label);
+    checkbox(label).map_or(label, |(_, rest)| rest)
+}
+
+/// `"[✔] Cat"` → `(true, "Cat")`, `"[ ] Dog"` → `(false, "Dog")`.
+fn checkbox(label: &str) -> Option<(bool, &str)> {
+    let rest = label.strip_prefix('[')?;
+    let mut chars = rest.chars();
+    let mark = chars.next()?;
+    let rest = chars.as_str().strip_prefix("] ")?;
+    match mark {
+        ' ' => Some((false, rest)),
+        '✔' | '✓' | 'x' | 'X' | '×' | '■' => Some((true, rest)),
+        _ => None,
+    }
 }
 
 /// The dialog's text: from the first option up to the full-width rule
@@ -321,6 +388,10 @@ pub async fn read(id: &AgentId) -> Result<Option<(Vec<String>, Option<Dialog>)>>
 /// Picks option `index` of the open dialog — `expect` is the label the
 /// phone showed, so a dialog that changed meanwhile is never answered
 /// blind. A free-text option types `text` into it first.
+///
+/// In a pick-several question picking only edits the answer: a checkbox
+/// toggles (Space), and the free-text option takes `text` in place of what
+/// it held. Its action row (Submit, Next) is what moves on.
 pub async fn choose(id: &AgentId, index: usize, expect: &str, text: Option<&str>) -> Result<()> {
     let mut live = Live::attach(id, false).await?.ok_or_else(|| Conflict("the session isn't running".into()))?;
     let result = async {
@@ -338,6 +409,21 @@ pub async fn choose(id: &AgentId, index: usize, expect: &str, text: Option<&str>
         live.settle(Duration::from_millis(150), Duration::from_secs(2)).await;
         if live.dialog().map(|d| d.selected) != Some(index) {
             bail!("couldn't move to that option");
+        }
+        let option = &dialog.options[index];
+        if dialog.multi && option.free_text {
+            // What it holds shows as its label once ticked; clear that first.
+            if option.checked == Some(true) {
+                live.send(&BACKSPACE.repeat(option.label.chars().count())).await?;
+            }
+            if let Some(text) = text.filter(|t| !t.is_empty()) {
+                live.send(text.as_bytes()).await?;
+            }
+            live.settle(Duration::from_millis(150), Duration::from_secs(1)).await;
+            return Ok(());
+        }
+        if dialog.multi && option.checked.is_some() {
+            return live.send(SPACE).await;
         }
         if let Some(text) = text.filter(|t| !t.is_empty()) {
             live.send(text.as_bytes()).await?;
@@ -437,6 +523,50 @@ mod tests {
         assert_eq!(d.options[0].detail, "Choose Red as your preferred color.");
         assert!(d.options[2].free_text);
         assert_eq!(d.prompt, ["☐ Color", "Which color do you prefer?"]);
+    }
+
+    #[test]
+    fn pick_several_question() {
+        let d = dialog(&screen(include_str!("../fixtures/multi.txt"))).unwrap();
+        assert!(d.multi);
+        assert_eq!(labels(&d), ["Cat", "Dog", "Fish", "Type something else", "Next"]);
+        let checked: Vec<_> = d.options.iter().map(|o| o.checked).collect();
+        assert_eq!(checked, [Some(false), Some(false), Some(false), Some(false), None]);
+        assert_eq!(d.options[0].detail, "Independent, low-maintenance feline companion");
+        assert_eq!(d.options[3].detail, "");
+        let free: Vec<_> = d.options.iter().map(|o| o.free_text).collect();
+        assert_eq!(free, [false, false, false, true, false]);
+        assert_eq!(d.selected, 0);
+        assert_eq!(d.prompt.last().unwrap(), "Which pets do you like?");
+    }
+
+    #[test]
+    fn pick_several_with_the_cursor_on_its_action_row() {
+        let d = dialog(&screen(include_str!("../fixtures/multi_next.txt"))).unwrap();
+        assert!(d.multi);
+        assert_eq!(labels(&d), ["Cat", "Dog", "Fish", "Hamster", "Next"]);
+        assert_eq!(d.selected, 4);
+        assert_eq!(d.options[1].checked, Some(true));
+        // What was typed shows in place of "Type something else".
+        assert!(d.options[3].free_text);
+        assert_eq!(d.options[3].checked, Some(true));
+        assert_eq!(d.prompt.last().unwrap(), "Which pets do you like?");
+    }
+
+    #[test]
+    fn pick_several_typing_an_answer() {
+        let d = dialog(&screen(include_str!("../fixtures/multi_typed.txt"))).unwrap();
+        assert_eq!(labels(&d), ["Cat", "Dog", "Fish", "Hamster", "Next"]);
+        assert_eq!(d.selected, 3);
+        assert!(d.options[3].free_text);
+    }
+
+    #[test]
+    fn single_pick_is_not_multi() {
+        let d = dialog(&screen(include_str!("../fixtures/question.txt"))).unwrap();
+        assert!(!d.multi);
+        assert!(d.options.iter().all(|o| o.checked.is_none()));
+        assert_eq!(d.options.iter().filter(|o| o.free_text).count(), 1);
     }
 
     #[test]

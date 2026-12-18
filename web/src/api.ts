@@ -375,7 +375,10 @@ export type Transcript =
 export interface DialogOption {
   label: string;
   detail: string;
+  /** Takes typed text. In a pick-several question its label is the text typed so far, once ticked. */
   free_text: boolean;
+  /** In a pick-several question, whether the box is ticked; null for its action rows (Submit, Next). */
+  checked: boolean | null;
 }
 
 /** A select dialog open on the session's terminal: a permission prompt or a question. */
@@ -383,6 +386,8 @@ export interface Dialog {
   prompt: string[];
   options: DialogOption[];
   selected: number;
+  /** A pick-several question: picking toggles a checkbox, and an action row moves on. */
+  multi: boolean;
 }
 
 export interface Screen {
