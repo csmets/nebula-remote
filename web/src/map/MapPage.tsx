@@ -25,7 +25,7 @@ import { FilterButton, isFiltering, passes, readLabels, useMapFilter, type Label
 import { Inspector, PANEL_DEFAULT, panelWidthFor } from "./Inspector";
 import { Menu } from "./panel";
 import { bounds, GROUP_HEAD, groupFrame, layoutDistrict, packGroup, placeBeside, placeMissing, spreadGroup, type Positions, type Rect } from "./layout";
-import { attentionOrder, buildGroups, buildModel, groupOfOrchestrator, heatOf, HEAT_RANK, type Heat } from "./model";
+import { attentionOrder, buildGroups, buildModel, groupOfOrchestrator, heatOf, HEAT_RANK, isEmpty, type Heat } from "./model";
 import { DecisionsMapLink } from "../decisions/Decisions";
 
 /** The inspector's margins, kept clear with it when framing things. */
@@ -789,7 +789,7 @@ export function MapPage() {
             filter={filter}
             onChange={setFilter}
             known={knownLabels}
-            empty={nodes.filter((n) => n.worktrees.every((w) => w.agents.length === 0)).length}
+            empty={nodes.filter(isEmpty).length}
             hidden={hiddenNodes.length}
             hiddenNeeds={hiddenNodes.reduce((sum, n) => sum + (pinned.has(n.project.id) ? 0 : n.counts.needs), 0)}
           />
