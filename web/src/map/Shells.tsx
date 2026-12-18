@@ -65,36 +65,39 @@ export function ShellsPane({ tree, worktree, start = false }: { tree: Tree; work
 
   return (
     <>
-      <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-line px-2 py-1.5">
-        {shells.map((s) => (
+      {/* The ⋯ menu sits outside the scrolling tab strip: the strip's overflow would clip its dropdown. */}
+      <div className="relative z-10 flex shrink-0 items-center gap-1 border-b border-line px-2 py-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+          {shells.map((s) => (
+            <button
+              key={s.id}
+              onClick={() => {
+                setPicked(s.id);
+                setFresh(s.id);
+                setMode(null);
+              }}
+              title={s.run_command ? `Runs: ${s.run_command}` : s.alive ? "Running" : "Its shell exited: opening it starts a new one"}
+              className={`flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2.5 font-mono text-xs ${
+                s.id === current?.id ? "bg-surface-2 text-text" : "text-muted hover:bg-surface-2 hover:text-text"
+              }`}
+            >
+              <span className={`size-1.5 rounded-full ${s.alive ? "bg-green" : "bg-line"}`} />
+              {s.run_command && <span aria-label="Run terminal">▶</span>}
+              {s.name}
+            </button>
+          ))}
           <button
-            key={s.id}
-            onClick={() => {
-              setPicked(s.id);
-              setFresh(s.id);
-              setMode(null);
-            }}
-            title={s.run_command ? `Runs: ${s.run_command}` : s.alive ? "Running" : "Its shell exited: opening it starts a new one"}
-            className={`flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2.5 font-mono text-xs ${
-              s.id === current?.id ? "bg-surface-2 text-text" : "text-muted hover:bg-surface-2 hover:text-text"
-            }`}
+            onClick={open}
+            disabled={busy}
+            title="Open another terminal in this checkout"
+            aria-label="New terminal"
+            className="grid size-7 shrink-0 place-items-center rounded-lg text-accent hover:bg-surface-2 disabled:opacity-50"
           >
-            <span className={`size-1.5 rounded-full ${s.alive ? "bg-green" : "bg-line"}`} />
-            {s.run_command && <span aria-label="Run terminal">▶</span>}
-            {s.name}
+            <Plus className="size-3.5" />
           </button>
-        ))}
-        <button
-          onClick={open}
-          disabled={busy}
-          title="Open another terminal in this checkout"
-          aria-label="New terminal"
-          className="grid size-7 shrink-0 place-items-center rounded-lg text-accent hover:bg-surface-2 disabled:opacity-50"
-        >
-          <Plus className="size-3.5" />
-        </button>
+        </div>
         {current && (
-          <span className="ml-auto shrink-0">
+          <span className="shrink-0">
             <Menu
               label="Terminal actions"
               buttonClass="grid size-7 place-items-center rounded-lg text-muted hover:bg-surface-2"
