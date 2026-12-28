@@ -257,6 +257,13 @@ The reply goes to the session that filed it, which answers in the same
 thread (`nebula-remote review reply`). Resolve a thread once it's settled.
 **Copy** on a message gives you its Markdown for your own review on GitHub.
 
+On the map, a project's **Reviews** tab lists the same pull requests, with
+the ones asking for your review first, and starts a review in place. When
+the same GitHub repo is a project on a linked machine too, **Run on** picks
+which machine's checkout the review runs in, so another computer can do it.
+That machine's server checks the number names the same pull request in its
+checkout before it starts anything.
+
 To ask about any code yourself, select it and choose **Ask the agent**
 instead of **Add to review**. That starts a thread of its own.
 

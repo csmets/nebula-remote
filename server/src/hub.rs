@@ -21,6 +21,7 @@ use nebula_core::{
 use parking_lot::{Mutex, RwLock};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
@@ -118,6 +119,9 @@ pub struct Hub {
     scan_wake: tokio::sync::Notify,
     /// Each worktree's color on the map, by worktree id.
     colors: RwLock<HashMap<String, String>>,
+    /// Each project checkout's GitHub repo ([`crate::prs::repo_of`]), and
+    /// when it was read: a remote rarely changes, and the tree is built often.
+    repos: Mutex<HashMap<PathBuf, (std::time::Instant, Option<String>)>>,
 }
 
 /// News for one group's orchestrator.
@@ -155,6 +159,7 @@ impl Hub {
             to_scan: Mutex::new(HashSet::new()),
             scan_wake: tokio::sync::Notify::new(),
             colors: RwLock::new(colors::all()),
+            repos: Mutex::new(HashMap::new()),
         })
     }
 
@@ -996,6 +1001,20 @@ impl Hub {
             || self.groups.get(id).is_some()
     }
 
+    /// A checkout's GitHub repo, read again once it's a few minutes old.
+    fn repo_of(&self, path: &std::path::Path) -> Option<String> {
+        const FRESH: Duration = Duration::from_secs(300);
+        let mut repos = self.repos.lock();
+        if let Some((at, repo)) = repos.get(path) {
+            if at.elapsed() < FRESH {
+                return repo.clone();
+            }
+        }
+        let repo = crate::prs::repo_of(path);
+        repos.insert(path.to_path_buf(), (std::time::Instant::now(), repo.clone()));
+        repo
+    }
+
     pub fn view(&self) -> View {
         let muted = self.prefs.get().muted_projects;
         let tree = self.tree.read();
@@ -1007,6 +1026,7 @@ impl Hub {
                 name: p.name.clone(),
                 path: p.repo_path.display().to_string(),
                 muted: muted.contains(p.id.as_str()),
+                repo: self.repo_of(&p.repo_path),
                 sort_order: p.sort_order,
             })
             .collect();
@@ -1177,6 +1197,9 @@ struct ProjectView {
     name: String,
     path: String,
     muted: bool,
+    /// Its GitHub repo, `host/owner/name`: the same repo checked out on
+    /// another machine has the same one.
+    repo: Option<String>,
     #[serde(skip)]
     sort_order: i64,
 }
