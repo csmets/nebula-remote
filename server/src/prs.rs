@@ -382,6 +382,82 @@ pub async fn target(repo: &Path, number: u64) -> Result<Target> {
     Ok(Target { url: text(&v, "url"), head, base: text(&v, "baseRefName") })
 }
 
+/// The GitHub repo a checkout's `origin` points at, as `host/owner/name` in
+/// lower case: what tells one machine's checkout of a repo from another's.
+/// Read from its git config, so it's cheap enough for every tree; `None`
+/// when it has no remote, or one that isn't a host/owner/name address.
+pub fn repo_of(checkout: &Path) -> Option<String> {
+    let dot_git = checkout.join(".git");
+    // A worktree's `.git` is a file naming its git dir, which names the
+    // repo's own (`commondir`), where the config is.
+    let git_dir = if dot_git.is_file() {
+        let pointer = std::fs::read_to_string(&dot_git).ok()?;
+        let dir = checkout.join(pointer.trim().strip_prefix("gitdir:")?.trim());
+        match std::fs::read_to_string(dir.join("commondir")) {
+            Ok(common) => dir.join(common.trim()),
+            Err(_) => dir,
+        }
+    } else {
+        dot_git
+    };
+    let config = std::fs::read_to_string(git_dir.join("config")).ok()?;
+    origin_url(&config).and_then(|url| repo_slug(&url))
+}
+
+/// `remote "origin"`'s url in a git config, else the first remote's.
+fn origin_url(config: &str) -> Option<String> {
+    let mut section = String::new();
+    let mut first = None;
+    for line in config.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            section = line.trim_matches(|c| c == '[' || c == ']').replace(char::is_whitespace, " ");
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        if key.trim() != "url" || !section.starts_with("remote ") {
+            continue;
+        }
+        let url = value.trim().trim_matches('"').to_string();
+        if section == "remote \"origin\"" {
+            return Some(url);
+        }
+        first.get_or_insert(url);
+    }
+    first
+}
+
+/// `host/owner/name` from a remote's address: `git@host:owner/name.git`,
+/// `https://host/owner/name`, `ssh://git@host:22/owner/name.git`.
+fn repo_slug(url: &str) -> Option<String> {
+    let (host, path) = match url.split_once("://") {
+        Some((_, rest)) => {
+            let (authority, path) = rest.split_once('/')?;
+            let host = authority.rsplit('@').next()?.split(':').next()?;
+            (host, path)
+        }
+        // scp-like: [user@]host:path
+        None => {
+            let (authority, path) = url.split_once(':')?;
+            (authority.rsplit('@').next()?, path)
+        }
+    };
+    let path = path.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let mut parts = path.split('/');
+    let (owner, name) = (parts.next()?, parts.next()?);
+    if host.is_empty() || owner.is_empty() || name.is_empty() || parts.next().is_some() {
+        return None;
+    }
+    Some(format!("{host}/{owner}/{name}").to_lowercase())
+}
+
+/// The same pull request, whichever machine's `gh` answered: its address
+/// without case or a trailing slash.
+pub fn same_pr(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/').eq_ignore_ascii_case(b.trim_end_matches('/'))
+}
+
 /// The pull requests whose review is asked of you.
 struct Asked {
     any: HashSet<u64>,
@@ -462,6 +538,41 @@ fn checkout_branch(v: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn knows_a_remotes_repo() {
+        for url in [
+            "git@github.com:csmets/Nebula-Remote.git",
+            "https://github.com/csmets/nebula-remote",
+            "https://user:tok@github.com/csmets/nebula-remote.git/",
+            "ssh://git@github.com:22/csmets/nebula-remote.git",
+        ] {
+            assert_eq!(repo_slug(url).as_deref(), Some("github.com/csmets/nebula-remote"), "{url}");
+        }
+        assert_eq!(repo_slug("/srv/git/thing.git"), None);
+        assert_eq!(repo_slug("https://example.com/a/b/c"), None);
+        let config = "[core]\n\tbare = false\n[remote \"upstream\"]\n\turl = git@github.com:up/x.git\n[remote \"origin\"]\n\turl = git@github.com:me/x.git\n";
+        assert_eq!(origin_url(config).as_deref(), Some("git@github.com:me/x.git"));
+        assert_eq!(origin_url("[remote \"fork\"]\n\turl = a:b/c\n").as_deref(), Some("a:b/c"));
+        assert!(same_pr("https://github.com/O/r/pull/4", "https://github.com/o/r/pull/4/"));
+        assert!(!same_pr("https://github.com/o/r/pull/4", "https://github.com/o/s/pull/4"));
+    }
+
+    #[test]
+    fn reads_a_checkouts_repo() {
+        let dir = std::env::temp_dir().join(format!("nebula-remote-repo-of-{}", std::process::id()));
+        let main = dir.join("main");
+        std::fs::create_dir_all(main.join(".git/worktrees/wt")).unwrap();
+        std::fs::write(main.join(".git/config"), "[remote \"origin\"]\n\turl = https://github.com/o/r.git\n").unwrap();
+        std::fs::write(main.join(".git/worktrees/wt/commondir"), "../..\n").unwrap();
+        let wt = dir.join("wt");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", main.join(".git/worktrees/wt").display())).unwrap();
+        assert_eq!(repo_of(&main).as_deref(), Some("github.com/o/r"));
+        assert_eq!(repo_of(&wt).as_deref(), Some("github.com/o/r"));
+        assert_eq!(repo_of(&dir), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn knows_where_an_image_lives() {

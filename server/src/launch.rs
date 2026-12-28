@@ -325,6 +325,11 @@ pub struct PrSession {
     #[serde(default)]
     pub name: String,
     pub preset: Option<String>,
+    /// The pull request's address as the page found it, when the session
+    /// is sent to another machine's checkout of the repo: its `#number`
+    /// must be the same pull request there.
+    #[serde(default)]
+    pub expect_url: Option<String>,
 }
 
 /// Starts a PR SESSION, as nebula's OPEN PRS group does: nebula finds the

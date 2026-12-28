@@ -14,6 +14,9 @@ export interface Project {
   path: string;
   /** Its sessions never notify. */
   muted: boolean;
+  /** Its GitHub repo, `host/owner/name`: the same repo checked out on
+   * another machine has the same one. Absent from an older server. */
+  repo?: string | null;
 }
 
 /** Whether you're at your PC, as its keyboard, mouse and lock screen tell. */

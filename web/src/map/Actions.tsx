@@ -10,7 +10,7 @@ import { Confirm, Crumb, Crumbs, Menu, PanelHeader, RenameField, Tabs } from "./
 import { NoteList, openCount, useNotes, type FromNote } from "../notes/Notes";
 import { activeCount, RuleList, useRules } from "../rules/Rules";
 import { IssueList, IssueView, openIssues, useIssues, type FromIssue } from "../issues/Issues";
-import { RefreshButton } from "../pages/PullRequests";
+import { PrListView, PrView, RefreshButton, reviewsAsked, usePrs } from "../pages/PullRequests";
 import { ProjectOverlaps } from "../overlaps/Overlaps";
 
 /** Something just made from the map, to fly to once nebula reports it,
@@ -162,6 +162,10 @@ export function ProjectPanel({
   const issues = useIssues(issuesSeen ? project.id : "");
   const [issue, setIssue] = useState<number | null>(openOn ?? null);
   const issueCount = openIssues(issues);
+  const [prsSeen, setPrsSeen] = useState(tab === "reviews");
+  const prs = usePrs(prsSeen ? project.id : "");
+  const [pr, setPr] = useState<number | null>(null);
+  const asked = reviewsAsked(prs);
 
   return (
     <>
@@ -241,15 +245,50 @@ export function ProjectPanel({
             setIssuesSeen(true);
             setIssue(null);
           }
+          if (t === "reviews") {
+            setPrsSeen(true);
+            setPr(null);
+          }
         }}
         options={[
           ["branches", "Branches"],
           ["notes", toDo ? `Notes · ${toDo}` : "Notes"],
           ["rules", rulesOn ? `Rules · ${rulesOn}` : "Rules"],
           ["issues", issueCount ? `Issues · ${issueCount}` : "Issues"],
+          ["reviews", asked ? `Reviews · ${asked}` : "Reviews"],
         ]}
       />
-      {tab === "issues" ? (
+      {tab === "reviews" ? (
+        <div className="flex-1 overflow-y-auto px-4 pt-3">
+          <div className="mb-3 flex items-center gap-2">
+            {pr !== null ? (
+              <button type="button" onClick={() => setPr(null)} className="-ml-1 flex items-center gap-1 rounded-lg px-1 py-1 text-sm text-muted hover:bg-surface-2 hover:text-text">
+                <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M15 18l-6-6 6-6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                All pull requests
+              </button>
+            ) : (
+              <span className="text-xs text-muted">Open on GitHub · pick one to review it with an agent</span>
+            )}
+            <span className="ml-auto" />
+            {pr === null && <RefreshButton busy={prs.busy} onClick={prs.reload} />}
+          </div>
+          {pr === null ? (
+            <PrListView state={prs} projectId={project.id} tree={tree} onOpen={setPr} />
+          ) : (
+            <PrView
+              key={pr}
+              projectId={project.id}
+              number={pr}
+              tree={tree}
+              openSession={(id) => onSelect({ kind: "agent", id })}
+              onStarted={(id) => onCreated({ kind: "agent", id })}
+            />
+          )}
+          <div className="h-4" />
+        </div>
+      ) : tab === "issues" ? (
         <div className="flex-1 overflow-y-auto px-4 pt-3">
           <div className="mb-3 flex items-center gap-2">
             {issue !== null ? (
@@ -332,7 +371,7 @@ export function ProjectPanel({
   );
 }
 
-type ProjectTab = "branches" | "notes" | "rules" | "issues";
+type ProjectTab = "branches" | "notes" | "rules" | "issues" | "reviews";
 /** The tab a project's panel opens on: the one last picked, so notes stay
  * up while you go from project to project. */
 let lastProjectTab: ProjectTab = "branches";

@@ -1708,6 +1708,12 @@ async fn new_pr_session(
 ) -> ApiResult<Json<serde_json::Value>> {
     let (project, repo) = project_repo(&state, id)?;
     let target = crate::prs::target(&repo, number).await.map_err(github_failed)?;
+    if let Some(expected) = body.expect_url.as_deref().filter(|u| !crate::prs::same_pr(u, &target.url)) {
+        return Err((
+            StatusCode::CONFLICT,
+            format!("#{number} here is {}, not {expected}: this checkout is of another repo", target.url),
+        ));
+    }
     let taken = state
         .hub
         .worktree_on(&project, &target.head)
