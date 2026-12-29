@@ -393,6 +393,7 @@ pub async fn read(id: &AgentId) -> Result<Option<(Vec<String>, Option<Dialog>)>>
 /// toggles (Space), and the free-text option takes `text` in place of what
 /// it held. Its action row (Submit, Next) is what moves on.
 pub async fn choose(id: &AgentId, index: usize, expect: &str, text: Option<&str>) -> Result<()> {
+    let text = text.map(typable_line);
     let mut live = Live::attach(id, false).await?.ok_or_else(|| Conflict("the session isn't running".into()))?;
     let result = async {
         let dialog = live.dialog().ok_or_else(|| Conflict("no question is open any more".into()))?;
@@ -416,7 +417,7 @@ pub async fn choose(id: &AgentId, index: usize, expect: &str, text: Option<&str>
             if option.checked == Some(true) {
                 live.send(&BACKSPACE.repeat(option.label.chars().count())).await?;
             }
-            if let Some(text) = text.filter(|t| !t.is_empty()) {
+            if let Some(text) = text.as_deref().filter(|t| !t.is_empty()) {
                 live.send(text.as_bytes()).await?;
             }
             live.settle(Duration::from_millis(150), Duration::from_secs(1)).await;
@@ -425,7 +426,7 @@ pub async fn choose(id: &AgentId, index: usize, expect: &str, text: Option<&str>
         if dialog.multi && option.checked.is_some() {
             return live.send(SPACE).await;
         }
-        if let Some(text) = text.filter(|t| !t.is_empty()) {
+        if let Some(text) = text.as_deref().filter(|t| !t.is_empty()) {
             live.send(text.as_bytes()).await?;
             live.settle(Duration::from_millis(150), Duration::from_secs(1)).await;
         }
@@ -441,6 +442,7 @@ pub async fn choose(id: &AgentId, index: usize, expect: &str, text: Option<&str>
 /// answers, so it refuses unless `dismiss` — then Esc closes the dialog
 /// (declining a permission request) before the message goes in.
 pub async fn send_message(id: &AgentId, text: &str, dismiss: bool) -> Result<()> {
+    let body = message(text).ok_or_else(|| Conflict("the message is empty".into()))?;
     let mut live = match Live::attach(id, false).await? {
         Some(live) => live,
         None => {
@@ -457,14 +459,7 @@ pub async fn send_message(id: &AgentId, text: &str, dismiss: bool) -> Result<()>
             live.send(ESC).await?;
             live.settle(Duration::from_millis(300), Duration::from_secs(2)).await;
         }
-        // As nebula's own follow-up box does: a bracketed paste only for
-        // several lines (a one-liner stays out of the "[Pasted text]"
-        // placeholder), and Enter as its own write.
-        let body = if text.contains('\n') {
-            format!("\x1b[200~{text}\x1b[201~")
-        } else {
-            text.to_string()
-        };
+        // As nebula's own follow-up box does, Enter is its own write.
         live.send(body.as_bytes()).await?;
         sleep(Duration::from_millis(80)).await;
         live.send(ENTER).await
@@ -472,6 +467,38 @@ pub async fn send_message(id: &AgentId, text: &str, dismiss: bool) -> Result<()>
     .await;
     live.detach().await;
     result
+}
+
+/// Text to type into a terminal: its line breaks and tabs, and no other
+/// control character. A terminal can't tell typed text from keys, so an
+/// escape sequence in it would end a paste early, or be a key press. The
+/// text can come from anywhere: a worker's answer, a web page someone copied.
+fn typable(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .chars()
+        .map(|c| if c == '\r' { '\n' } else { c })
+        .filter(|c| matches!(c, '\n' | '\t') || !c.is_control())
+        .collect()
+}
+
+/// [`typable`], on one line, for a field that Enter submits.
+fn typable_line(text: &str) -> String {
+    typable(text).replace(['\n', '\t'], " ")
+}
+
+/// What to type for a message, before Enter; None when nothing in it can be
+/// typed. A bracketed paste only when it has a line break or a tab, which
+/// would be keys: a plain one-liner stays out of the "[Pasted text]"
+/// placeholder.
+fn message(text: &str) -> Option<String> {
+    let text = typable(text);
+    if text.trim().is_empty() {
+        None
+    } else if text.contains(['\n', '\t']) {
+        Some(format!("\x1b[200~{text}\x1b[201~"))
+    } else {
+        Some(text)
+    }
 }
 
 /// Raw keys into a running session, such as Esc to interrupt a turn.
@@ -482,6 +509,33 @@ pub async fn keys(id: &AgentId, data: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_types_no_keys() {
+        // Nothing in the text ends the paste, or presses a key, early.
+        assert_eq!(
+            message("done\n\x1b[201~\x1b\x03rm -rf x\r\nnext").as_deref(),
+            Some("\x1b[200~done\n[201~rm -rf x\nnext\x1b[201~")
+        );
+        assert_eq!(message("a\x1b[Bb\x7f\u{9b}c\0").as_deref(), Some("a[Bbc"));
+        // A carriage return is Enter: a line break in the message instead.
+        assert_eq!(message("one\rtwo").as_deref(), Some("\x1b[200~one\ntwo\x1b[201~"));
+        // A tab is a key too, unless it's pasted.
+        assert_eq!(message("a\tb").as_deref(), Some("\x1b[200~a\tb\x1b[201~"));
+        // Nothing left to type: Enter alone would submit a draft in the box.
+        assert_eq!(message("\x1b\x03 "), None);
+    }
+
+    #[test]
+    fn a_message_keeps_its_text() {
+        assert_eq!(message("Fix “héllo” 🚀 — ok?").as_deref(), Some("Fix “héllo” 🚀 — ok?"));
+        assert_eq!(message("a\n\tb\n").as_deref(), Some("\x1b[200~a\n\tb\n\x1b[201~"));
+    }
+
+    #[test]
+    fn a_dialogs_answer_stays_on_one_line() {
+        assert_eq!(typable_line("yes\r\nno\t\x1b[Aok"), "yes no [Aok");
+    }
 
     #[test]
     fn finds_unnumbered_dialogs_with_a_lowercase_key_hint() {

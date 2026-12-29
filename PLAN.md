@@ -575,6 +575,16 @@ for an impostor.
   This machine's own ids always stay here (`Hub::owns`). A machine can't
   take over another's ids. Items whose ids aren't plain (`[A-Za-z0-9_-]`,
   up to 64) are left out of its tree.
+- **Later: no pairing codes for a link.** Its token could make one, and pair
+  a device that a `revoke` of the link left in place. `/pair/code` and
+  `/handoff` now refuse a linked machine. A device doesn't say it's one, so
+  it's noted (`<data>/linked-devices/<id>`) the first time it sends
+  `x-nebula-remote-forwarded`, which every version's event stream does. A
+  link still includes terminals: this closes the API's way, not a shell's.
+- **Later: typed text is never keys.** Messages went into a session's
+  terminal as they were, so an escape sequence in one could end the paste
+  and press keys. `screen::send_message` and a dialog's typed answer now
+  drop control characters, line breaks and tabs aside.
 - **Hardening:** the pinned verifier used to accept any certificate from
   the pinned CA, for any name. That CA is mkcert's, which also signs every
   dev certificate made on that machine. Each server now adds
