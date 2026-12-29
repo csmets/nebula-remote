@@ -33,3 +33,4 @@ pub mod terminal;
 pub mod tidy;
 pub mod transcript;
 pub mod voice;
+pub mod workers;

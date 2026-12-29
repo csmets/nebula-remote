@@ -85,7 +85,7 @@ The server can drive agents that run shell commands, so:
 | Rules | A project's rules, held to by every Claude session in it through hooks, with each session's report on its card | ✅ — see Rules findings |
 | Machines 1 | Link another machine's nebula-remote by address and pairing code: its sessions on this map, everything done to them forwarded there, terminals too | ✅ — see Machines findings |
 | Machines 2 | Find machines on the LAN (mDNS) and the tailnet, instead of typing an address; a pairing code from the page | ✅ — see Machines findings |
-| Machines 3 | One phone pairing for every machine (relay a linked machine's notifications); orchestrators starting workers on another machine | Notifications ✅ — see Machines findings; workers not started |
+| Machines 3 | One phone pairing for every machine (relay a linked machine's notifications); orchestrators starting workers on another machine | Notifications, and the side that does the work ✅ — see Machines findings; orchestrators that ask for it not started |
 | Next? | Voice replies (phone mic → text), read-aloud of answers | Not started |
 
 ## Phase 0 findings
@@ -527,6 +527,37 @@ not; turned off again; and a linked machine running the version before.
 - **No new access.** The stream was already followed, and turning this on
   lets neither machine do anything on the other. The "while you were away"
   summary isn't sent on.
+
+### Workers for another machine (Machines 3, second part)
+
+What a machine lets a linked one's orchestrators do on it. Verified with two
+isolated servers and nebulas, calling it with a real link's token: every
+refusal below, with nothing made by any of them; the same start asked three
+times at once; the asker hanging up halfway; Claude's own permission prompt
+and question on the worker's screen; a second link reaching for the first's
+worker; and the switches in headless Chromium.
+
+- **The machine doing the work decides, and checks.** `/api/workers` is for
+  linked machines only, and works in projects opened to that link:
+  an empty file each, `<data>/linked-projects/<device>/<project>`. Opening one
+  takes a person's device or the terminal here. `/api/machines/linked` refuses
+  a machine's token and anything forwarded, and `/api/machines/*` is never
+  sent on, so the other machine's page can't either.
+- **Never on a branch that was here.** nebula checks out a branch that
+  exists, unfinished work and all, so the branches here and origin's are
+  looked at first, in any case of letters (a Mac's disk doesn't tell `Main`
+  from `main`). A second worker may join a worktree cut for the same link.
+- **Text from another machine never starts a line.** Claude Code runs a
+  message that starts with `!` as a shell command, unasked, and one with `/`
+  as a command. What a linked machine sends always goes under a line saying
+  which task and machine it's from.
+- **A start finishes on its own.** It runs apart from the request, one at a
+  time, and is noted by the asker's request id, so hanging up or asking again
+  leaves one worker, and a known one.
+- **It limits orchestrators, not a link.** A link's token opens terminals
+  here, so a process that reads it from `peers.json` over there can do what
+  this doesn't allow. A link that can only ask for workers would stop that,
+  and isn't built.
 
 ### Finding machines (Machines 2)
 

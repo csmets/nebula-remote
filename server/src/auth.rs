@@ -4,6 +4,7 @@
 //! `nebula-remote revoke` takes effect on a running server.
 
 use crate::config::{data_dir, now_ms, write_private};
+use crate::groups::safe;
 use anyhow::{bail, Result};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -47,6 +48,10 @@ pub struct Auth {
     /// for the device. Apart from `devices.json`, so noting one can't race a
     /// `nebula-remote revoke` and bring a revoked device back.
     machines_dir: PathBuf,
+    /// The projects a linked machine's orchestrators may work in: a folder
+    /// for each such device, with an empty file named for each project. A
+    /// file each, so the page and the terminal can't undo each other's.
+    open_dir: PathBuf,
     cache: Mutex<(Option<SystemTime>, Vec<Device>)>,
 }
 
@@ -60,6 +65,7 @@ impl Auth {
             devices_path: dir.join("devices.json"),
             pairing_path: dir.join("pairing.json"),
             machines_dir: dir.join("linked-devices"),
+            open_dir: dir.join("linked-projects"),
             cache: Mutex::new((None, Vec::new())),
         }
     }
@@ -103,6 +109,32 @@ impl Auth {
     /// read, it is: a machine may do less.
     pub fn is_machine(&self, device_id: &str) -> bool {
         self.machines_dir.join(device_id).try_exists().unwrap_or(true)
+    }
+
+    /// The devices that are other machines' servers.
+    pub fn machines(&self) -> Vec<Device> {
+        self.devices().into_iter().filter(|d| self.is_machine(&d.id)).collect()
+    }
+
+    /// Whether a linked machine's orchestrators may work in a project. None
+    /// until it's opened to them here; when that can't be read, no.
+    pub fn may_work_in(&self, device_id: &str, project: &str) -> bool {
+        safe(device_id) && safe(project) && self.open_dir.join(device_id).join(project).is_file()
+    }
+
+    /// Opens a project to a linked machine's orchestrators, or closes it.
+    pub fn open_project(&self, device_id: &str, project: &str, open: bool) -> Result<()> {
+        if !safe(project) || !self.machines().iter().any(|d| d.id == device_id) {
+            bail!("no such linked machine or project");
+        }
+        let file = self.open_dir.join(device_id).join(project);
+        if open {
+            return write_private(&file, b"");
+        }
+        match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
     }
 
     /// Starts a pairing window and returns its code, shaped `XXXX-XXXX`.
@@ -195,6 +227,9 @@ impl Auth {
         let device = devices.remove(i);
         self.save(&devices)?;
         let _ = std::fs::remove_file(self.machines_dir.join(&device.id));
+        if safe(&device.id) {
+            let _ = std::fs::remove_dir_all(self.open_dir.join(&device.id));
+        }
         Ok(device)
     }
 }
@@ -258,6 +293,38 @@ mod tests {
         auth.revoke(&desktop.id).unwrap();
         assert!(!auth.is_machine(&desktop.id));
         assert_eq!(auth.devices().len(), 1);
+        let _ = std::fs::remove_dir_all(auth.machines_dir.parent().unwrap());
+    }
+
+    #[test]
+    fn a_project_is_open_only_to_the_machine_it_was_opened_to() {
+        let auth = auth("open");
+        let phone = paired(&auth, "Phone");
+        let (desktop, laptop) = (paired(&auth, "desktop (linked)"), paired(&auth, "laptop (linked)"));
+        auth.mark_machine(&desktop).unwrap();
+        auth.mark_machine(&laptop).unwrap();
+        assert!(!auth.may_work_in(&desktop.id, "P1"));
+
+        auth.open_project(&desktop.id, "P1", true).unwrap();
+        auth.open_project(&desktop.id, "P2", true).unwrap();
+        assert!(auth.may_work_in(&desktop.id, "P1"));
+        assert!(!auth.may_work_in(&laptop.id, "P1"));
+        assert!(!auth.may_work_in(&phone.id, "P1"));
+        auth.open_project(&desktop.id, "P1", false).unwrap();
+        auth.open_project(&desktop.id, "P1", false).unwrap();
+        assert!(!auth.may_work_in(&desktop.id, "P1"));
+
+        // Not a phone, not a device that isn't there, not a path.
+        assert!(auth.open_project(&phone.id, "P1", true).is_err());
+        assert!(auth.open_project("nope", "P1", true).is_err());
+        assert!(auth.open_project(&desktop.id, "../x", true).is_err());
+        for path in ["", ".", "..", "../linked-devices", "P2/"] {
+            assert!(!auth.may_work_in(&desktop.id, path), "{path:?}");
+        }
+
+        // Unpaired, it takes what was open to it along.
+        auth.revoke(&desktop.id).unwrap();
+        assert!(!auth.may_work_in(&desktop.id, "P2"));
         let _ = std::fs::remove_dir_all(auth.machines_dir.parent().unwrap());
     }
 }

@@ -52,10 +52,13 @@ pub struct AppState {
 }
 
 pub fn router(state: AppState, web_dir: PathBuf) -> Router {
-    // What lets another device in: for people's devices only.
-    let codes = Router::new()
+    // What lets another device in, or a linked machine do more: for
+    // people's devices only.
+    let people = Router::new()
         .route("/pair/code", post(pairing_code))
         .route("/handoff", post(handoff))
+        .route("/machines/linked", get(linked_machines))
+        .route("/machines/linked/{id}/project", post(open_project))
         .route_layer(middleware::from_fn_with_state(state.clone(), refuse_machines));
     let private = Router::new()
         .route("/me", get(me))
@@ -137,7 +140,8 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/push/subscribe", post(subscribe))
         .route("/push/unsubscribe", post(unsubscribe))
         .route("/push/test", post(test_push))
-        .merge(codes)
+        .merge(people)
+        .merge(crate::workers::routes(state.clone()))
         .merge(crate::outcome::routes())
         .merge(crate::tidy::routes())
         .merge(crate::decisions::routes())
@@ -183,11 +187,12 @@ async fn require_device(State(state): State<AppState>, mut req: Request, next: N
 }
 
 /// Refuses a linked machine's server. A pairing code made with its token
-/// would pair a device that outlives the link.
+/// would pair a device that outlives the link, and what its orchestrators
+/// may do here isn't its to say.
 async fn refuse_machines(State(state): State<AppState>, Extension(device): Extension<Device>, req: Request, next: Next) -> Response {
     if req.headers().contains_key(crate::peers::FORWARDED) || state.auth.is_machine(&device.id) {
-        tracing::warn!(device = %device.id, name = %device.name, "refused a linked machine a pairing code");
-        return (StatusCode::FORBIDDEN, "a linked machine can't make pairing codes here: make one on this machine").into_response();
+        tracing::warn!(device = %device.id, name = %device.name, path = %req.uri().path(), "refused a linked machine");
+        return (StatusCode::FORBIDDEN, "a linked machine can't do that here: do it on this machine's own page").into_response();
     }
     next.run(req).await
 }
@@ -282,13 +287,13 @@ fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
 
 // -- handlers --
 
-type ApiResult<T> = Result<T, (StatusCode, String)>;
+pub(crate) type ApiResult<T> = Result<T, (StatusCode, String)>;
 
-fn bad(e: impl std::fmt::Display) -> (StatusCode, String) {
+pub(crate) fn bad(e: impl std::fmt::Display) -> (StatusCode, String) {
     (StatusCode::BAD_REQUEST, e.to_string())
 }
 
-fn failed(e: impl std::fmt::Display) -> (StatusCode, String) {
+pub(crate) fn failed(e: impl std::fmt::Display) -> (StatusCode, String) {
     (StatusCode::BAD_GATEWAY, e.to_string())
 }
 
@@ -426,6 +431,33 @@ async fn relay_machine(State(state): State<AppState>, Path(id): Path<String>, Js
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// The machines linked to this one, and the projects open to each one's
+/// orchestrators.
+async fn linked_machines(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "machines": crate::workers::linked(&state) }))
+}
+
+#[derive(Deserialize)]
+struct OpenProject {
+    project: String,
+    open: bool,
+}
+
+/// Opens one of this machine's projects to a linked machine's
+/// orchestrators, or closes it.
+async fn open_project(State(state): State<AppState>, Path(id): Path<String>, Json(body): Json<OpenProject>) -> ApiResult<StatusCode> {
+    let Some(machine) = state.auth.machines().into_iter().find(|d| d.id == id) else {
+        return Err((StatusCode::NOT_FOUND, "no such linked machine: it may have been unpaired".into()));
+    };
+    // One that's gone can still be closed.
+    if body.open && !state.hub.work_projects().iter().any(|(p, _)| p.as_str() == body.project) {
+        return Err((StatusCode::NOT_FOUND, "no such project".into()));
+    }
+    state.auth.open_project(&machine.id, &body.project, body.open).map_err(bad)?;
+    tracing::info!(machine = %machine.name, project = %body.project, open = body.open, "changed where a linked machine's orchestrators may work");
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Moves this device to the tailnet address: a pairing code that unpairs
 /// this device once the phone has paired there.
 async fn handoff(State(state): State<AppState>, Extension(device): Extension<Device>) -> ApiResult<Json<serde_json::Value>> {
@@ -510,12 +542,12 @@ async fn events(
 
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-enum TranscriptView {
+pub(crate) enum TranscriptView {
     Chat { items: Vec<Item>, truncated: bool },
     Text { text: String },
 }
 
-async fn transcript(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<TranscriptView>> {
+pub(crate) async fn transcript(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<TranscriptView>> {
     let id = AgentId::from(id);
     let agent = state.hub.agent(&id).ok_or((StatusCode::NOT_FOUND, "no such session".into()))?;
     if agent.kind == AgentKind::Claude {
@@ -600,7 +632,7 @@ async fn seen(Path(id): Path<String>) -> ApiResult<StatusCode> {
 }
 
 /// An action's failure: a refusal the phone can show (409), or a fault.
-fn action_failed(e: anyhow::Error) -> (StatusCode, String) {
+pub(crate) fn action_failed(e: anyhow::Error) -> (StatusCode, String) {
     match e.downcast_ref::<Conflict>() {
         Some(conflict) => (StatusCode::CONFLICT, conflict.to_string()),
         None => failed(e),

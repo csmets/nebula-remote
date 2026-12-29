@@ -828,6 +828,15 @@ impl Hub {
         groups::resolve_members(group, &projects, &worktrees, &agents)
     }
 
+    /// Every project but the orchestrators' own folders, by name.
+    pub fn work_projects(&self) -> Vec<(ProjectId, String)> {
+        let tree = self.tree.read();
+        let projects: Vec<Project> = tree.projects.values().cloned().collect();
+        let worktrees: Vec<Worktree> = tree.worktrees.values().cloned().collect();
+        let agents: Vec<Agent> = tree.agents.values().cloned().collect();
+        groups::work_projects(&projects, &worktrees, &agents).into_iter().map(|p| (p.id.clone(), p.name.clone())).collect()
+    }
+
     /// The project that is a group's orchestrator folder.
     pub fn group_project(&self, group: &str) -> Option<ProjectId> {
         let tree = self.tree.read();

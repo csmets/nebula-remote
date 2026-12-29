@@ -388,9 +388,7 @@ pub struct Member {
 /// folder, by name.
 pub fn resolve_members(group: &Group, projects: &[Project], worktrees: &[Worktree], agents: &[Agent]) -> Vec<Member> {
     let picked: Vec<&Project> = if group.is_task() && group.projects.is_empty() {
-        let mut all: Vec<&Project> = projects.iter().filter(|p| !orchestrator_folder(p, worktrees, agents)).collect();
-        all.sort_by_key(|p| p.name.to_lowercase());
-        all
+        work_projects(projects, worktrees, agents)
     } else {
         group.projects.iter().filter_map(|id| projects.iter().find(|p| p.id.as_str() == id)).collect()
     };
@@ -407,6 +405,13 @@ pub fn resolve_members(group: &Group, projects: &[Project], worktrees: &[Worktre
                 .unwrap_or_default(),
         })
         .collect()
+}
+
+/// Every project but the orchestrators' own folders, by name.
+pub fn work_projects<'a>(projects: &'a [Project], worktrees: &[Worktree], agents: &[Agent]) -> Vec<&'a Project> {
+    let mut all: Vec<&Project> = projects.iter().filter(|p| !orchestrator_folder(p, worktrees, agents)).collect();
+    all.sort_by_key(|p| p.name.to_lowercase());
+    all
 }
 
 /// A project that is an orchestrator's folder: a group's or task's, or
@@ -626,7 +631,7 @@ pub fn find_orchestrator<'a>(
 // -- workers --
 
 /// Session and group ids name files: nothing but ULID-ish characters.
-fn safe(id: &str) -> bool {
+pub(crate) fn safe(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 

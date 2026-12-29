@@ -393,8 +393,9 @@ impl Peers {
         ours: impl Fn(&str) -> bool,
     ) -> Result<Option<String>, (StatusCode, String)> {
         let first = path.trim_start_matches('/').split('/').next().unwrap_or_default();
-        // Linking and unlinking are this machine's business.
-        if first == "machines" {
+        // Linking and unlinking are this machine's business, and so are the
+        // workers other machines have here.
+        if matches!(first, "machines" | "workers") {
             return Ok(None);
         }
         if let Some(id) = machine_param(query) {

@@ -21,7 +21,7 @@ use std::time::Duration;
 pub(crate) const WORKTREE_TIMEOUT: Duration = Duration::from_secs(90);
 pub(crate) const SPAWN_TIMEOUT: Duration = Duration::from_secs(30);
 /// A composed first prompt crosses argv twice; nebula caps it here too.
-const MAX_PROMPT_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_PROMPT_BYTES: usize = 16 * 1024;
 
 /// The parts of nebula's settings a launch needs.
 #[derive(Default, Deserialize)]
