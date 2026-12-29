@@ -611,6 +611,12 @@ async fn serve(args: ServeArgs) -> Result<()> {
         discovery,
     };
     state.peers.start();
+    tokio::spawn(nebula_remote::relay::run(
+        state.hub.clone(),
+        state.peers.clone(),
+        state.notifier.clone(),
+        state.auth.clone(),
+    ));
     let tailnet_url = state.tailnet_url.clone();
     let app = api::router(state, args.web_dir);
     let tls = RustlsConfig::from_pem_file(&certs.cert, &certs.key).await?;

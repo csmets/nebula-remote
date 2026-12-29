@@ -25,6 +25,7 @@ pub mod peers;
 pub mod prefs;
 pub mod presence;
 pub mod prs;
+pub mod relay;
 pub mod rules;
 pub mod screen;
 pub mod shells;

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useLocation } from "react-router";
 import { api, apiPath, errorText, type Machine, type Me, type Nearby, type PairingCode } from "../api";
-import { field } from "../components/form";
+import { field, Switch } from "../components/form";
 import { Button, Card } from "../components/ui";
 import { MachineIcon } from "../map/District";
 import { useLive } from "../tree";
@@ -324,6 +324,15 @@ function MachineRow({ machine: m }: { machine: Machine }) {
     }
   };
 
+  const relay = async (on: boolean) => {
+    setError(null);
+    try {
+      await api(apiPath`/api/machines/${m.id}/relay`, { body: { on } });
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
   const status = !m.online ? (m.error ?? "Can't be reached") : m.connected ? "Connected" : "Reached, but nebula isn't running there";
   return (
     <div className="py-3">
@@ -365,6 +374,19 @@ function MachineRow({ machine: m }: { machine: Machine }) {
       <p className="mt-1 text-xs text-muted">
         Fingerprint <span className="font-mono">{m.fingerprint}</span>
       </p>
+      <div className="mt-3 flex items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="text-sm font-medium">Send its notifications here too</div>
+          <p className="mt-0.5 text-sm text-muted">
+            To every phone and browser that gets this machine's. One that's paired with {m.name} as well would get them twice: turn
+            notifications off on one of the two.
+          </p>
+          {m.online && !m.can_relay && (
+            <p className="mt-1 text-sm text-amber">Needs a newer nebula-remote on {m.name}: update it there first.</p>
+          )}
+        </div>
+        <Switch label={`Send ${m.name}'s notifications here too`} checked={m.relay} onChange={relay} />
+      </div>
       {error && <p className="mt-1.5 text-sm text-red">{error}</p>}
     </div>
   );

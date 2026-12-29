@@ -11,6 +11,7 @@ use crate::notify::{worth_notifying, Notifier, Payload};
 use crate::overlaps::{self, BaseMoved, Overlap, Scan};
 use crate::prefs::{Prefs, PrefsStore};
 use crate::presence::{Desk, Presence};
+use crate::relay::Notice;
 use crate::screen::{self, Dialog};
 use crate::transcript::{Item, Transcripts};
 use crate::voice::Speaker;
@@ -69,6 +70,19 @@ impl Tree {
         (self.projects.values().collect(), self.worktrees.values().collect(), self.agents.values().collect())
     }
 
+    /// Whether what a session notified about still stands: it's still
+    /// waiting, or its finish is still unread.
+    fn still_news(&self, id: &AgentId, waiting: bool) -> bool {
+        let Some(agent) = self.agents.get(id).filter(|a| !a.archived) else {
+            return false;
+        };
+        if waiting {
+            agent.status == AgentStatus::NeedsFeedback || self.blocked.contains(id)
+        } else {
+            agent.status == AgentStatus::Finished && agent.unseen
+        }
+    }
+
     /// Drops a worktree and the sessions and shells that lived in it.
     fn remove_worktree(&mut self, id: &WorktreeId) {
         self.worktrees.remove(id);
@@ -104,6 +118,9 @@ pub struct Hub {
     prefs: PrefsStore,
     presence: Arc<Presence>,
     held: Mutex<HashMap<AgentId, Held>>,
+    /// Each session's last notification, for machines linked to this one to
+    /// send on while it still stands.
+    notices: Mutex<HashMap<AgentId, Notice>>,
     speaker: Arc<Speaker>,
     /// The orchestrator answer read aloud last, so it's never read twice.
     last_reply: Mutex<Option<String>>,
@@ -150,6 +167,7 @@ impl Hub {
             prefs: PrefsStore::load(),
             presence,
             held: Mutex::new(HashMap::new()),
+            notices: Mutex::new(HashMap::new()),
             speaker,
             last_reply: Mutex::new(None),
             groups,
@@ -705,15 +723,31 @@ impl Hub {
     }
 
     fn still_news(&self, id: &AgentId, waiting: bool) -> bool {
-        let tree = self.tree.read();
-        let Some(agent) = tree.agents.get(id).filter(|a| !a.archived) else {
-            return false;
+        self.tree.read().still_news(id, waiting)
+    }
+
+    /// Keeps a session's notification for the machines linked to this one.
+    fn keep_notice(&self, id: &AgentId, waiting: bool, payload: &Payload) {
+        let mut notices = self.notices.lock();
+        // Never the same time twice, or the second would pass for the first.
+        let last = notices.values().map(|n| n.at).max().unwrap_or(0);
+        let notice = Notice {
+            agent: id.to_string(),
+            at: now_ms().max(last + 1),
+            waiting,
+            title: payload.title.clone(),
+            body: payload.body.clone(),
         };
-        if waiting {
-            agent.status == AgentStatus::NeedsFeedback || tree.blocked.contains(id)
-        } else {
-            agent.status == AgentStatus::Finished && agent.unseen
-        }
+        notices.insert(id.clone(), notice);
+        drop(notices);
+        self.bump();
+    }
+
+    /// The notifications sent that still stand; the rest are forgotten.
+    fn standing_notices(&self, tree: &Tree) -> Vec<Notice> {
+        let mut notices = self.notices.lock();
+        notices.retain(|id, n| tree.still_news(id, n.waiting));
+        notices.values().cloned().collect()
     }
 
     /// Pushes "Needs you" (`waiting`) or "Done" for a session, with
@@ -751,6 +785,7 @@ impl Hub {
             tag: id.to_string(),
             urgent: waiting,
         };
+        self.keep_notice(id, waiting, &payload);
         tracing::info!(agent = %id, waiting, "notifying");
         let paired: Vec<String> = self.auth.devices().into_iter().map(|d| d.id).collect();
         self.notifier.send(&payload, &paired, None).await;
@@ -1126,7 +1161,8 @@ impl Hub {
             })
             .collect();
         let (overlaps, base_moved) = self.overlap_view(&tree);
-        View { connected: tree.connected, projects, worktrees, agents, terminals, archived, groups, overlaps, base_moved }
+        let notices = self.standing_notices(&tree);
+        View { connected: tree.connected, projects, worktrees, agents, terminals, archived, groups, overlaps, base_moved, notices }
     }
 }
 
@@ -1146,6 +1182,9 @@ pub struct View {
     overlaps: Vec<Overlap>,
     /// Branches whose base changed some of their files since they left it.
     base_moved: Vec<BaseMoved>,
+    /// Notifications sent that still stand: for a machine linked to this
+    /// one, never for a page.
+    notices: Vec<Notice>,
 }
 
 #[derive(Serialize)]

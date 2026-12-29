@@ -85,7 +85,7 @@ The server can drive agents that run shell commands, so:
 | Rules | A project's rules, held to by every Claude session in it through hooks, with each session's report on its card | ✅ — see Rules findings |
 | Machines 1 | Link another machine's nebula-remote by address and pairing code: its sessions on this map, everything done to them forwarded there, terminals too | ✅ — see Machines findings |
 | Machines 2 | Find machines on the LAN (mDNS) and the tailnet, instead of typing an address; a pairing code from the page | ✅ — see Machines findings |
-| Machines 3 | One phone pairing for every machine (relay a linked machine's notifications); orchestrators starting workers on another machine | Not started |
+| Machines 3 | One phone pairing for every machine (relay a linked machine's notifications); orchestrators starting workers on another machine | Notifications ✅ — see Machines findings; workers not started |
 | Next? | Voice replies (phone mic → text), read-aloud of answers | Not started |
 
 ## Phase 0 findings
@@ -493,10 +493,40 @@ Chromium.
 - **A revoked device's event stream ends.** It used to run on until it
   reconnected, for phones too: the device was only checked when it opened.
   It's now checked at every change and every 30 s.
-- **Per machine, still.** Notifications come from each machine's own
-  server, so a phone paired only here hears nothing from a linked machine.
-  Tidy and Decisions show this machine's only, and "open in the editor"
-  opens it on the machine the worktree is on.
+- **Per machine, still.** Tidy and Decisions show this machine's only, and
+  "open in the editor" opens it on the machine the worktree is on.
+  Notifications are each machine's own unless they're sent on (below).
+
+### One phone for every machine (Machines 3, first part)
+
+Verified the same way, with a push endpoint that decrypts what it's sent
+standing in for each machine's phone, and sessions finishing and asking
+through nebula's own hooks: nothing sent until it's turned on, nor for what
+already stood then; a finish and a question sent on; this server restarted,
+and stopped while a session finished; at the PC, one read meanwhile and one
+not; turned off again; and a linked machine running the version before.
+
+- **A list of what stands, not a message each.** The tree a linked machine
+  streams (`/api/events?local=1`) gained `notices`: each session's last
+  notification, for as long as the session still waits or its finish is
+  unread. The stream sends the whole tree on reconnecting, so news from a gap
+  arrives by itself, and what was dealt with meanwhile isn't on the list.
+  Pages don't get it.
+- **Its rules, then this one's.** A notice is listed only once that machine
+  sent it, so its muted projects and your being at its desk have been
+  applied. Here it waits while you're at this PC, like any other.
+- **Once.** The time of each session's last notice sent is kept in
+  `relayed.json`, and written before the push: a crash in between loses one
+  instead of repeating it. Times are only checked for being the same, never
+  compared with this machine's clock.
+- **It says what, never where.** A linked machine picks the words: clipped,
+  one line for the title, control characters and the ones that reverse text
+  removed, its name added here. The address a tap opens is built here from the
+  session's id, which must be a plain one in that machine's own tree. At most
+  20 a minute are sent for one machine.
+- **No new access.** The stream was already followed, and turning this on
+  lets neither machine do anything on the other. The "while you were away"
+  summary isn't sent on.
 
 ### Finding machines (Machines 2)
 
