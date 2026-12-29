@@ -43,15 +43,23 @@ struct Pairing {
 pub struct Auth {
     devices_path: PathBuf,
     pairing_path: PathBuf,
+    /// Which devices are other machines' servers: an empty file each, named
+    /// for the device. Apart from `devices.json`, so noting one can't race a
+    /// `nebula-remote revoke` and bring a revoked device back.
+    machines_dir: PathBuf,
     cache: Mutex<(Option<SystemTime>, Vec<Device>)>,
 }
 
 impl Auth {
     pub fn new() -> Self {
-        let dir = data_dir();
+        Self::in_dir(data_dir())
+    }
+
+    fn in_dir(dir: PathBuf) -> Self {
         Self {
             devices_path: dir.join("devices.json"),
             pairing_path: dir.join("pairing.json"),
+            machines_dir: dir.join("linked-devices"),
             cache: Mutex::new((None, Vec::new())),
         }
     }
@@ -79,6 +87,22 @@ impl Auth {
     pub fn device_for_token(&self, token: &str) -> Option<Device> {
         let hash = sha256_hex(token.as_bytes());
         self.devices().into_iter().find(|d| d.token_hash == hash)
+    }
+
+    /// Notes that a device is another machine's server, not a phone or a
+    /// browser. It stays one until it's unpaired.
+    pub fn mark_machine(&self, device: &Device) -> Result<()> {
+        let _one_at_a_time = self.cache.lock();
+        if self.is_machine(&device.id) {
+            return Ok(());
+        }
+        write_private(&self.machines_dir.join(&device.id), b"")
+    }
+
+    /// Whether a device is another machine's server. When that can't be
+    /// read, it is: a machine may do less.
+    pub fn is_machine(&self, device_id: &str) -> bool {
+        self.machines_dir.join(device_id).try_exists().unwrap_or(true)
     }
 
     /// Starts a pairing window and returns its code, shaped `XXXX-XXXX`.
@@ -170,6 +194,7 @@ impl Auth {
         };
         let device = devices.remove(i);
         self.save(&devices)?;
+        let _ = std::fs::remove_file(self.machines_dir.join(&device.id));
         Ok(device)
     }
 }
@@ -201,4 +226,38 @@ pub fn ca_der(pem: &[u8]) -> Option<Vec<u8>> {
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn auth(name: &str) -> Auth {
+        let dir = std::env::temp_dir().join(format!("nebula-remote-auth-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Auth::in_dir(dir)
+    }
+
+    fn paired(auth: &Auth, name: &str) -> Device {
+        let code = auth.new_pairing_code(None, None).unwrap();
+        auth.pair(&code, name).unwrap().0
+    }
+
+    #[test]
+    fn a_machine_is_one_until_its_unpaired() {
+        let auth = auth("machine");
+        let phone = paired(&auth, "Phone");
+        let desktop = paired(&auth, "desktop (linked)");
+        assert!(!auth.is_machine(&desktop.id));
+
+        auth.mark_machine(&desktop).unwrap();
+        auth.mark_machine(&desktop).unwrap();
+        assert!(auth.is_machine(&desktop.id));
+        assert!(!auth.is_machine(&phone.id));
+
+        auth.revoke(&desktop.id).unwrap();
+        assert!(!auth.is_machine(&desktop.id));
+        assert_eq!(auth.devices().len(), 1);
+        let _ = std::fs::remove_dir_all(auth.machines_dir.parent().unwrap());
+    }
 }

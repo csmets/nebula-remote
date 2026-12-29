@@ -434,7 +434,8 @@ Not listed? **Not listed? Type its address** takes `192.168.1.50`,
 Its projects get a tab with its name on the map. While it can't be reached
 they're faded, as they last were. The link is one of that machine's
 `nebula-remote devices`. **Unlink…** in Settings ends it from this side,
-`nebula-remote revoke` from the other.
+`nebula-remote revoke` from the other. A link can't be used to ask that
+machine for a pairing code: those are made from its own page or terminal.
 
 The code's last group is made from that machine's certificate authority.
 Before the code leaves this machine, it checks the CA of whatever answered

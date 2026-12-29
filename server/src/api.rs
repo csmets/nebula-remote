@@ -52,12 +52,16 @@ pub struct AppState {
 }
 
 pub fn router(state: AppState, web_dir: PathBuf) -> Router {
+    // What lets another device in: for people's devices only.
+    let codes = Router::new()
+        .route("/pair/code", post(pairing_code))
+        .route("/handoff", post(handoff))
+        .route_layer(middleware::from_fn_with_state(state.clone(), refuse_machines));
     let private = Router::new()
         .route("/me", get(me))
         .route("/me/unpair", post(unpair_me))
         .route("/machines", post(link_machine))
         .route("/machines/nearby", get(nearby_machines))
-        .route("/pair/code", post(pairing_code))
         .route("/machines/{id}/unlink", post(unlink_machine))
         .route("/state", get(tree))
         .route("/events", get(events))
@@ -129,10 +133,10 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/groups/{id}/workers", post(group_worker))
         .route("/groups/{id}/delete", post(delete_group))
         .route("/prefs", get(get_prefs).post(set_prefs))
-        .route("/handoff", post(handoff))
         .route("/push/subscribe", post(subscribe))
         .route("/push/unsubscribe", post(unsubscribe))
         .route("/push/test", post(test_push))
+        .merge(codes)
         .merge(crate::outcome::routes())
         .merge(crate::tidy::routes())
         .merge(crate::decisions::routes())
@@ -163,11 +167,28 @@ async fn require_device(State(state): State<AppState>, mut req: Request, next: N
     let device = cookie(req.headers(), COOKIE).and_then(|token| state.auth.device_for_token(&token));
     match device {
         Some(device) => {
+            // Only another machine's server sends this, on all it sends:
+            // its event stream is open whenever it's linked and running.
+            if req.headers().contains_key(crate::peers::FORWARDED) {
+                if let Err(e) = state.auth.mark_machine(&device) {
+                    tracing::warn!(device = %device.id, error = %e, "couldn't note that a device is a linked machine");
+                }
+            }
             req.extensions_mut().insert(device);
             next.run(req).await
         }
         None => (StatusCode::UNAUTHORIZED, "not paired").into_response(),
     }
+}
+
+/// Refuses a linked machine's server. A pairing code made with its token
+/// would pair a device that outlives the link.
+async fn refuse_machines(State(state): State<AppState>, Extension(device): Extension<Device>, req: Request, next: Next) -> Response {
+    if req.headers().contains_key(crate::peers::FORWARDED) || state.auth.is_machine(&device.id) {
+        tracing::warn!(device = %device.id, name = %device.name, "refused a linked machine a pairing code");
+        return (StatusCode::FORBIDDEN, "a linked machine can't make pairing codes here: make one on this machine").into_response();
+    }
+    next.run(req).await
 }
 
 /// The request is about a linked machine's session, worktree, project or
