@@ -546,8 +546,9 @@ async fn main() -> Result<()> {
                     (None, true) => println!("The rules' hooks are in {}", status.settings),
                     (None, false) => println!("The rules' hooks aren't in {} (`nebula-remote rules install`)", status.settings),
                 }
-                for (project, r) in rules::all() {
-                    println!("{project} ({}): {} rule{} on", r.root.display(), r.active().len(), if r.active().len() == 1 { "" } else { "s" });
+                for held in rules::all() {
+                    let n = held.active.len();
+                    println!("{} ({}): {n} rule{} on", held.project, held.root.display(), if n == 1 { "" } else { "s" });
                 }
                 Ok(())
             }

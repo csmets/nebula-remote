@@ -383,7 +383,7 @@ export interface Notes {
 
 /** Something every change to a project must meet, checked by its agents. */
 export interface Rule {
-  /** `r1`, `r2`…: what an agent's report names it by. */
+  /** `r1`, `r2`…, or `sr1`… for a shared one: what an agent's report names it by. */
   id: string;
   /** Plain text, as typed. */
   text: string;
@@ -402,9 +402,22 @@ export interface RuleHooks {
   error: string | null;
 }
 
-export interface Rules {
-  /** In the order they were added. */
+/** Rules written once and held to in every project that uses the set. */
+export interface SharedRules {
+  id: string;
+  name: string;
   rules: Rule[];
+  /** The projects that use it, by id: some may be gone from nebula. */
+  projects: string[];
+}
+
+export interface Rules {
+  /** Its own, in the order they were added. */
+  rules: Rule[];
+  /** The shared sets it uses, by id; none: left out. */
+  sets?: string[];
+  /** Every shared set on its machine; an older nebula-remote has none. */
+  shared?: SharedRules[];
   version: number;
   hooks: RuleHooks;
 }

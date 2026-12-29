@@ -537,7 +537,8 @@ impl Peers {
             return Ok(Some(id));
         }
         let route = matched.map(|m| m.strip_prefix("/api").unwrap_or(m)).unwrap_or_default();
-        let takes_id = route.trim_start_matches('/').split('/').nth(1).is_some_and(|s| s.starts_with('{'));
+        // A shared rule set isn't in any tree, so no machine can say it has it.
+        let takes_id = first != "rule-sets" && route.trim_start_matches('/').split('/').nth(1).is_some_and(|s| s.starts_with('{'));
         let id = path.trim_start_matches('/').split('/').nth(1).unwrap_or_default();
         Ok(if !takes_id || id.is_empty() || ours(id) { None } else { self.owner(id) })
     }

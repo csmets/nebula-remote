@@ -439,6 +439,13 @@ hand for the paths an agent rarely takes.
 - **The agent runs the binary the hook ran.** By name when that's the
   `~/.local/bin` link, so `Bash(nebula-remote rules report:*)` allows it;
   else by its path (a build being tried out), allowed by path too.
+- **Shared sets are named by the project, not the other way round.** A
+  project's rules file lists the ids of the sets it uses. A hook finds a
+  session's project by the root in that file, so a project with only shared
+  rules needs one anyway. The sets are in `rules/shared/sets.json`, a folder
+  down so it isn't read as a project's.
+- **Shared rules are `sr1`, not `s1`.** A report's line that starts with a
+  rule's id is that rule's answer, and a note that wraps can start with "S3".
 
 ## Machines findings
 

@@ -175,7 +175,7 @@ async fn start(input: &Input) -> Result<Option<String>> {
     let out = serde_json::json!({
         "hookSpecificOutput": {
             "hookEventName": "SessionStart",
-            "additionalContext": reminder(&place.rules.active()),
+            "additionalContext": reminder(&place.active.iter().collect::<Vec<_>>()),
         }
     });
     Ok(Some(out.to_string()))
@@ -213,7 +213,7 @@ async fn stop(input: &Input) -> Result<Option<String>> {
             return Ok(None);
         }
     };
-    let active = place.rules.active();
+    let active: Vec<&Rule> = place.active.iter().collect();
     let decision = decide(&session, &active, &code);
     let (out, how) = match decision {
         Decision::Allow(how) => (None, how),
@@ -364,7 +364,8 @@ pub async fn report_cli(session_id: &str, lines: &[String]) -> Result<()> {
         }
     };
     let rules = super::load(&session.project)?;
-    let active = rules.active();
+    let on = super::active_in(&super::dir(), &rules);
+    let active: Vec<&Rule> = on.iter().collect();
     if active.is_empty() {
         println!("This project has no rules on now: there's nothing to report.");
         return Ok(());
@@ -454,14 +455,17 @@ fn parse(text: &str, active: &[&Rule]) -> std::result::Result<Vec<Checked>, Vec<
 }
 
 /// `r1 pass: note`, `r1: na - note`, `R2 not met — note` → (id, verdict, note).
-/// None when the line doesn't start with a rule's id.
+/// A shared rule's id is `sr1`. None when the line doesn't start with a rule's id.
 fn split_line(line: &str) -> Option<(String, std::result::Result<Verdict, String>, String)> {
-    let digits = line.strip_prefix(['r', 'R'])?;
+    let (kind, digits) = match line.get(..2) {
+        Some(sr) if sr.eq_ignore_ascii_case("sr") => ("sr", &line[2..]),
+        _ => ("r", line.strip_prefix(['r', 'R'])?),
+    };
     let len = digits.chars().take_while(char::is_ascii_digit).count();
     if len == 0 {
         return None;
     }
-    let id = format!("r{}", &digits[..len]);
+    let id = format!("{kind}{}", &digits[..len]);
     let rest = digits[len..].trim_start_matches(['.', ':', ')', ']']).trim();
     if !digits[len..].is_empty() && !digits[len..].starts_with(['.', ':', ')', ']', ' ', '\t']) {
         return None; // "r2d2", not a rule
@@ -506,15 +510,21 @@ pub async fn show_cli(json: bool) -> Result<()> {
     let place = locate(&cwd).await;
     if json {
         let rules = place.as_ref().map(|p| &p.rules.rules);
-        println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "project": place.as_ref().map(|p| &p.project), "rules": rules }))?);
+        let shared = place.as_ref().map(|p| super::shared::used_by(&p.rules));
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "project": place.as_ref().map(|p| &p.project), "rules": rules, "shared": shared }))?);
         return Ok(());
     }
     match place {
         None => println!("No rules here: none of nebula-remote's projects with rules holds this folder."),
         Some(place) => {
-            for rule in &place.rules.rules {
+            let show = |rule: &Rule| {
                 let off = if rule.enabled { "" } else { " (off)" };
                 println!("{}{off}. {}", rule.id, one_line(&rule.text));
+            };
+            place.rules.rules.iter().for_each(show);
+            for set in super::shared::used_by(&place.rules) {
+                println!("\nShared: {}", set.name);
+                set.rules.iter().for_each(show);
             }
         }
     }
@@ -526,6 +536,8 @@ pub async fn show_cli(json: bool) -> Result<()> {
 struct Place {
     project: String,
     rules: Rules,
+    /// The ones that are on, shared ones too.
+    active: Vec<Rule>,
     /// The worktree's top folder.
     top: PathBuf,
 }
@@ -558,10 +570,11 @@ async fn locate_in(dir: &Path, cwd: &Path) -> Option<Place> {
         .find(|(_, r)| same(&r.root, &top))
         .or_else(|| projects.iter().find(|(_, r)| same(&r.root, &repo)))
         .cloned()?;
-    if rules.active().is_empty() {
+    let active = super::active_in(dir, &rules);
+    if active.is_empty() {
         return None;
     }
-    Some(Place { project, rules, top })
+    Some(Place { project, rules, active, top })
 }
 
 /// The worktree's content as a git tree id: its working files, untracked
@@ -753,6 +766,17 @@ mod tests {
     }
 
     #[test]
+    fn shared_rules_are_answered_by_their_own_ids() {
+        let rules = [rule("r1", "own"), rule("sr1", "shared")];
+        let active: Vec<&Rule> = rules.iter().collect();
+        let results = parse("r1 pass: uploads go to\nS3 through the queue\nSR1: fail - no time", &active).unwrap();
+        assert_eq!(results[0].note, "uploads go to\nS3 through the queue");
+        assert_eq!((results[1].id.as_str(), results[1].verdict), ("sr1", Verdict::Fail));
+        assert_eq!(parse("r1 pass: ok", &active).unwrap_err(), ["sr1 isn't answered"]);
+        assert!(parse("é", &active).is_err());
+    }
+
+    #[test]
     fn an_incomplete_or_muddled_report_is_refused() {
         let rules = [rule("r1", "scale"), rule("r2", "deps")];
         let active: Vec<&Rule> = rules.iter().collect();
@@ -802,7 +826,7 @@ mod tests {
 
         let rules_at = |dir: PathBuf| {
             let data = data.clone();
-            async move { locate_in(&data, &dir).await.map(|p| (p.project, p.rules.active().iter().map(|r| r.text.clone()).collect::<Vec<_>>())) }
+            async move { locate_in(&data, &dir).await.map(|p| (p.project, p.active.iter().map(|r| r.text.clone()).collect::<Vec<_>>())) }
         };
         assert_eq!(rules_at(a.clone()).await, Some(("pApi".into(), vec!["Account for thousands of users.".into()])));
         assert_eq!(rules_at(a.join("vendor")).await.unwrap().0, "pApi", "a folder inside the project");
@@ -815,6 +839,13 @@ mod tests {
         // A project whose rules are all off gets none, not another's.
         super::super::edit_in(&data, "pOwn", &base.join("api-as-project"), "r1", super::super::Edit { enabled: Some(false), ..Default::default() }).unwrap();
         assert_eq!(rules_at(base.join("api-as-project")).await, None);
+
+        // A project with only a shared rule is held to it, worktrees too.
+        let set = super::super::shared::Set { id: "s1".into(), name: "Web".into(), rules: vec![rule("sr1", "Shared.")] };
+        super::super::write_private(&data.join("shared/sets.json"), &serde_json::to_vec(&serde_json::json!({ "sets": [set] })).unwrap()).unwrap();
+        super::super::modify_in(&data, "pSolo", &solo, |r| Ok(r.sets.push("s1".into()))).unwrap();
+        assert_eq!(rules_at(solo.clone()).await, Some(("pSolo".into(), vec!["Shared.".into()])));
+        assert_eq!(rules_at(b.clone()).await.unwrap().1, ["Every page works on a phone."], "and no other project is");
         std::fs::remove_dir_all(base).unwrap();
     }
 

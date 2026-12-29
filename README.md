@@ -187,6 +187,14 @@ the rest under **Details**. A finish notification says "1 rule not met" or
 "rules not checked". Switch a rule off to keep it without holding agents to
 it.
 
+**Shared rules** are for what several projects must meet. Under **Shared
+rules** on the same tab, make a set ("Production web apps"), add rules to it,
+and tap **Use here** in each other project that should meet them. A set is
+kept once, so a change to it reaches every project that uses it. Its rules are
+numbered `sr1`, `sr2`… in an agent's report, beside the project's own `r1`,
+`r2`…. A project can have 40 rules, shared ones counted. Sets are kept per
+machine: a [linked machine](#machines)'s projects use that machine's sets.
+
 The hooks are in Claude Code's user settings (`~/.claude/settings.json`),
 put there when a project gets its first rule, beside whatever else is
 there. In a project without rules they stop at once. They run the
@@ -198,7 +206,7 @@ sessions aren't held to the rules.
 
 | | |
 |---|---|
-| `nebula-remote rules show` | The rules of the project you're in |
+| `nebula-remote rules show` | The rules of the project you're in, shared ones too |
 | `nebula-remote rules status` | Whether the hooks are in, and which projects have rules |
 | `nebula-remote rules install` / `uninstall` | Put the hooks in, or take them out |
 
