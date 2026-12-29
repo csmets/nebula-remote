@@ -329,7 +329,7 @@ whose sessions are whose.
 Start one from the map (**New → Task orchestrator**, or **Task
 orchestrator here…** on a project's menu). Give it a name, say what it
 should do, and if you want, pick the projects it should keep to. With none
-picked, it may work in any project. Or ask nebula's orchestrator, by typing
+picked, it may work in any project on its machine. Or ask nebula's orchestrator, by typing
 or by voice ("start an orchestrator for the login redirect in the API"). It
 runs `nebula-remote task new` and hands the task over.
 
@@ -358,11 +358,36 @@ and uses these from its own session:
 | | |
 |---|---|
 | `nebula-remote task show` | Its projects, and its workers with their status |
-| `nebula-remote task spawn --project <p> --branch <b> <work>` | Start a worker (its worktree gets the task's color) |
+| `nebula-remote task spawn --project <p> --branch <b> <work>` | Start a worker (its worktree gets the task's color); `<name>@<machine>` for one on a linked machine |
+| `nebula-remote task read <session>` / `send <session> <message>` | Read one of its workers, or send it a follow-up, on any machine |
 | `nebula-remote task adopt <session>` / `release <session>` | Coordinate a session started by hand, or stop |
 
 nebula's orchestrator uses `nebula-remote task new --name <name> [--project
 <p>]... [--color <c>] <task>` and `nebula-remote task list`.
+
+### One task on several machines
+
+A task orchestrator can lead workers on this PC and on a
+[linked machine](#machines) at once: the API here, the iOS app on the
+MacBook.
+
+1. On the other machine, open **Settings → Machines → Linked to this one**
+   and turn on the projects this one's orchestrators may work in.
+2. Here, start a task orchestrator and pick projects from both. A project
+   that isn't turned on says so. (All of them on one other machine? Then the
+   orchestrator runs there, as before.)
+
+It runs here. Its worker on the other machine runs there, on a new branch
+that must be named, with that machine's own Claude. The task's panel lists
+every worker with the machine it's on, and the orchestrator hears from all of
+them the same way. What a worker did while this machine was off arrives when
+it's back. When the other machine can't be reached, the orchestrator is told
+so if it asks, and its workers there show as they last were.
+
+It can't read the other machine's checkouts, and [overlaps](#overlaps) aren't
+compared across machines. Two workers in the same repo on two machines share
+commits only by pushing. Groups still keep to one machine. Both machines need
+a nebula-remote that has this.
 
 ## Overlaps
 
@@ -462,8 +487,7 @@ Machines → Linked to this one**, each machine that was linked to this one has
 a list of this one's projects. Its orchestrators may start workers only in the
 ones you turn on, and none are on to begin with. It's set on the machine that
 does the work, not from the other one's page. From a terminal here it's
-`nebula-remote machines allow` and `deny`. Nothing asks for a worker yet:
-orchestrators that work across machines come next.
+`nebula-remote machines allow` and `deny`.
 
 A worker started that way gets a branch of its own that didn't exist before,
 and this machine's default harness and model. The other machine can read it,
@@ -471,7 +495,11 @@ send it messages and let go of it, not answer its questions or permission
 prompts, and can't do any of that to a session it didn't start. It gets no new
 worker while four of its own are going, or after twenty in an hour. This
 limits its orchestrators, not the link: whoever can use that machine can still
-open this one's sessions and terminals from its page.
+open this one's sessions and terminals from its page. The session says which
+task and machine it's for, and **Take it back** on its menu ends that.
+
+To use it from the other side, see [one task on several
+machines](#one-task-on-several-machines).
 
 Link them both ways if you'd like to be able to open either one. On the
 desktop the firewall rule in [Setup](#setup) already lets the Mac in. On the

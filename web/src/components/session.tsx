@@ -20,6 +20,7 @@ export function SessionTitle({ agent }: { agent: Agent }) {
       <div className="truncate text-xs text-muted">
         {project}
         {!isMain && <span className="font-mono"> · {branch}</span>}
+        {agent.led_by && ` · for ${agent.led_by.task} on ${agent.led_by.machine}`}
         {issue !== null && projectId && (
           <>
             {" · "}
@@ -71,7 +72,7 @@ export function SessionMenu({ agent }: { agent: Agent }) {
     return () => document.removeEventListener("pointerdown", close);
   }, [open]);
 
-  const act = (path: "keys" | "restart" | "archive", confirmText?: string, body?: unknown, after?: () => void) => async () => {
+  const act = (path: "keys" | "restart" | "archive" | "take-back", confirmText?: string, body?: unknown, after?: () => void) => async () => {
     if (confirmText && !confirm(confirmText)) return;
     setOpen(false);
     setError(null);
@@ -99,6 +100,12 @@ export function SessionMenu({ agent }: { agent: Agent }) {
             <button className={item} onClick={act("keys", undefined, { data: "\u001b" })}>
               Interrupt
               <div className="text-xs text-muted">Stops the current turn (Esc)</div>
+            </button>
+          )}
+          {agent.led_by && (
+            <button className={item} onClick={act("take-back")}>
+              Take it back from {agent.led_by.machine}
+              <div className="text-xs text-muted">Its orchestrator can't read or message it any more</div>
             </button>
           )}
           <button className={item} onClick={act("restart", `Restart “${agent.name}”? Its CLI is killed and resumed.`)}>

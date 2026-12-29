@@ -77,15 +77,16 @@ export function NewSessionForm({
   // A task kept to some projects starts sessions in those alone, and any
   // task on its own machine: its orchestrator runs there.
   const keepTo = task?.projects.join(" ") ?? "";
+  const keeps = Boolean(task && (task.projects.length > 0 || task.remote?.length));
   const taskMachine = task ? (task.machine ?? "") : null;
   const projects = useMemo(
     () =>
       tree
         ? projectsByActivity(tree).filter(
-            (p) => (!keepTo || keepTo.split(" ").includes(p.id)) && (taskMachine === null || (p.machine ?? "") === taskMachine),
+            (p) => (!keeps || keepTo.split(" ").includes(p.id)) && (taskMachine === null || (p.machine ?? "") === taskMachine),
           )
         : [],
-    [tree, keepTo, taskMachine],
+    [tree, keeps, keepTo, taskMachine],
   );
   const startIn = tree?.worktrees.find((w) => w.id === initialWorktree);
   const [projectId, setProjectId] = useState(initialProject ?? startIn?.project_id ?? "");
@@ -164,7 +165,10 @@ export function NewSessionForm({
   return (
     <>
       <form onSubmit={submit} className="space-y-5">
-        {tree && projects.length === 0 && (
+        {tree && projects.length === 0 && task && (
+          <p className="text-sm text-muted">This task's projects are on another machine: its orchestrator starts its workers there.</p>
+        )}
+        {tree && projects.length === 0 && !task && (
           <p className="text-sm text-muted">
             No projects yet. {addProject("Add one")}.
           </p>

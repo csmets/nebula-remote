@@ -29,6 +29,8 @@ use crate::config::{data_dir, now_ms, write_private};
 use crate::daemon;
 use crate::launch::{self, created, WORKTREE_TIMEOUT};
 use crate::orchestrator;
+use crate::peers::Peers;
+use crate::remote;
 use crate::screen::Conflict;
 use crate::transcript::clip;
 use anyhow::{bail, Context, Result};
@@ -79,6 +81,19 @@ pub struct Group {
     /// put it: its orchestrator's first prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
+    /// A task's projects on machines linked to this one, picked by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote: Vec<Remote>,
+}
+
+/// A project on a linked machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Remote {
+    /// The link's id here.
+    pub machine: String,
+    pub project: String,
+    /// The project's name when it was picked.
+    pub name: String,
 }
 
 impl Group {
@@ -86,9 +101,15 @@ impl Group {
         self.kind == Kind::Task
     }
 
-    /// The projects it keeps to, or None for any project.
+    /// A task that was kept to no projects: any on this machine. Another
+    /// machine's are only ever ones that were picked.
+    pub fn any_project(&self) -> bool {
+        self.is_task() && self.projects.is_empty() && self.remote.is_empty()
+    }
+
+    /// This machine's projects it keeps to, or None for any.
     pub fn scope(&self) -> Option<HashSet<&str>> {
-        (!self.projects.is_empty()).then(|| self.projects.iter().map(String::as_str).collect())
+        (!self.projects.is_empty() || !self.remote.is_empty()).then(|| self.projects.iter().map(String::as_str).collect())
     }
 
     /// "group" or "task", for messages.
@@ -233,6 +254,7 @@ impl GroupStore {
             created_at: now_ms(),
             color: None,
             brief: None,
+            remote: Vec::new(),
         };
         groups.push(group.clone());
         save(&groups)?;
@@ -240,16 +262,17 @@ impl GroupStore {
     }
 
     /// A task orchestrator (not yet started): see [`new_task`].
-    pub fn create_task(&self, name: &str, projects: Vec<String>, color: Option<&str>, brief: Option<&str>) -> Result<Group> {
+    pub fn create_task(&self, name: &str, projects: Vec<String>, remote: Vec<Remote>, color: Option<&str>, brief: Option<&str>) -> Result<Group> {
         let mut groups = self.groups.write();
         let taken: HashSet<String> = groups.iter().filter_map(|g| g.color.clone()).collect();
-        let task = new_task(name, projects, color, brief, &taken)?;
+        let task = new_task(name, projects, remote, color, brief, &taken)?;
         groups.push(task.clone());
         Ok(task)
     }
 
-    /// Renames the group, or sets its projects.
-    pub fn edit(&self, id: &str, name: Option<&str>, projects: Option<Vec<String>>) -> Result<Group> {
+    /// Renames the group, or sets its projects (a task's on other machines
+    /// apart).
+    pub fn edit(&self, id: &str, name: Option<&str>, projects: Option<Vec<String>>, remote: Option<Vec<Remote>>) -> Result<Group> {
         let mut groups = self.groups.write();
         let name = name.map(clean_name).transpose()?;
         let projects = projects.map(|p| members(&groups, Some(id), p)).transpose()?;
@@ -259,6 +282,9 @@ impl GroupStore {
         }
         if let Some(projects) = projects {
             group.projects = projects;
+        }
+        if let Some(remote) = remote.filter(|_| group.is_task()) {
+            group.remote = each_once(remote);
         }
         let group = group.clone();
         if group.is_task() {
@@ -312,7 +338,7 @@ fn new_id(prefix: char) -> String {
 /// Makes a task orchestrator's file: its name, the projects it keeps to
 /// (none: any), its color (given, else one no task or worktree has yet)
 /// and its brief. `taken` is the other tasks' colors.
-pub fn new_task(name: &str, projects: Vec<String>, color: Option<&str>, brief: Option<&str>, taken: &HashSet<String>) -> Result<Group> {
+pub fn new_task(name: &str, projects: Vec<String>, remote: Vec<Remote>, color: Option<&str>, brief: Option<&str>, taken: &HashSet<String>) -> Result<Group> {
     let mut scope: Vec<String> = Vec::new();
     for p in projects {
         if !scope.contains(&p) {
@@ -333,9 +359,20 @@ pub fn new_task(name: &str, projects: Vec<String>, color: Option<&str>, brief: O
         created_at: now_ms(),
         color: Some(color),
         brief,
+        remote: each_once(remote),
     };
     save_task(&task)?;
     Ok(task)
+}
+
+fn each_once(remote: Vec<Remote>) -> Vec<Remote> {
+    let mut out: Vec<Remote> = Vec::new();
+    for r in remote {
+        if !out.iter().any(|o| o.machine == r.machine && o.project == r.project) {
+            out.push(r);
+        }
+    }
+    out
 }
 
 fn clean_name(name: &str) -> Result<String> {
@@ -387,7 +424,7 @@ pub struct Member {
 /// task that keeps to no projects, every project but an orchestrator's own
 /// folder, by name.
 pub fn resolve_members(group: &Group, projects: &[Project], worktrees: &[Worktree], agents: &[Agent]) -> Vec<Member> {
-    let picked: Vec<&Project> = if group.is_task() && group.projects.is_empty() {
+    let picked: Vec<&Project> = if group.any_project() {
         work_projects(projects, worktrees, agents)
     } else {
         group.projects.iter().filter_map(|id| projects.iter().find(|p| p.id.as_str() == id)).collect()
@@ -442,7 +479,10 @@ pub fn write_folder(group: &Group, members: &[Member]) -> Result<()> {
     let exe = own_exe();
     let (guidance, about) = match group.kind {
         Kind::Group => (CLAUDE_MD.to_string(), ("group.md", group_md(group, members, exe.as_deref()))),
-        Kind::Task => (TASK_MD.to_string(), ("task.md", task_md(group, members, exe.as_deref()))),
+        Kind::Task => {
+            let machines = if group.remote.is_empty() { Vec::new() } else { Peers::load().names() };
+            (TASK_MD.to_string(), ("task.md", task_md(group, members, &machines, exe.as_deref())))
+        }
     };
     let files = [
         (dir.join("CLAUDE.md"), guidance),
@@ -500,7 +540,7 @@ fn group_md(group: &Group, members: &[Member], exe: Option<&str>) -> String {
     out
 }
 
-fn task_md(task: &Group, members: &[Member], exe: Option<&str>) -> String {
+fn task_md(task: &Group, members: &[Member], machines: &[(String, String)], exe: Option<&str>) -> String {
     let mut out = format!(
         "# {}\n\nTask id `{}`. nebula-remote keeps this file current: it changes when the user edits the task.\n\n",
         task.name, task.id
@@ -526,13 +566,26 @@ fn task_md(task: &Group, members: &[Member], exe: Option<&str>) -> String {
         out.push('\n');
     }
     out.push_str("## Projects\n\n");
-    if task.projects.is_empty() {
+    if task.any_project() {
         out.push_str(
             "This task may work in any project. Today nebula has these (`nebula orchestrator list --json` \
              has the current list):\n\n",
         );
     } else {
         out.push_str("Keep to these projects: `task spawn` refuses any other.\n\n");
+    }
+    if !task.remote.is_empty() {
+        out.push_str("On other machines (see “Work on another machine” in your instructions):\n\n| Project | Machine | `--project` |\n|---|---|---|\n");
+        for r in &task.remote {
+            let cell = |s: &str| s.replace(['|', '`'], " ");
+            out.push_str(&format!(
+                "| {} | {} | `{}` |\n",
+                cell(&r.name),
+                cell(&remote::machine_name(machines, &r.machine)),
+                cell(&remote::project_handle(r, machines))
+            ));
+        }
+        out.push_str("\nOn this machine:\n\n");
     }
     if members.is_empty() {
         out.push_str("(none right now)\n");
@@ -638,7 +691,15 @@ pub(crate) fn safe(id: &str) -> bool {
 /// Makes `agent` one of `group`'s workers, and no other group's or task's:
 /// a worker answers to one orchestrator, the one that hears its news.
 pub fn track(group: &str, agent: &str) -> Result<()> {
-    if !safe(group) || !safe(agent) {
+    // One on a linked machine lets go of it too.
+    crate::workers::let_go(agent)?;
+    track_on(group, agent, None)
+}
+
+/// [`track`], for a worker on a linked machine: the link's id is the second
+/// line of its file.
+pub fn track_on(group: &str, agent: &str, machine: Option<&str>) -> Result<()> {
+    if !safe(group) || !safe(agent) || !machine.is_none_or(safe) {
         bail!("not a session id: {agent:?}");
     }
     if let Ok(entries) = std::fs::read_dir(data_dir().join("group-workers")) {
@@ -648,7 +709,45 @@ pub fn track(group: &str, agent: &str) -> Result<()> {
     }
     let dir = workers_dir(group);
     std::fs::create_dir_all(&dir)?;
-    std::fs::write(dir.join(agent), now_ms().to_string())?;
+    let since = now_ms().to_string();
+    std::fs::write(dir.join(agent), machine.map_or(since.clone(), |m| format!("{since}\n{m}")))?;
+    Ok(())
+}
+
+/// A task's worker on a linked machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteWorker {
+    pub session: String,
+    /// The link's id here.
+    pub machine: String,
+    /// Since when it's been one, by this machine's clock.
+    pub at: i64,
+    /// The last of its news its orchestrator was told, by the other's.
+    pub heard: Option<i64>,
+}
+
+/// The group's workers on linked machines, by session.
+pub fn remote_workers(group: &str) -> Vec<RemoteWorker> {
+    let mut out: Vec<RemoteWorker> = workers(group)
+        .into_iter()
+        .filter_map(|session| {
+            let text = std::fs::read_to_string(workers_dir(group).join(&session)).ok()?;
+            let mut lines = text.lines();
+            let at = lines.next()?.trim().parse().ok()?;
+            let machine = lines.next()?.trim().to_string();
+            Some(RemoteWorker { session, machine, at, heard: lines.next().and_then(|l| l.trim().parse().ok()) })
+        })
+        .collect();
+    out.sort_by(|a, b| a.session.cmp(&b.session));
+    out
+}
+
+/// Notes the last news of a worker on a linked machine: its file's third
+/// line. Nothing when it was let go meanwhile.
+pub fn heard(group: &str, session: &str, news: i64) -> Result<()> {
+    if let Some(w) = remote_workers(group).into_iter().find(|w| w.session == session) {
+        write_private(&workers_dir(group).join(session), format!("{}\n{}\n{news}", w.at, w.machine).as_bytes())?;
+    }
     Ok(())
 }
 
@@ -674,7 +773,7 @@ pub fn workers(group: &str) -> Vec<String> {
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().into_string().ok().filter(|n| safe(n))?;
-            let at = std::fs::read_to_string(e.path()).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+            let at = std::fs::read_to_string(e.path()).ok().and_then(|t| t.lines().next()?.trim().parse().ok()).unwrap_or(0);
             Some((at, name))
         })
         .collect();
@@ -700,6 +799,8 @@ pub struct Note {
     pub branch: Option<String>,
     pub waiting: bool,
     pub headline: Option<String>,
+    /// The linked machine it's on, by name; None: this one.
+    pub machine: Option<String>,
 }
 
 /// One message for several notes: the latest per worker, in order.
@@ -709,11 +810,16 @@ pub fn note_message(notes: &[Note]) -> String {
         latest.retain(|old| old.agent != n.agent);
         latest.push(n);
     }
-    let mut out = format!("{GROUP_TAG} Worker update — `nebula read` a worker before acting on it:");
+    let mut out = format!("{GROUP_TAG} Worker update — `nebula read` a worker before acting on it");
+    if latest.iter().any(|n| n.machine.is_some()) {
+        out.push_str(" (`nebula-remote task read` for one on another machine)");
+    }
+    out.push(':');
     for n in latest {
+        let on = n.machine.as_ref().map_or_else(String::new, |m| format!(" on {m}"));
         let place = match &n.branch {
-            Some(b) => format!("{}, branch {b}", n.project),
-            None => n.project.clone(),
+            Some(b) => format!("{}{on}, branch {b}", n.project),
+            None => format!("{}{on}", n.project),
         };
         let what = if n.waiting { "is waiting on the user" } else { "finished its turn" };
         out.push_str(&format!("\n- “{}” ({place}, session {}) {what}", n.name, n.agent));
@@ -791,8 +897,9 @@ impl Tree {
                     name: a.name.clone(),
                     project,
                     branch,
-                    status: a.status.as_str(),
+                    status: a.status.as_str().to_string(),
                     unseen: a.unseen,
+                    machine: None,
                 }
             })
             .collect()
@@ -805,25 +912,48 @@ struct WorkerView {
     name: String,
     project: String,
     branch: Option<String>,
-    status: &'static str,
+    status: String,
     unseen: bool,
+    /// The linked machine it's on, by name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    machine: Option<String>,
 }
 
 /// `nebula-remote group show`.
 pub async fn show(group: &Group, json: bool) -> Result<()> {
     let t = tree().await?;
     let members = t.members(group);
-    let workers = t.worker_views(&group.id);
+    let mut workers = t.worker_views(&group.id);
+    let mut away = Vec::new();
+    for (machine, list) in remote::workers_there(group).await {
+        match list {
+            Err(e) => away.push(e),
+            Ok(list) => workers.extend(list.into_iter().map(|w| WorkerView {
+                id: w.id,
+                name: w.name,
+                project: w.project,
+                branch: Some(w.branch),
+                status: w.status,
+                unseen: w.unseen,
+                machine: Some(machine.clone()),
+            })),
+        }
+    }
+    let machines = if group.remote.is_empty() { Vec::new() } else { Peers::load().names() };
     if json {
         let out = serde_json::json!({
             "id": group.id, "kind": group.kind, "name": group.name, "color": group.color,
-            "any_project": group.is_task() && group.projects.is_empty(),
+            "any_project": group.any_project(),
             "projects": members, "workers": workers,
+            "remote_projects": group.remote.iter().map(|r| serde_json::json!({
+                "id": r.project, "name": r.name, "machine": remote::machine_name(&machines, &r.machine), "project": remote::project_handle(r, &machines),
+            })).collect::<Vec<_>>(),
+            "unreachable": away,
         });
         println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
     }
-    let any = group.is_task() && group.projects.is_empty();
+    let any = group.any_project();
     match group.kind {
         Kind::Group => println!("Group “{}” ({})", group.name, group.id),
         Kind::Task => println!("Task “{}” ({})", group.name, group.id),
@@ -832,20 +962,27 @@ pub async fn show(group: &Group, json: bool) -> Result<()> {
         println!("Color: {}", colors::describe(color));
     }
     println!("\nProjects{}:", if any { " (any: this task isn't limited to some)" } else { "" });
-    if members.is_empty() {
+    if members.is_empty() && group.remote.is_empty() {
         println!("  (none: ask the user to add some)");
     }
     for m in &members {
         println!("  {}  {}  {}  (root branch {})", m.name, m.id, m.path.display(), m.branch);
     }
+    for r in &group.remote {
+        println!("  {}  on {}: --project {:?}", r.name, remote::machine_name(&machines, &r.machine), remote::project_handle(r, &machines));
+    }
     println!("\nWorkers:");
-    if workers.is_empty() {
+    for e in &away {
+        println!("  (its workers on another machine can't be listed: {e})");
+    }
+    if workers.is_empty() && away.is_empty() {
         println!("  (none yet: start them with `nebula-remote {} spawn`)", group.noun());
     }
     for w in &workers {
         let place = w.branch.as_ref().map_or_else(|| w.project.clone(), |b| format!("{} · {b}", w.project));
         let unseen = if w.unseen { ", unread" } else { "" };
-        println!("  {}  {}{unseen}  “{}”  {place}", w.id, w.status, w.name);
+        let on = w.machine.as_ref().map_or_else(String::new, |m| format!(" on {m}"));
+        println!("  {}  {}{unseen}  “{}”  {place}{on}", w.id, w.status, w.name);
     }
     Ok(())
 }
@@ -880,7 +1017,7 @@ pub struct Spawn<'a> {
 /// on `branch` (found or cut) or in the root checkout, tracked so the
 /// orchestrator hears when it finishes.
 pub async fn spawn(group: &Group, how: Spawn<'_>, task: &str) -> Result<()> {
-    let Spawn { project, branch, name, color } = how;
+    let Spawn { project, branch, name, color } = &how;
     let task = task.trim();
     if task.is_empty() {
         bail!("give the worker a task");
@@ -890,6 +1027,23 @@ pub async fn spawn(group: &Group, how: Spawn<'_>, task: &str) -> Result<()> {
     let color = color.map(colors::parse).transpose()?.or_else(|| group.color.clone());
     let t = tree().await?;
     let members = t.members(group);
+    // A plain name is this machine's project first; `name@machine` says which.
+    let here = members.iter().any(|m| m.id.as_str() == *project || m.name.eq_ignore_ascii_case(project.trim()));
+    if !here && !group.remote.is_empty() {
+        let machines = Peers::load().names();
+        match remote::named(&group.remote, &machines, project).as_slice() {
+            [one] => {
+                let ours: Vec<&str> = t.agents.iter().map(|a| a.id.as_str()).collect();
+                return remote::spawn(group, one, &how, color.as_deref(), task, &ours).await;
+            }
+            [] => {
+                let there = group.remote.iter().map(|r| remote::project_handle(r, &machines));
+                let names: Vec<String> = members.iter().map(|m| m.name.clone()).chain(there).collect();
+                bail!("{project:?} isn't one of the projects you may work in ({})", names.join(", "));
+            }
+            _ => bail!("{project:?} is on several machines: say which, as name@machine (see `nebula-remote task show`)"),
+        }
+    }
     let m = member(&members, project)?;
     // The spawn runs as the group's orchestrator, whoever types it: the
     // daemon refuses any other caller, such as an ordinary session.
@@ -967,7 +1121,12 @@ pub async fn adopt(group: &Group, session: &str) -> Result<()> {
 }
 
 /// `nebula-remote group release`.
-pub fn release_cli(group: &Group, session: &str) -> Result<()> {
+pub async fn release_cli(group: &Group, session: &str) -> Result<()> {
+    if let Some(w) = remote_workers(&group.id).into_iter().find(|w| w.session == session) {
+        remote::release(&Peers::load(), &group.id, &w).await?;
+        println!("stopped tracking {session}, and its machine keeps it as an ordinary session");
+        return Ok(());
+    }
     if release(&group.id, session)? {
         println!("stopped tracking {session}");
     } else {
@@ -992,13 +1151,18 @@ pub struct NewTask<'a> {
 pub async fn new_task_cli(how: NewTask<'_>) -> Result<()> {
     let t = tree().await?;
     let mut scope = Vec::new();
+    let mut elsewhere = Vec::new();
     for raw in how.projects {
-        let p = t
+        let here = t
             .projects
             .iter()
             .find(|p| p.id.as_str() == raw)
-            .or_else(|| t.projects.iter().find(|p| p.name.eq_ignore_ascii_case(raw.trim())))
-            .with_context(|| format!("no project {raw:?} (see `nebula orchestrator list`)"))?;
+            .or_else(|| t.projects.iter().find(|p| p.name.eq_ignore_ascii_case(raw.trim())));
+        if here.is_none() && raw.contains('@') {
+            elsewhere.push(remote::find(&Peers::load(), raw).await?);
+            continue;
+        }
+        let p = here.with_context(|| format!("no project {raw:?} (see `nebula orchestrator list`)"))?;
         if orchestrator_folder(p, &t.worktrees, &t.agents) {
             bail!("“{}” is an orchestrator's folder, not a project to work in", p.name);
         }
@@ -1009,7 +1173,7 @@ pub async fn new_task_cli(how: NewTask<'_>) -> Result<()> {
     if brief.is_empty() {
         bail!("say what the task is: it's the new orchestrator's first prompt");
     }
-    let mut task = new_task(how.name, scope, how.color, Some(brief), &taken)?;
+    let mut task = new_task(how.name, scope, elsewhere, how.color, Some(brief), &taken)?;
     let members = t.members(&task);
     let agent = match start(&task, &members).await {
         Ok(agent) => agent,
@@ -1024,7 +1188,11 @@ pub async fn new_task_cli(how: NewTask<'_>) -> Result<()> {
     println!("started the task orchestrator “{}” ({}), session {agent}, color {color}", task.name, task.id);
     match task.scope() {
         None => println!("it may work in any project"),
-        Some(_) => println!("it keeps to {}", members.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", ")),
+        Some(_) => {
+            let machines = Peers::load().names();
+            let there = task.remote.iter().map(|r| remote::project_handle(r, &machines));
+            println!("it keeps to {}", members.iter().map(|m| m.name.clone()).chain(there).collect::<Vec<_>>().join(", "));
+        }
     }
     println!("talk to it with `nebula orchestrator send {agent} \"...\"`; if Claude asks it to trust its folder, the user answers that in nebula");
     Ok(())
@@ -1035,8 +1203,10 @@ struct TaskView {
     id: String,
     name: String,
     color: Option<String>,
-    /// Its projects' names; empty for any.
+    /// Its projects' names, another machine's as `name@machine`; empty for any.
     projects: Vec<String>,
+    /// Its workers on linked machines, by session (`task show` asks how they are).
+    remote_workers: Vec<String>,
     orchestrator: Option<String>,
     status: Option<&'static str>,
     workers: Vec<WorkerView>,
@@ -1045,6 +1215,7 @@ struct TaskView {
 /// `nebula-remote task list`: every task orchestrator, with its workers.
 pub async fn list_tasks_cli(json: bool) -> Result<()> {
     let t = tree().await?;
+    let machines = Peers::load().names();
     let views: Vec<TaskView> = read_tasks()
         .into_iter()
         .map(|task| {
@@ -1058,7 +1229,9 @@ pub async fn list_tasks_cli(json: bool) -> Result<()> {
                     .iter()
                     .filter_map(|id| t.projects.iter().find(|p| p.id.as_str() == id))
                     .map(|p| p.name.clone())
+                    .chain(task.remote.iter().map(|r| remote::project_handle(r, &machines)))
                     .collect(),
+                remote_workers: remote_workers(&task.id).into_iter().map(|w| w.session).collect(),
                 orchestrator: orchestrator.map(|a| a.id.to_string()),
                 status: orchestrator.map(|a| a.status.as_str()),
                 workers: t.worker_views(&task.id),
@@ -1087,6 +1260,9 @@ pub async fn list_tasks_cli(json: bool) -> Result<()> {
             let place = w.branch.as_ref().map_or_else(|| w.project.clone(), |b| format!("{} · {b}", w.project));
             println!("    {}  {}  “{}”  {place}", w.id, w.status, w.name);
         }
+        for w in &v.remote_workers {
+            println!("    {w}  on another machine (`nebula-remote task show --task {}`)", v.id);
+        }
     }
     Ok(())
 }
@@ -1105,6 +1281,7 @@ mod tests {
             created_at: 0,
             color: None,
             brief: None,
+            remote: Vec::new(),
         }
     }
 
@@ -1128,12 +1305,17 @@ mod tests {
     #[test]
     fn task_md_says_where_it_may_work() {
         let m = Member { id: "p1".into(), name: "api".into(), path: "/home/u/api".into(), branch: "main".into() };
-        let any = task_md(&task("t1", &[]), std::slice::from_ref(&m), None);
+        let any = task_md(&task("t1", &[]), std::slice::from_ref(&m), &[], None);
         assert!(any.contains("may work in any project"), "{any}");
         assert!(any.contains("teal (#12a594)"), "{any}");
         assert!(any.contains("> Fix the\n> login"), "{any}");
-        let kept = task_md(&task("t1", &["p1"]), &[m], None);
+        let kept = task_md(&task("t1", &["p1"]), std::slice::from_ref(&m), &[], None);
         assert!(kept.contains("Keep to these projects"), "{kept}");
+        // Picked on another machine alone: not any project here.
+        let there = Group { remote: vec![Remote { machine: "m1".into(), project: "p9".into(), name: "a`p|i".into() }], ..task("t1", &[]) };
+        assert!(there.scope().is_some_and(|s| s.is_empty()) && !there.any_project());
+        let md = task_md(&there, &[], &[("m1".into(), "Mac Mini".into())], None);
+        assert!(md.contains("Keep to these projects") && md.contains("| a p i | Mac Mini | `a p i@mac-mini` |"), "{md}");
         assert!(kept.contains("| api | `p1` | `/home/u/api` | `main` |"), "{kept}");
         assert_eq!(project_name(&task("t1", &[])), "T1 (task)");
     }
@@ -1164,7 +1346,10 @@ mod tests {
             branch: Some("orders".into()),
             waiting,
             headline: headline.map(str::to_string),
+            machine: None,
         };
+        let there = note_message(&[Note { machine: Some("Mac".into()), ..note("C3", true, None) }]);
+        assert!(there.contains("`nebula-remote task read` for one") && there.ends_with("(api on Mac, branch orders, session C3) is waiting on the user."), "{there}");
         let text = note_message(&[
             note("A1", true, Some("Wants to run Bash: npm test")),
             note("B2", false, None),

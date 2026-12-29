@@ -387,6 +387,7 @@ function LinkByAddress({ onLinked }: { onLinked: (m: Machine) => void }) {
 }
 
 function MachineRow({ machine: m }: { machine: Machine }) {
+  const { tree } = useLive();
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -411,6 +412,7 @@ function MachineRow({ machine: m }: { machine: Machine }) {
     }
   };
 
+  const openNames = (tree?.projects ?? []).filter((p) => m.open_projects?.includes(p.id)).map((p) => p.name);
   const status = !m.online ? (m.error ?? "Can't be reached") : m.connected ? "Connected" : "Reached, but nebula isn't running there";
   return (
     <div className="py-3">
@@ -464,6 +466,15 @@ function MachineRow({ machine: m }: { machine: Machine }) {
           )}
         </div>
         <Switch label={`Send ${m.name}'s notifications here too`} checked={m.relay} onChange={relay} />
+      </div>
+      <div className="mt-3">
+        <div className="text-sm font-medium">Where orchestrators here may start workers</div>
+        <p className="mt-0.5 text-sm text-muted">
+          {m.open_projects?.length ? `${openNames.join(", ")}. ` : ""}
+          {m.open_projects === null && m.online
+            ? `Needs a newer nebula-remote on ${m.name}: update it there first.`
+            : `Set on ${m.name}, in its Settings → Machines → Linked to this one${m.open_projects?.length === 0 ? ": nothing yet" : ""}.`}
+        </p>
       </div>
       {error && <p className="mt-1.5 text-sm text-red">{error}</p>}
     </div>

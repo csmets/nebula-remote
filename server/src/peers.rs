@@ -13,6 +13,7 @@
 use crate::auth::COOKIE;
 use crate::config::{data_dir, now_ms, write_private};
 use crate::relay::Notice;
+use crate::workers::{ForLink, LedHere};
 use anyhow::{anyhow, bail, Context, Result};
 use axum::body::Body;
 use axum::extract::Request;
@@ -68,6 +69,8 @@ const FORWARDED_CSP: &str = "sandbox; default-src 'none'; img-src data:; style-s
 const QUIET: Duration = Duration::from_secs(45);
 /// Starting a worktree runs its hook first, which nebula gives 90 s.
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(180);
+/// The most read of one answer to this server or its commands.
+const MAX_ANSWER: usize = 16 * 1024 * 1024;
 const MAX_BODY: usize = crate::files::MAX_FILE_BYTES + 64 * 1024;
 /// Request headers a forwarded request keeps; the rest are this hop's.
 const REQUEST_HEADERS: [HeaderName; 5] = [
@@ -134,7 +137,39 @@ pub struct MachineView {
     pub relay: bool,
     /// It lists its notifications; an older nebula-remote doesn't.
     pub can_relay: bool,
+    /// Its projects that this machine's orchestrators may start workers in;
+    /// `None` when it doesn't say, being older.
+    pub open_projects: Option<Vec<String>>,
 }
+
+/// A worker on a linked machine, as its tree has it.
+pub struct About {
+    pub name: String,
+    pub project: String,
+    pub branch: String,
+    pub machine: String,
+    /// It's working, or waiting on the user.
+    pub going: bool,
+}
+
+/// Why a linked machine didn't do what this one asked.
+#[derive(Debug)]
+pub enum Asked {
+    Unlinked,
+    Unreachable(String),
+    Refused(StatusCode, String),
+}
+
+impl std::fmt::Display for Asked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unlinked => f.write_str("that machine isn't linked to this one any more"),
+            Self::Unreachable(why) | Self::Refused(_, why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for Asked {}
 
 /// A linked machine whose notifications are sent on.
 pub struct Relayed {
@@ -151,6 +186,9 @@ struct Live {
     /// The notifications its tree listed, its own sessions' only; `None`
     /// when it lists none at all, being older.
     notices: Option<Vec<Notice>>,
+    /// What's open to this machine's orchestrators there, and their workers;
+    /// `None` when it doesn't say.
+    link: Option<ForLink>,
     online: bool,
     error: Option<String>,
     /// It answered, refusing this machine: not a matter of where it is.
@@ -246,6 +284,7 @@ impl Peers {
                     linked_at: link.linked_at,
                     relay: link.relay,
                     can_relay: l.is_some_and(|l| l.notices.is_some()),
+                    open_projects: l.and_then(|l| l.link.as_ref()).map(|l| l.open.clone()),
                 }
             })
             .collect()
@@ -264,6 +303,96 @@ impl Peers {
                 notices: live.get(&link.id).filter(|l| l.online).and_then(|l| l.notices.clone()),
             })
             .collect()
+    }
+
+    /// Each machine's id and name.
+    pub fn names(&self) -> Vec<(String, String)> {
+        self.links.read().iter().map(|l| (l.id.clone(), l.name.clone())).collect()
+    }
+
+    /// The workers each machine runs for this one's orchestrators. Only the
+    /// machines that can be reached, and say.
+    pub fn led(&self) -> HashMap<String, Vec<LedHere>> {
+        let live = self.live.read();
+        live.iter().filter(|(_, l)| l.online).filter_map(|(id, l)| Some((id.clone(), l.link.as_ref()?.led.clone()))).collect()
+    }
+
+    /// A session on a linked machine, and where it is there.
+    pub fn about(&self, id: &str, session: &str) -> Option<About> {
+        let machine = self.links.read().iter().find(|l| l.id == id)?.name.clone();
+        let live = self.live.read();
+        let tree = live.get(id)?.tree.as_ref()?;
+        let agent = item(tree, "agents", session)?;
+        let worktree = item(tree, "worktrees", text(agent, "worktree_id"))?;
+        Some(About {
+            name: text(agent, "name").to_string(),
+            project: item(tree, "projects", text(worktree, "project_id")).map_or("", |p| text(p, "name")).to_string(),
+            branch: text(worktree, "branch").to_string(),
+            machine,
+            going: matches!(text(agent, "status"), "running" | "needs_feedback"),
+        })
+    }
+
+    /// The name of a linked machine's project, if this machine's
+    /// orchestrators may start workers in it.
+    pub fn open_project(&self, id: &str, project: &str) -> Result<String> {
+        let name = self.links.read().iter().find(|l| l.id == id).map(plain_name).context("that machine isn't linked to this one")?;
+        let live = self.live.read();
+        let l = live.get(id).filter(|l| l.online).with_context(|| format!("{name} can't be reached right now"))?;
+        let link = l.link.as_ref().with_context(|| format!("{name} runs an older nebula-remote: update it there"))?;
+        if !link.open.iter().any(|p| p == project) {
+            bail!("that project isn't open to this machine's orchestrators: turn it on on {name}, in Settings → Machines");
+        }
+        let found = l.tree.as_ref().and_then(|t| item(t, "projects", project)).map(|p| text(p, "name").to_string());
+        found.context("no such project there")
+    }
+
+    // -- asking --
+
+    /// Asks a linked machine for something, as this one, and reads its answer.
+    pub async fn ask<T: serde::de::DeserializeOwned>(&self, id: &str, method: reqwest::Method, path: &str, body: Option<&Value>) -> Result<T, Asked> {
+        let (link, answer) = self.call(id, method, path, body).await?;
+        serde_json::from_slice(&answer).map_err(|_| Asked::Refused(StatusCode::BAD_GATEWAY, format!("{}'s answer didn't read: is it the same version?", plain_name(&link))))
+    }
+
+    /// [`Peers::ask`], for something that has no answer.
+    pub async fn tell(&self, id: &str, path: &str, body: &Value) -> Result<(), Asked> {
+        self.call(id, reqwest::Method::POST, path, Some(body)).await.map(|_| ())
+    }
+
+    async fn call(&self, id: &str, method: reqwest::Method, path: &str, body: Option<&Value>) -> Result<(Link, Vec<u8>), Asked> {
+        let (link, client) = self.link(id).ok_or(Asked::Unlinked)?;
+        let name = plain_name(&link);
+        let lost = |e: &reqwest::Error| Asked::Unreachable(format!("{name} can't be reached: {}", root_cause(e)));
+        let mut req = client
+            .request(method, format!("{}/api{path}", link.url))
+            .header(header::COOKIE, format!("{COOKIE}={}", link.token))
+            .header(header::ORIGIN, &link.url)
+            .header(FORWARDED, "1")
+            .timeout(FORWARD_TIMEOUT);
+        if let Some(body) = body {
+            req = req.header(header::CONTENT_TYPE, "application/json").body(body.to_string());
+        }
+        let mut res = req.send().await.map_err(|e| lost(&e))?;
+        let mut answer = Vec::new();
+        while let Some(chunk) = res.chunk().await.map_err(|e| lost(&e))? {
+            answer.extend_from_slice(&chunk);
+            if answer.len() > MAX_ANSWER {
+                return Err(Asked::Refused(StatusCode::BAD_GATEWAY, format!("{name} sent too much to read")));
+            }
+        }
+        let status = res.status();
+        if status.is_success() {
+            return Ok((link, answer));
+        }
+        let said = crate::transcript::clip(&crate::screen::typable_line(&String::from_utf8_lossy(&answer)), 300);
+        let why = match status {
+            StatusCode::UNAUTHORIZED => "it unpaired this machine: link it again".to_string(),
+            StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED if said.is_empty() => "it runs an older nebula-remote: update it there".to_string(),
+            _ if said.is_empty() => format!("it answered {status}"),
+            _ => said,
+        };
+        Err(Asked::Refused(status, format!("{name}: {why}")))
     }
 
     /// Turns sending a machine's notifications on or off; `false` when it
@@ -686,9 +815,10 @@ impl Peers {
             }
         }
         let notices = self.take_notices(id, &mut tree);
+        let for_link = self.take_link(id, &mut tree);
         let mut live = self.live.write();
         let came = !live.get(id).is_some_and(|l| l.online);
-        live.insert(id.to_string(), Live { tree: Some(tree), notices, online: true, error: None, revoked: false });
+        live.insert(id.to_string(), Live { tree: Some(tree), notices, link: for_link, online: true, error: None, revoked: false });
         drop(live);
         if came {
             tracing::info!(machine = %link.name, "following a linked machine");
@@ -716,6 +846,18 @@ impl Peers {
         Some(newest.into_values().collect())
     }
 
+    /// Takes out of a machine's tree what it says about this one: only its
+    /// own projects and sessions, and only ids that can name a file here.
+    fn take_link(&self, id: &str, tree: &mut Value) -> Option<ForLink> {
+        let said: ForLink = serde_json::from_value(tree.as_object_mut()?.remove("link")?).ok()?;
+        let owners = self.owners.read();
+        let theirs = |item: &str| plain_id(item) && owners.get(item).is_some_and(|m| m == id);
+        Some(ForLink {
+            open: said.open.into_iter().filter(|p| theirs(p)).collect(),
+            led: said.led.into_iter().filter(|l| theirs(&l.session) && plain_id(&l.task)).collect(),
+        })
+    }
+
     /// Marks a machine unreachable. Its tree stays, greyed out, unless it
     /// unpaired this one: then there's nothing to show.
     fn offline(&self, id: &str, error: String, forget: bool) {
@@ -728,6 +870,7 @@ impl Peers {
         if forget {
             l.tree = None;
             l.notices = None;
+            l.link = None;
         }
         drop(live);
         if forget {
@@ -930,6 +1073,20 @@ fn without_machine(query: Option<&str>) -> String {
     } else {
         format!("?{}", rest.join("&"))
     }
+}
+
+/// A machine's name, which it picked, for a line of text.
+fn plain_name(link: &Link) -> String {
+    crate::transcript::clip(&crate::screen::typable_line(&link.name), 60)
+}
+
+/// The item with this id in one of a tree's lists.
+fn item<'a>(tree: &'a Value, list: &str, id: &str) -> Option<&'a Value> {
+    tree.get(list)?.as_array()?.iter().find(|i| text(i, "id") == id)
+}
+
+fn text<'a>(item: &'a Value, field: &str) -> &'a str {
+    item.get(field).and_then(Value::as_str).unwrap_or_default()
 }
 
 /// The tree in one server-sent event, if it's a `state` event.
@@ -1284,6 +1441,30 @@ mod tests {
         let older = peers_with(serde_json::json!({ "agents": [{ "id": "A2" }] }));
         assert_eq!(listed(&older), None);
         assert!(!older.machines()[0].can_relay);
+    }
+
+    #[test]
+    fn takes_what_a_machine_says_is_open_and_led_only_of_its_own() {
+        let led = |session: &str, task: &str| serde_json::json!({ "session": session, "task": task, "news": null });
+        let peers = peers_with(serde_json::json!({
+            "projects": [{ "id": "P2", "name": "api" }],
+            "worktrees": [{ "id": "W2", "project_id": "P2", "branch": "login" }],
+            "agents": [{ "id": "A2", "worktree_id": "W2", "name": "Login", "status": "running" }],
+            "link": { "open": ["P2", "P1", "../x"], "led": [led("A2", "t1"), led("A1", "t1"), led("A2", "../t")] },
+        }));
+        assert_eq!(peers.machines()[0].open_projects, Some(vec!["P2".to_string()]));
+        assert_eq!(peers.led()["m1"].iter().map(|l| (l.session.as_str(), l.task.as_str())).collect::<Vec<_>>(), [("A2", "t1")]);
+        let about = peers.about("m1", "A2").unwrap();
+        assert_eq!((about.name.as_str(), about.project.as_str(), about.branch.as_str(), about.going), ("Login", "api", "login", true));
+        assert!(peers.about("m1", "A1").is_none());
+        assert_eq!(peers.open_project("m1", "P2").unwrap(), "api");
+        assert!(peers.open_project("m1", "P1").is_err());
+        // It's not for the page, and out of reach it says nothing.
+        assert_eq!(peers.merge(serde_json::json!({ "agents": [] })).get("link"), None);
+        peers.offline("m1", "isn't reachable".into(), false);
+        assert!(peers.led().is_empty() && peers.open_project("m1", "P2").is_err());
+        // An older one doesn't say, which isn't the same as nothing open.
+        assert_eq!(peers_with(serde_json::json!({ "agents": [] })).machines()[0].open_projects, None);
     }
 
     #[test]

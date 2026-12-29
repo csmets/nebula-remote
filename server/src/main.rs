@@ -12,6 +12,7 @@ use nebula_remote::config::Tailnet;
 use nebula_remote::notify::Notifier;
 use nebula_remote::orchestrator::{self, Setup};
 use nebula_remote::presence::Presence;
+use nebula_remote::remote;
 use nebula_remote::rules;
 use nebula_remote::transcript::Transcripts;
 use nebula_remote::voice::Speaker;
@@ -309,8 +310,9 @@ enum TaskCommand {
         /// A short name for the task ("Login redirect", "Q3 cleanup").
         #[arg(long)]
         name: String,
-        /// Keep it to this project (name or id); repeat for several.
-        /// Without it, it may work in any project.
+        /// Keep it to this project (name or id); repeat for several. One on
+        /// a linked machine is `name@machine`. Without it, it may work in
+        /// any project on this machine.
         #[arg(long = "project", value_name = "PROJECT")]
         projects: Vec<String>,
         /// Its color on the map (a name `nebula-remote color list` shows,
@@ -333,11 +335,13 @@ enum TaskCommand {
     },
     /// Start a worker on part of the task. Its worktree gets the task's color.
     Spawn {
-        /// The project's name or id.
+        /// The project's name or id; `name@machine` for one on a linked
+        /// machine, as `task show` lists it.
         #[arg(long)]
         project: String,
         /// Work on this branch, in its worktree (cut when there's none);
-        /// without it, in the root checkout.
+        /// without it, in the root checkout. On a linked machine it must be
+        /// given, and new there.
         #[arg(long)]
         branch: Option<String>,
         /// The session's name (default: it titles itself).
@@ -349,6 +353,21 @@ enum TaskCommand {
         /// What the worker should do; several words need no quotes.
         #[arg(required = true, trailing_var_arg = true)]
         work: Vec<String>,
+    },
+    /// One of the task's workers' recent conversation, on this machine or a
+    /// linked one.
+    Read {
+        session: String,
+        /// The most lines to show, from the end.
+        #[arg(long, default_value_t = remote::READ_LINES)]
+        lines: usize,
+    },
+    /// Send one of the task's workers a follow-up, on this machine or a
+    /// linked one. Refused while it's waiting on the user.
+    Send {
+        session: String,
+        #[arg(required = true, trailing_var_arg = true)]
+        message: Vec<String>,
     },
     /// Coordinate a session that was started some other way.
     Adopt { session: String },
@@ -472,7 +491,7 @@ async fn main() -> Result<()> {
                     groups::spawn(&group, spawn, &task.join(" ")).await
                 }
                 GroupCommand::Adopt { session } => groups::adopt(&group, &session).await,
-                GroupCommand::Release { session } => groups::release_cli(&group, &session),
+                GroupCommand::Release { session } => groups::release_cli(&group, &session).await,
             }
         }
         Command::Task(args) => {
@@ -493,7 +512,9 @@ async fn main() -> Result<()> {
                     groups::spawn(&task()?, spawn, &work.join(" ")).await
                 }
                 TaskCommand::Adopt { session } => groups::adopt(&task()?, &session).await,
-                TaskCommand::Release { session } => groups::release_cli(&task()?, &session),
+                TaskCommand::Release { session } => groups::release_cli(&task()?, &session).await,
+                TaskCommand::Read { session, lines } => remote::read_cli(&task()?, &session, lines).await,
+                TaskCommand::Send { session, message } => remote::send_cli(&task()?, &session, &message.join(" ")).await,
             }
         }
         Command::Overlaps { project, json } => nebula_remote::overlaps::cli(project.as_deref(), json).await,
@@ -646,6 +667,7 @@ async fn serve(args: ServeArgs) -> Result<()> {
         state.notifier.clone(),
         state.auth.clone(),
     ));
+    tokio::spawn(remote::watch(state.hub.clone(), state.peers.clone()));
     let tailnet_url = state.tailnet_url.clone();
     let app = api::router(state, args.web_dir);
     let tls = RustlsConfig::from_pem_file(&certs.cert, &certs.key).await?;

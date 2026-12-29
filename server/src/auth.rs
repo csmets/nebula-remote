@@ -122,6 +122,15 @@ impl Auth {
         safe(device_id) && safe(project) && self.open_dir.join(device_id).join(project).is_file()
     }
 
+    /// Every project open to a linked machine, to tell when that changes: the
+    /// terminal's commands change it without telling the server.
+    pub fn opened(&self) -> Vec<PathBuf> {
+        let machines = std::fs::read_dir(&self.open_dir).into_iter().flatten().flatten();
+        let mut all: Vec<PathBuf> = machines.flat_map(|m| std::fs::read_dir(m.path()).into_iter().flatten().flatten().map(|p| p.path())).collect();
+        all.sort();
+        all
+    }
+
     /// Opens a project to a linked machine's orchestrators, or closes it.
     pub fn open_project(&self, device_id: &str, project: &str, open: bool) -> Result<()> {
         if !safe(project) || !self.machines().iter().any(|d| d.id == device_id) {

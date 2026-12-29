@@ -13,16 +13,20 @@
 //! from starting with `!` or `/`, which Claude Code would take as a command.
 //!
 //! Each worker is a file, `<data>/led/sessions/<session>.json`, and each
-//! worktree cut for one, `<data>/led/worktrees/<worktree>`.
+//! worktree cut for one, `<data>/led/worktrees/<worktree>`. The file keeps
+//! the worker's latest news too. The stream the other machine follows lists
+//! both for its own workers ([`for_link`]), so what it missed while it was
+//! away is there when it's back.
 
 use crate::api::{self, action_failed, bad, failed, ApiResult, AppState, TranscriptView};
 use crate::auth::{Auth, Device};
 use crate::config::{data_dir, now_ms, write_private};
 use crate::groups::{safe, work_projects};
+use crate::hub::Hub;
 use crate::launch::{self, Place, Started};
 use crate::screen::{self, typable_line};
 use crate::transcript::clip;
-use crate::{changes, daemon};
+use crate::{changes, colors, daemon};
 use anyhow::{bail, Context, Result};
 use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
@@ -30,8 +34,9 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
-use nebula_core::{AgentId, AgentStatus, ProjectId};
+use nebula_core::{AgentId, AgentStatus, ProjectId, WorktreeId};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 /// No more are started for a machine while this many of its workers are
@@ -45,12 +50,14 @@ const STARTS_OVER_MS: i64 = 60 * 60 * 1000;
 const REMEMBER_MS: i64 = 24 * 60 * 60 * 1000;
 const MAX_BRANCH: usize = 100;
 
+/// Held while a worker's file is read and written back.
+static RECORDS: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 /// Starts are taken one at a time: each looks at what's there first.
 static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub fn routes(state: AppState) -> Router<AppState> {
     Router::new()
-        .route("/workers", post(start))
+        .route("/workers", get(list).post(start))
         .route("/workers/{id}/transcript", get(transcript))
         .route("/workers/{id}/send", post(send))
         .route("/workers/{id}/release", post(release))
@@ -73,6 +80,17 @@ struct Led {
     /// Let go: an ordinary session now.
     #[serde(default)]
     released: bool,
+    #[serde(default)]
+    news: Option<News>,
+}
+
+/// The last time a worker finished its turn, or stopped to ask something.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct News {
+    /// Never the same twice for one worker, and always later.
+    pub at: i64,
+    pub waiting: bool,
+    pub headline: Option<String>,
 }
 
 fn sessions_dir() -> PathBuf {
@@ -103,6 +121,87 @@ impl Led {
             .filter_map(|e| serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok())
             .collect()
     }
+
+    /// Changes a worker's file, if it's still led. `false` when it isn't.
+    fn change(session: &str, how: impl FnOnce(&mut Self)) -> Result<bool> {
+        let _one_at_a_time = RECORDS.lock();
+        let Some(mut led) = Self::read(session).filter(|l| !l.released) else { return Ok(false) };
+        how(&mut led);
+        led.save()?;
+        Ok(true)
+    }
+}
+
+/// Whether a linked machine's orchestrator leads this session.
+pub fn is_led(session: &str) -> bool {
+    Led::read(session).is_some_and(|l| !l.released)
+}
+
+/// Lets go of a session a linked machine leads: it was taken back here, or
+/// handed to an orchestrator on this machine. `false` when none leads it.
+pub fn let_go(session: &str) -> Result<bool> {
+    Led::change(session, |l| l.released = true)
+}
+
+/// Keeps a worker's news, for the machine that leads it.
+pub fn note_news(session: &str, waiting: bool, headline: Option<String>) -> Result<bool> {
+    Led::change(session, |l| {
+        let last = l.news.as_ref().map_or(0, |n| n.at);
+        l.news = Some(News { at: now_ms().max(last + 1), waiting, headline });
+    })
+}
+
+/// Which linked machine's task leads a session, for the page.
+#[derive(Debug, Clone, Serialize)]
+pub struct LedBy {
+    machine: String,
+    task: String,
+}
+
+pub fn led_by(auth: &Auth) -> HashMap<String, LedBy> {
+    let led: Vec<Led> = Led::all().into_iter().filter(|l| !l.released).collect();
+    if led.is_empty() {
+        return HashMap::new();
+    }
+    let devices = auth.devices();
+    led.into_iter()
+        .filter_map(|l| {
+            let machine = machine_name(devices.iter().find(|d| d.id == l.device)?);
+            Some((l.session, LedBy { machine, task: l.task_name }))
+        })
+        .collect()
+}
+
+/// What the stream tells a linked machine about itself: the projects open to
+/// its orchestrators here, and the workers they have.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct ForLink {
+    pub open: Vec<String>,
+    pub led: Vec<LedHere>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LedHere {
+    pub session: String,
+    pub task: String,
+    pub news: Option<News>,
+}
+
+pub fn for_link(hub: &Hub, auth: &Auth, device: &Device) -> ForLink {
+    let open = hub.work_projects().into_iter().map(|(id, _)| id.to_string()).filter(|id| auth.may_work_in(&device.id, id));
+    let led = Led::all().into_iter().filter(|l| still_theirs(hub, auth, device, l));
+    ForLink { open: open.collect(), led: led.map(|l| LedHere { session: l.session, task: l.task, news: l.news }).collect() }
+}
+
+/// Whether a worker is this link's to lead: started by it, not let go,
+/// still in nebula, and in a project that's open to it now.
+fn still_theirs(hub: &Hub, auth: &Auth, device: &Device, led: &Led) -> bool {
+    led.device == device.id && !led.released && hub.agent(&AgentId::from(led.session.clone())).is_some_and(|a| !a.archived && open_at(hub, auth, device, &a.worktree_id))
+}
+
+/// Where a session is now is what counts: it can move to another worktree.
+fn open_at(hub: &Hub, auth: &Auth, device: &Device, worktree: &WorktreeId) -> bool {
+    hub.worktree(worktree).is_some_and(|w| auth.may_work_in(&device.id, w.project_id.as_str()))
 }
 
 // -- what a linked machine asks for --
@@ -127,7 +226,55 @@ struct NewWorker {
     branch: String,
     #[serde(default)]
     name: String,
+    /// The task's color, for the worktree.
+    #[serde(default)]
+    color: Option<String>,
     prompt: String,
+}
+
+/// The projects open to the machine asking, and its workers here.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Here {
+    pub projects: Vec<ProjectHere>,
+    pub workers: Vec<WorkerHere>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProjectHere {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct WorkerHere {
+    pub id: String,
+    pub task: String,
+    pub name: String,
+    pub project: String,
+    pub branch: String,
+    pub status: String,
+    pub unseen: bool,
+}
+
+async fn list(State(state): State<AppState>, Extension(device): Extension<Device>) -> Json<Here> {
+    let (hub, auth) = (&state.hub, &state.auth);
+    let projects = hub.work_projects();
+    let workers = Led::all().into_iter().filter(|l| still_theirs(hub, auth, &device, l)).filter_map(|l| {
+        let agent = hub.agent(&AgentId::from(l.session.clone()))?;
+        let worktree = hub.worktree(&agent.worktree_id)?;
+        Some(WorkerHere {
+            id: l.session,
+            task: l.task,
+            name: agent.name,
+            project: projects.iter().find(|(id, _)| *id == worktree.project_id).map(|(_, name)| name.clone()).unwrap_or_default(),
+            branch: worktree.branch,
+            status: agent.status.as_str().to_string(),
+            unseen: agent.unseen,
+        })
+    });
+    let workers = workers.collect();
+    let open = projects.into_iter().filter(|(id, _)| auth.may_work_in(&device.id, id.as_str()));
+    Json(Here { projects: open.map(|(id, name)| ProjectHere { id: id.to_string(), name }).collect(), workers })
 }
 
 async fn start(State(state): State<AppState>, Extension(device): Extension<Device>, Json(body): Json<NewWorker>) -> ApiResult<Json<Started>> {
@@ -143,6 +290,7 @@ async fn start_worker(state: AppState, device: Device, body: NewWorker) -> ApiRe
     if body.prompt.trim().is_empty() {
         return Err(bad("give the worker something to do"));
     }
+    let color = body.color.as_deref().map(colors::parse).transpose().map_err(bad)?;
     let prompt = from_there(&body.task_name, &device, &body.prompt);
     if prompt.len() > launch::MAX_PROMPT_BYTES {
         return Err(conflict("the prompt is over 16 KB"));
@@ -179,6 +327,11 @@ async fn start_worker(state: AppState, device: Device, body: NewWorker) -> ApiRe
         preset: None,
     };
     let started = launch::start(session, None, |w| state.hub.names_in(w)).await.map_err(action_failed)?;
+    if color.is_some() {
+        if let Err(e) = state.hub.set_color(&WorktreeId::from(worktree.clone()), color) {
+            tracing::warn!("couldn't color a linked machine's worktree: {e:#}");
+        }
+    }
     let led = Led {
         session: started.agent_id.clone(),
         worktree,
@@ -188,10 +341,12 @@ async fn start_worker(state: AppState, device: Device, body: NewWorker) -> ApiRe
         task_name: clip(&typable_line(&body.task_name), 60),
         at: now_ms(),
         released: false,
+        news: None,
     };
     tracing::info!(agent = %led.session, machine = %device.name, task = %led.task_name, branch = %body.branch, "started a worker for a linked machine");
     led.save().map_err(|e| failed(format!("the worker started, but couldn't be noted as yours: {e:#}")))?;
     forget_old(&state);
+    state.hub.groups_changed();
     Ok(started)
 }
 
@@ -273,9 +428,7 @@ fn theirs(state: &AppState, device: &Device, id: &str) -> ApiResult<Led> {
     let (Some(led), Some(agent)) = (led, agent) else {
         return Err((StatusCode::NOT_FOUND, "no such worker of yours".into()));
     };
-    // Where it is now: a session can move to another worktree.
-    let open = state.hub.worktree(&agent.worktree_id).is_some_and(|w| state.auth.may_work_in(&device.id, w.project_id.as_str()));
-    if open { Ok(led) } else { Err(not_open()) }
+    if open_at(&state.hub, &state.auth, device, &agent.worktree_id) { Ok(led) } else { Err(not_open()) }
 }
 
 async fn transcript(State(state): State<AppState>, Extension(device): Extension<Device>, Path(id): Path<String>) -> ApiResult<Json<TranscriptView>> {
@@ -308,8 +461,9 @@ async fn send(State(state): State<AppState>, Extension(device): Extension<Device
 /// Lets go of a worker: it carries on as an ordinary session. It's still
 /// remembered, so letting go doesn't get around the limits.
 async fn release(State(state): State<AppState>, Extension(device): Extension<Device>, Path(id): Path<String>) -> ApiResult<StatusCode> {
-    let led = Led { released: true, ..theirs(&state, &device, &id)? };
-    led.save().map_err(failed)?;
+    theirs(&state, &device, &id)?;
+    let_go(&id).map_err(failed)?;
+    state.hub.groups_changed();
     Ok(StatusCode::NO_CONTENT)
 }
 

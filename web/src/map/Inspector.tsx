@@ -188,6 +188,14 @@ function AgentPanel({
               <Crumb mono={!isMain} onClick={() => onSelect({ kind: "worktree", id: worktree.id })}>
                 {isMain ? "root" : branch}
               </Crumb>
+              {agent.led_by && (
+                <>
+                  <span>·</span>
+                  <span className="truncate">
+                    for {agent.led_by.task} on {agent.led_by.machine}
+                  </span>
+                </>
+              )}
               {projectId && issueNumber(agent.issue_url) !== null && (
                 <>
                   <span>·</span>

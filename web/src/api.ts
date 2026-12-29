@@ -95,6 +95,9 @@ export interface Machine {
   relay: boolean;
   /** Its nebula-remote is new enough for that. */
   can_relay: boolean;
+  /** Its projects this machine's orchestrators may start workers in, set on
+   * it. Null: it doesn't say, being older or not reached yet. */
+  open_projects: string[] | null;
 }
 
 export interface FileDiff {
@@ -303,6 +306,8 @@ export interface Agent {
   role: "worker" | "orchestrator";
   /** The GitHub issue it was started for. */
   issue_url: string | null;
+  /** The linked machine whose task orchestrator started and leads it. */
+  led_by?: { machine: string; task: string } | null;
 }
 
 /** Projects treated as one, with an orchestrator of their own that plans a
@@ -325,8 +330,36 @@ export interface Group {
   orchestrator: string | null;
   /** The project that is the orchestrator's folder: drawn as part of the group. */
   orchestrator_project: string | null;
-  /** The sessions its orchestrator coordinates, oldest first. */
+  /** The sessions its orchestrator coordinates, oldest first: a task's may
+   * be on linked machines. */
   workers: string[];
+  /** A task's projects on machines linked to the one it's on. */
+  remote?: RemoteProject[];
+}
+
+export interface RemoteProject {
+  /** The machine's id, on the machine the task is on. */
+  machine: string;
+  project: string;
+  /** The project's name when it was picked. */
+  name: string;
+}
+
+/** Whether a task's orchestrator on this machine may start workers in a
+ * linked machine's project right now. */
+export function openHere(tree: Tree, p: Project) {
+  const machine = machineById(tree, p.machine);
+  return Boolean(machine?.online && machine.open_projects?.includes(p.id));
+}
+
+/** The names of the projects a group or task works in, other machines' too. */
+export function groupProjects(tree: Tree, group: Group) {
+  const names = group.projects.map((id) => tree.projects.find((p) => p.id === id)?.name).filter((n): n is string => Boolean(n));
+  const there = (group.remote ?? []).map((r) => {
+    const machine = group.machine ? undefined : machineById(tree, r.machine);
+    return machine ? `${r.name} on ${machine.name}` : r.name;
+  });
+  return [...names, ...there];
 }
 
 /** Something to do or remember in a project, kept as a task item. */

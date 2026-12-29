@@ -90,17 +90,25 @@ impl Sent {
     }
 }
 
-/// When each machine's last notifications went out.
-#[derive(Default)]
-struct Bursts(HashMap<String, VecDeque<Instant>>);
+/// When each machine's last few things went out, to keep to so many over
+/// some time.
+pub(crate) struct Bursts {
+    most: usize,
+    over: Duration,
+    times: HashMap<String, VecDeque<Instant>>,
+}
 
 impl Bursts {
-    fn allow(&mut self, link: &str, now: Instant) -> bool {
-        let times = self.0.entry(link.to_string()).or_default();
-        while times.front().is_some_and(|t| now.duration_since(*t) >= BURST_OVER) {
+    pub(crate) fn new(most: usize, over: Duration) -> Self {
+        Self { most, over, times: HashMap::new() }
+    }
+
+    pub(crate) fn allow(&mut self, link: &str, now: Instant) -> bool {
+        let times = self.times.entry(link.to_string()).or_default();
+        while times.front().is_some_and(|t| now.duration_since(*t) >= self.over) {
             times.pop_front();
         }
-        let room = times.len() < BURST;
+        let room = times.len() < self.most;
         if room {
             times.push_back(now);
         }
@@ -131,7 +139,7 @@ fn payload(machine: &str, notice: &Notice) -> Payload {
 /// Sends linked machines' notifications on, as their lists change.
 pub async fn run(hub: Arc<Hub>, peers: Arc<Peers>, notifier: Arc<Notifier>, auth: Arc<Auth>) {
     let mut sent = Sent::load();
-    let mut bursts = Bursts::default();
+    let mut bursts = Bursts::new(BURST, BURST_OVER);
     let mut changes = peers.changes();
     loop {
         let relayed = peers.relayed();
@@ -228,7 +236,7 @@ mod tests {
 
     #[test]
     fn a_machine_cant_bury_the_phone() {
-        let mut bursts = Bursts::default();
+        let mut bursts = Bursts::new(BURST, BURST_OVER);
         let now = Instant::now();
         assert!((0..BURST).all(|_| bursts.allow("m1", now)));
         assert!(!bursts.allow("m1", now));

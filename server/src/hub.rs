@@ -15,6 +15,7 @@ use crate::relay::Notice;
 use crate::screen::{self, Dialog};
 use crate::transcript::{Item, Transcripts};
 use crate::voice::Speaker;
+use crate::workers;
 use nebula_core::{
     Agent, AgentId, AgentRole, AgentStatus, ClientRequest, Entity, EntityId, Project, ProjectId,
     ServerEvent, TerminalId, TerminalTab, Worktree, WorktreeId,
@@ -125,6 +126,8 @@ pub struct Hub {
     /// The orchestrator answer read aloud last, so it's never read twice.
     last_reply: Mutex<Option<String>>,
     pub groups: Arc<GroupStore>,
+    /// Tasks' workers on linked machines, and whether each is going.
+    remote_workers: RwLock<HashMap<String, bool>>,
     /// Worker news waiting for its group's orchestrator, by group id.
     notes: Mutex<HashMap<String, Pending>>,
     /// How long each session's current turn is likely to take.
@@ -171,6 +174,7 @@ impl Hub {
             speaker,
             last_reply: Mutex::new(None),
             groups,
+            remote_workers: RwLock::new(HashMap::new()),
             notes: Mutex::new(HashMap::new()),
             estimates: Estimator::default(),
             scans: Mutex::new(HashMap::new()),
@@ -379,10 +383,17 @@ impl Hub {
     /// the files without telling the server, and task orchestrators the
     /// global orchestrator started the same way.
     pub async fn watch_colors(self: Arc<Self>) {
+        let mut opened = self.auth.opened();
         loop {
             tokio::time::sleep(COLOR_CHECK).await;
             let fresh = colors::all();
-            let tasks = self.groups.reload_tasks();
+            let mut tasks = self.groups.reload_tasks();
+            // Where linked machines' orchestrators may work, the same way.
+            let now_open = self.auth.opened();
+            if now_open != opened {
+                opened = now_open;
+                tasks = true;
+            }
             if *self.colors.read() != fresh {
                 *self.colors.write() = fresh;
                 self.bump();
@@ -864,6 +875,14 @@ impl Hub {
     async fn queue_note(&self, id: &AgentId, waiting: bool) {
         let Some(group) = self.groups.list().into_iter().find(|g| groups::workers(&g.id).iter().any(|w| w == id.as_str()))
         else {
+            // A linked machine's orchestrator hears it on the stream it follows.
+            if workers::is_led(id.as_str()) {
+                let headline = self.headline(id, self.agent(id).and_then(|a| a.session_id), waiting).await;
+                match workers::note_news(id.as_str(), waiting, headline) {
+                    Ok(_) => self.bump(),
+                    Err(e) => tracing::warn!(agent = %id, "couldn't keep a worker's news for the machine that leads it: {e:#}"),
+                }
+            }
             return;
         };
         let place = {
@@ -877,12 +896,30 @@ impl Hub {
         };
         let Some((name, project, branch, session_id)) = place else { return };
         let headline = self.headline(id, session_id, waiting).await;
-        tracing::info!(agent = %id, group = %group.id, waiting, "queued worker news for the group's orchestrator");
+        self.push_note(&group.id, Note { agent: id.to_string(), name, project, branch, waiting, headline, machine: None });
+    }
+
+    fn push_note(&self, group: &str, note: Note) {
+        tracing::info!(agent = %note.agent, %group, waiting = note.waiting, "queued worker news for the group's orchestrator");
         let mut notes = self.notes.lock();
-        let pending = notes.entry(group.id).or_default();
-        pending.notes.push(Note { agent: id.to_string(), name, project, branch, waiting, headline });
+        let pending = notes.entry(group.to_string()).or_default();
+        pending.notes.push(note);
         if pending.notes.len() > 50 {
             pending.notes.remove(0);
+        }
+    }
+
+    /// Queues the news of a task's worker on a linked machine.
+    pub fn queue_remote_note(&self, task: &str, note: Note) {
+        self.push_note(task, note);
+    }
+
+    /// The tasks' workers on linked machines, and whether each is going, as
+    /// those machines last said.
+    pub fn set_remote_workers(&self, workers: HashMap<String, bool>) {
+        if *self.remote_workers.read() != workers {
+            *self.remote_workers.write() = workers;
+            self.bump();
         }
     }
 
@@ -953,7 +990,10 @@ impl Hub {
                 tree.agents.get(&AgentId::from(w.clone())).is_some_and(|a| {
                     !a.archived && matches!(a.status, AgentStatus::Running | AgentStatus::NeedsFeedback)
                 })
-            })
+            }) || {
+                let there = self.remote_workers.read();
+                workers.iter().any(|w| there.get(w) == Some(&true))
+            }
         };
         let queued = self.notes.lock().get(&group.id).is_some_and(|p| !p.notes.is_empty());
         if !active && !queued {
@@ -1088,6 +1128,7 @@ impl Hub {
             })
             .collect();
         drop(colors);
+        let mut led_by = workers::led_by(&self.auth);
         let agents = tree
             .agents
             .values()
@@ -1116,6 +1157,7 @@ impl Hub {
                     .and_then(|p| self.estimates.get(a.id.as_str(), p.submitted_at)),
                 role: a.role.as_str(),
                 issue_url: a.issue_url.clone(),
+                led_by: led_by.remove(a.id.as_str()),
             })
             .collect();
         let mut archived: Vec<ArchivedView> = tree
@@ -1133,6 +1175,7 @@ impl Hub {
             .collect();
         archived.sort_by(|a, b| b.archived_at.cmp(&a.archived_at).then_with(|| a.id.cmp(&b.id)));
         let (all_projects, all_worktrees, all_agents) = tree.refs();
+        let there = self.remote_workers.read().clone();
         let groups = self
             .groups
             .list()
@@ -1149,8 +1192,9 @@ impl Hub {
                     orchestrator_project: folder.map(|p| p.id.to_string()),
                     workers: groups::workers(&g.id)
                         .into_iter()
-                        .filter(|w| tree.agents.get(&AgentId::from(w.clone())).is_some_and(|a| !a.archived))
+                        .filter(|w| tree.agents.get(&AgentId::from(w.clone())).is_some_and(|a| !a.archived) || there.contains_key(w))
                         .collect(),
+                    remote: g.remote,
                     id: g.id,
                     name: g.name,
                 }
@@ -1237,6 +1281,8 @@ struct GroupView {
     orchestrator_project: Option<String>,
     /// The sessions it coordinates, oldest first.
     workers: Vec<String>,
+    /// A task's projects on linked machines.
+    remote: Vec<groups::Remote>,
 }
 
 #[derive(Serialize)]
@@ -1281,6 +1327,8 @@ struct AgentView {
     role: &'static str,
     /// The GitHub issue it was started for, as nebula keeps it.
     issue_url: Option<String>,
+    /// The linked machine's task that leads it, when one does.
+    led_by: Option<workers::LedBy>,
 }
 
 /// A turn waiting to be sized.
