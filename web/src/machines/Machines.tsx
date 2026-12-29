@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useLocation } from "react-router";
-import { api, apiPath, errorText, type Machine, type Me, type Nearby, type PairingCode } from "../api";
+import { api, apiPath, errorText, type LinkedMachine, type Machine, type Me, type Nearby, type PairingCode } from "../api";
 import { field, Switch } from "../components/form";
 import { Button, Card } from "../components/ui";
 import { MachineIcon } from "../map/District";
 import { useLive } from "../tree";
 
-/** How often the list of machines nearby is read while it's on screen. */
+/** How often the lists of machines nearby, and linked to this one, are read
+ * while they're on screen. */
 const NEARBY_EVERY_MS = 5000;
 
 /** Other machines' nebula-remote, linked to this one: their projects and
@@ -87,8 +88,85 @@ export function MachinesCard({ me }: { me: Me | null }) {
           <summary className="cursor-pointer text-sm text-muted select-none hover:text-text">Not listed? Type its address</summary>
           <LinkByAddress onLinked={setLinked} />
         </details>
+
+        <LinkedHere />
       </Card>
     </div>
+  );
+}
+
+/** The machines that can use this one, and the projects their orchestrators
+ * may work in. Changed only here, on this machine: not by them, nor from
+ * another machine's page. */
+function LinkedHere() {
+  const [machines, setMachines] = useState<LinkedMachine[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
+  const read = async () => {
+    try {
+      setMachines((await api<{ machines: LinkedMachine[] }>("/api/machines/linked")).machines);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+  useEffect(() => {
+    read();
+    const timer = setInterval(() => document.visibilityState === "visible" && read(), NEARBY_EVERY_MS);
+    return () => clearInterval(timer);
+  }, []);
+
+  const open = async (machine: string, project: string, open: boolean) => {
+    setError(null);
+    try {
+      await api(apiPath`/api/machines/linked/${machine}/project`, { body: { project, open } });
+    } catch (e) {
+      setError(errorText(e));
+    }
+    await read();
+  };
+
+  if (machines.length === 0 && !error) return null;
+  return (
+    <div className="mt-5">
+      <h3 className="text-xs font-semibold tracking-wide text-muted uppercase">Linked to this one</h3>
+      <p className="mt-1 text-sm text-muted">
+        These can already open this machine's sessions and terminals from their own page. Their orchestrators may start workers only
+        in the projects you turn on here.
+      </p>
+      <div className="mt-1 divide-y divide-line">
+        {machines.map((m) => (
+          <LinkedRow key={m.id} machine={m} onOpen={(project, on) => open(m.id, project, on)} />
+        ))}
+      </div>
+      {error && <p className="mt-1.5 text-sm text-red">{error}</p>}
+    </div>
+  );
+}
+
+function LinkedRow({ machine: m, onOpen }: { machine: LinkedMachine; onOpen: (project: string, open: boolean) => void }) {
+  const on = m.projects.filter((p) => p.open);
+  return (
+    <details className="py-3">
+      <summary className="flex cursor-pointer items-center gap-3 select-none">
+        <MachineIcon className="size-5 shrink-0 text-muted" />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-medium">{m.name}</span>
+          <span className="block truncate text-sm text-muted">
+            {on.length > 0 ? on.map((p) => p.name).join(", ") : "No projects on"}
+          </span>
+        </span>
+        <span className="shrink-0 rounded-lg bg-surface-2 px-3 py-2 text-sm">Projects…</span>
+      </summary>
+      <div className="mt-2 divide-y divide-line">
+        {m.projects.map((p) => (
+          <div key={p.id} className="flex items-center gap-3 py-2">
+            <span className="min-w-0 flex-1 truncate text-sm">{p.name}</span>
+            <Switch label={`Let ${m.name}'s orchestrators work in ${p.name}`} checked={p.open} onChange={(open) => onOpen(p.id, open)} />
+          </div>
+        ))}
+        {m.projects.length === 0 && <p className="py-2 text-sm text-muted">This machine has no projects yet.</p>}
+      </div>
+    </details>
   );
 }
 

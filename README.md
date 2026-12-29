@@ -457,6 +457,22 @@ with both machines would get everything twice, and both need a nebula-remote
 that has it. One sent while this machine was off or out of reach arrives once
 it's back, if it still stands.
 
+**Where another machine's orchestrators may work.** Under **Settings →
+Machines → Linked to this one**, each machine that was linked to this one has
+a list of this one's projects. Its orchestrators may start workers only in the
+ones you turn on, and none are on to begin with. It's set on the machine that
+does the work, not from the other one's page. From a terminal here it's
+`nebula-remote machines allow` and `deny`. Nothing asks for a worker yet:
+orchestrators that work across machines come next.
+
+A worker started that way gets a branch of its own that didn't exist before,
+and this machine's default harness and model. The other machine can read it,
+send it messages and let go of it, not answer its questions or permission
+prompts, and can't do any of that to a session it didn't start. It gets no new
+worker while four of its own are going, or after twenty in an hour. This
+limits its orchestrators, not the link: whoever can use that machine can still
+open this one's sessions and terminals from its page.
+
 Link them both ways if you'd like to be able to open either one. On the
 desktop the firewall rule in [Setup](#setup) already lets the Mac in. On the
 Mac, allow incoming connections when macOS asks.
@@ -483,6 +499,7 @@ machine's own ids or routes.
 | `nebula-remote pair` | Code + QR to pair a phone (at the Tailscale address when it's up), or to link another machine to this one |
 | `nebula-remote devices` | List paired devices |
 | `nebula-remote revoke <id>` | Unpair one (and drop its notifications) |
+| `nebula-remote machines` | Machines linked to this one, and the projects here their orchestrators may work in (`allow` / `deny <machine> --project <name>`) |
 | `nebula-remote group …` | Run by a group's orchestrator (see [Groups](#groups)) |
 | `nebula-remote task …` | Start and run task orchestrators (see [Task orchestrators](#task-orchestrators)) |
 | `nebula-remote overlaps [--project p] [--json]` | Files parallel branches both change (see [Overlaps](#overlaps)) |
@@ -495,7 +512,8 @@ machine's own ids or routes.
 
 Data lives in `~/.local/share/nebula-remote/` (TLS cert, VAPID key, paired
 device token hashes, linked machines and their tokens, which of their
-notifications were sent on, push subscriptions, notification settings, the map's
+notifications were sent on, the projects open to their orchestrators and the
+workers they started, push subscriptions, notification settings, the map's
 layout, groups and their orchestrators' folders, projects' rules and each
 session's rules report). The local CA is mkcert's, in
 `~/.local/share/mkcert/`. Its private key never leaves the PC.

@@ -15,6 +15,7 @@ use nebula_remote::presence::Presence;
 use nebula_remote::rules;
 use nebula_remote::transcript::Transcripts;
 use nebula_remote::voice::Speaker;
+use nebula_remote::workers;
 use axum_server::tls_rustls::RustlsConfig;
 use qrcode::render::unicode::Dense1x2;
 use qrcode::QrCode;
@@ -45,6 +46,12 @@ enum Command {
     Devices,
     /// Unpair a device by id (or a unique prefix of it).
     Revoke { id: String },
+    /// Machines linked to this one, and the projects here their
+    /// orchestrators may start workers in: none until you allow them.
+    Machines {
+        #[command(subcommand)]
+        command: Option<MachinesCommand>,
+    },
     /// Reissue the HTTPS certificate for this machine's current addresses.
     Cert(HostArgs),
     /// nebula's orchestrator session, which coordinates every project.
@@ -85,6 +92,23 @@ enum Command {
     /// map or the phone.
     #[command(subcommand)]
     Rules(RulesCommand),
+}
+
+#[derive(Subcommand)]
+enum MachinesCommand {
+    /// Let a linked machine's orchestrators start workers in a project here.
+    Allow(MachineProjects),
+    /// Stop them. Workers already there carry on as ordinary sessions.
+    Deny(MachineProjects),
+}
+
+#[derive(clap::Args)]
+struct MachineProjects {
+    /// The machine's id or name, as `nebula-remote machines` lists it.
+    machine: String,
+    /// The project's name or id; repeat for several.
+    #[arg(long = "project", value_name = "PROJECT", required = true)]
+    projects: Vec<String>,
 }
 
 #[derive(Subcommand)]
@@ -418,6 +442,11 @@ async fn main() -> Result<()> {
             println!("unpaired {} ({})", device.name, device.id);
             Ok(())
         }
+        Command::Machines { command } => match command {
+            None => workers::list_cli().await,
+            Some(MachinesCommand::Allow(m)) => workers::open_cli(&m.machine, &m.projects, true).await,
+            Some(MachinesCommand::Deny(m)) => workers::open_cli(&m.machine, &m.projects, false).await,
+        },
         Command::Cert(args) => {
             let hosts = cert_hosts(host(&args)?, config::tailnet().await.as_ref());
             cert::issue(&CertPaths::new(), &hosts)

@@ -473,7 +473,7 @@ pub async fn send_message(id: &AgentId, text: &str, dismiss: bool) -> Result<()>
 /// control character. A terminal can't tell typed text from keys, so an
 /// escape sequence in it would end a paste early, or be a key press. The
 /// text can come from anywhere: a worker's answer, a web page someone copied.
-fn typable(text: &str) -> String {
+pub(crate) fn typable(text: &str) -> String {
     text.replace("\r\n", "\n")
         .chars()
         .map(|c| if c == '\r' { '\n' } else { c })

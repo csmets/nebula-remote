@@ -65,6 +65,16 @@ export interface PairingCode {
   urls: string[];
 }
 
+/** A machine that was linked to this one, and which of this machine's
+ * projects its orchestrators may start workers in. */
+export interface LinkedMachine {
+  /** Its device id here, as `nebula-remote machines` lists it. */
+  id: string;
+  name: string;
+  linked_at: number;
+  projects: { id: string; name: string; open: boolean }[];
+}
+
 /** Another machine's nebula-remote, linked to this one: its sessions are in
  * the tree too, each item tagged with its id. */
 export interface Machine {
