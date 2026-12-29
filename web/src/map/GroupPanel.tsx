@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ago, api, apiPath, errorText, machineById, type Agent, type Group, type Project, type Tree } from "../api";
+import { ago, api, apiPath, errorText, groupProjects, machineById, openHere, type Agent, type Group, type Project, type RemoteProject, type Tree } from "../api";
 import { field, Label } from "../components/form";
 import { tint } from "./colors";
 import { useNow } from "../components/ui";
@@ -34,6 +34,14 @@ function groupOf(tree: Tree, projectId: string): Group | undefined {
 function candidates(tree: Tree) {
   const hidden = orchestratorProjects(tree);
   return tree.projects.filter((p) => !hidden.has(p.id)).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Whether one orchestrator can work in all of these. On one machine it runs
+ * there; across machines a task's runs here, in the ones the others have
+ * opened to it. */
+function together(tree: Tree, projects: Project[], task: boolean) {
+  const machines = new Set(projects.map((p) => p.machine ?? ""));
+  return machines.size <= 1 || (task && projects.every((p) => !p.machine || openHere(tree, p)));
 }
 
 /** The group's icon, in a task's own color. */
@@ -71,15 +79,21 @@ export function NewGroupPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const options = useMemo(() => candidates(tree), [tree]);
-  // The machine the picked projects are on ("" this one); null: none picked.
-  const pickedOn = picked.length > 0 ? (tree.projects.find((p) => p.id === picked[0])?.machine ?? "") : null;
+  const pickedProjects = options.filter((p) => picked.includes(p.id));
+  const machines = [...new Set(pickedProjects.map((p) => p.machine ?? ""))];
+  // Across machines, a task's orchestrator runs here.
+  const across = machines.length > 1;
+  const runsOn = across ? undefined : machineById(tree, machines[0]);
+  const closed = task && options.some((p) => p.machine && !openHere(tree, p));
 
   const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
   const create = async () => {
     setBusy(true);
     setError(null);
     try {
-      const body = task ? { name, projects: picked, kind: "task", brief } : { name, projects: picked };
+      const here = pickedProjects.filter((p) => !across || !p.machine).map((p) => p.id);
+      const remote = across ? pickedProjects.filter((p) => p.machine).map((p) => ({ machine: p.machine, project: p.id })) : [];
+      const body = task ? { name, projects: here, remote, kind: "task", brief } : { name, projects: here };
       const made = await api<{ group_id: string; error: string | null }>("/api/groups", { body });
       onCreated({ kind: "group", id: made.group_id, note: made.error ?? undefined });
     } catch (e) {
@@ -134,9 +148,8 @@ export function NewGroupPanel({
             {options.map((p) => {
               // Tasks share projects; a group's frame holds a project alone.
               const taken = task ? undefined : groupOf(tree, p.id);
-              // Its orchestrator runs on one machine, so its projects are all there.
-              const elsewhere = pickedOn !== null && (p.machine ?? "") !== pickedOn && !picked.includes(p.id);
               const machine = machineById(tree, p.machine);
+              const elsewhere = !picked.includes(p.id) && !together(tree, [...pickedProjects, p], task);
               return (
                 <li key={p.id}>
                   <label className={`flex items-center gap-3 px-3 py-2.5 ${taken || elsewhere ? "opacity-50" : "cursor-pointer hover:bg-surface-2"}`}>
@@ -155,7 +168,11 @@ export function NewGroupPanel({
                       <span className="block truncate font-mono text-xs text-muted">{p.path}</span>
                     </span>
                     {taken && <span className="shrink-0 text-xs text-muted">in {taken.name}</span>}
-                    {!taken && elsewhere && <span className="shrink-0 text-xs text-muted">another machine</span>}
+                    {!taken && elsewhere && (
+                      <span className="shrink-0 text-xs text-muted">
+                        {task && machine && !openHere(tree, p) ? (machine.online ? "not open to this machine" : "can't be reached") : "another machine"}
+                      </span>
+                    )}
                   </label>
                 </li>
               );
@@ -165,10 +182,17 @@ export function NewGroupPanel({
           <span className="block text-xs text-muted">
             {task
               ? picked.length === 0
-                ? "None picked: it may work in any project. Other orchestrators can work in the same projects; it keeps to its own worktrees, which get its color on the map."
+                ? "None picked: it may work in any project on this machine. Other orchestrators can work in the same projects; it keeps to its own worktrees, which get its color on the map."
                 : "It works only in the projects you pick, in worktrees of its own that get its color on the map. Other orchestrators can work there too."
               : "Each project stays where it is on disk. The group gets its own orchestrator, which can read every project you pick and starts a worker in each to build its part."}
           </span>
+          {across && <span className="block text-xs text-muted">The orchestrator runs on this machine and starts workers on each.</span>}
+          {task && runsOn && <span className="block text-xs text-muted">The orchestrator runs on {runsOn.name}, where its projects are.</span>}
+          {closed && (
+            <span className="block text-xs text-muted">
+              To work across machines, turn the project on on the machine it's on: Settings → Machines → Linked to this one.
+            </span>
+          )}
         </div>
         {error && <p className="rounded-lg bg-red/10 p-3 text-sm text-red">{error}</p>}
         <button type="submit" disabled={busy || !ready} className={primary}>
@@ -209,6 +233,8 @@ export function GroupPanel({
   const state = orchestratorState(orchestrator);
   const task = group.kind === "task";
   const noun = task ? "task" : "group";
+  // Its workers on another machine are started by its orchestrator alone.
+  const onlyRemote = group.projects.length === 0 && (group.remote ?? []).length > 0;
   // A session of the task's own: one of its workers, in its color.
   const newSession = () => onSelect({ kind: "new", task: group.id, project: group.projects.length === 1 ? group.projects[0] : undefined });
 
@@ -231,14 +257,14 @@ export function GroupPanel({
         subtitle={
           renaming ? undefined : (
             <span>
-              {members.map((p) => p.name).join(" + ") || (task ? "any project" : "no projects")} ·{" "}
+              {groupProjects(tree, group).join(" + ") || (task ? "any project" : "no projects")} ·{" "}
               <span className={state.className}>orchestrator {state.text}</span>
             </span>
           )
         }
         actions={
           <>
-            {task && (
+            {task && !onlyRemote && (
               <button
                 onClick={newSession}
                 className="flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-sm font-medium text-muted hover:bg-surface-2 hover:text-text"
@@ -250,7 +276,7 @@ export function GroupPanel({
             <Menu
               label={task ? "Task actions" : "Group actions"}
               items={[
-                task && { label: "New session", keys: "N", hint: "One of its workers, in its color", onClick: newSession },
+                task && !onlyRemote && { label: "New session", keys: "N", hint: "One of its workers, in its color", onClick: newSession },
                 { label: "Rename…", onClick: () => setRenaming(true) },
                 {
                   label: task ? "Workers and projects" : "Projects and workers",
@@ -417,10 +443,17 @@ function ProjectsTab({
       .map((a) => ({ agent: a, worktree: worktrees.get(a.worktree_id)! }));
   };
   const task = group.kind === "task";
-  const anywhere = task && members.length === 0;
-  // Tasks share projects: any not already picked. A group's frame holds a
-  // project alone.
-  const addable = candidates(tree).filter((p) => (task ? !group.projects.includes(p.id) : !groupOf(tree, p.id)));
+  const remote = group.remote ?? [];
+  const anywhere = task && members.length === 0 && remote.length === 0;
+  // Tasks share projects: any not already picked, and for one here the ones
+  // other machines opened. A group's frame holds a project alone.
+  const addable = candidates(tree).filter((p) =>
+    (p.machine ?? "") === (group.machine ?? "")
+      ? task
+        ? !group.projects.includes(p.id)
+        : !groupOf(tree, p.id)
+      : task && !group.machine && openHere(tree, p) && !remote.some((r) => r.machine === p.machine && r.project === p.id),
+  );
   // A task kept to no projects lists the ones its workers are in.
   const sections = anywhere
     ? candidates(tree).filter((p) => sessionsIn(p.id).some((s) => workers.has(s.agent.id)))
@@ -429,6 +462,10 @@ function ProjectsTab({
   const setProjects = (projects: string[]) => {
     onError(null);
     api(apiPath`/api/groups/${group.id}`, { body: { projects } }).catch((e) => onError(errorText(e)));
+  };
+  const setRemote = (remote: Pick<RemoteProject, "machine" | "project">[]) => {
+    onError(null);
+    api(apiPath`/api/groups/${group.id}`, { body: { remote } }).catch((e) => onError(errorText(e)));
   };
   const setWorker = (session: string, track: boolean) => {
     onError(null);
@@ -439,7 +476,7 @@ function ProjectsTab({
     <div className="min-h-0 flex-1 overflow-y-auto">
       {anywhere && (
         <p className="border-b border-line px-4 py-3 text-sm text-muted">
-          This task may work in any project.{" "}
+          This task may work in any project on {machineById(tree, group.machine)?.name ?? "this machine"}.{" "}
           {sections.length === 0 ? "It has no workers yet." : "Its workers are below."} Add a project to keep it to some.
         </p>
       )}
@@ -461,7 +498,7 @@ function ProjectsTab({
                   className="shrink-0 rounded-md px-2 py-1 text-xs text-muted hover:bg-surface-2 hover:text-red"
                   title={
                     task
-                      ? members.length === 1
+                      ? members.length === 1 && remote.length === 0
                         ? "Stop keeping the task to this project: it may then work in any"
                         : "Take this project out of the task; it stays in nebula"
                       : "Take this project out of the group; it stays in nebula"
@@ -501,6 +538,58 @@ function ProjectsTab({
           </section>
         );
       })}
+      {remote.map((r) => {
+        const machine = group.machine ? undefined : machineById(tree, r.machine);
+        const project = machine && tree.projects.find((p) => p.id === r.project && p.machine === r.machine);
+        const mine = project ? sessionsIn(project.id).filter((s) => workers.has(s.agent.id)) : [];
+        const open = project && machine.open_projects?.includes(project.id);
+        return (
+          <section key={`${r.machine}:${r.project}`} className="border-b border-line">
+            <div className="flex items-center gap-2 px-4 pt-3 pb-1.5">
+              {project ? (
+                <Crumb onClick={() => onSelect({ kind: "project", id: project.id })}>
+                  <span className="font-semibold">{project.name}</span>
+                </Crumb>
+              ) : (
+                <span className="font-semibold">{r.name}</span>
+              )}
+              <span className="min-w-0 flex-1 truncate text-xs text-muted">on {machine?.name ?? "another machine"}</span>
+              {!group.machine && (
+                <button
+                  onClick={() => setRemote(remote.filter((o) => o !== r))}
+                  className="shrink-0 rounded-md px-2 py-1 text-xs text-muted hover:bg-surface-2 hover:text-red"
+                  title={
+                    members.length === 0 && remote.length === 1
+                      ? "Stop keeping the task to this project: it may then work in any on this machine"
+                      : "Take this project out of the task; its workers there carry on"
+                  }
+                >
+                  Remove
+                </button>
+              )}
+            </div>
+            {machine && !machine.online && <p className="px-4 pb-1 text-xs text-amber">Can't be reached: its workers show as they last were.</p>}
+            {machine?.online && !open && (
+              <p className="px-4 pb-1 text-xs text-amber">
+                Not open to this machine: turn it on on {machine.name}, in Settings → Machines → Linked to this one.
+              </p>
+            )}
+            <ul className="pb-2">
+              {mine.map(({ agent, worktree }) => (
+                <SessionRow
+                  key={agent.id}
+                  agent={agent}
+                  branch={worktree.is_main ? "root" : worktree.branch}
+                  now={now}
+                  onOpen={() => onSelect({ kind: "agent", id: agent.id })}
+                  action={{ label: "Release", title: "The orchestrator stops hearing about it, and it's an ordinary session there", onClick: () => setWorker(agent.id, false) }}
+                />
+              ))}
+              {mine.length === 0 && <li className="px-4 py-1.5 text-sm text-muted">No workers here yet.</li>}
+            </ul>
+          </section>
+        );
+      })}
       <div className="space-y-2 px-4 py-4">
         <span className="text-xs font-semibold tracking-wide text-muted uppercase">{task ? "Keep it to a project" : "Add a project"}</span>
         <div className="flex gap-2">
@@ -508,14 +597,16 @@ function ProjectsTab({
             <option value="">{addable.length ? "Pick a project…" : task ? "It keeps to every project already" : "Every project is in a group"}</option>
             {addable.map((p) => (
               <option key={p.id} value={p.id}>
-                {p.name}
+                {p.machine && p.machine !== group.machine ? `${p.name} — on ${machineById(tree, p.machine)?.name ?? "another machine"}` : p.name}
               </option>
             ))}
           </select>
           <button
             disabled={!adding}
             onClick={() => {
-              setProjects([...group.projects, adding]);
+              const p = addable.find((a) => a.id === adding);
+              if (p?.machine && p.machine !== group.machine) setRemote([...remote, { machine: p.machine, project: p.id }]);
+              else setProjects([...group.projects, adding]);
               setAdding("");
             }}
             className="flex h-11 shrink-0 items-center gap-1.5 rounded-lg bg-surface-2 px-3 text-sm font-medium hover:bg-line disabled:opacity-50"

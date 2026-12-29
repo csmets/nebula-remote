@@ -80,6 +80,7 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/agents/{id}/unarchive", post(unarchive))
         .route("/agents/{id}/delete", post(delete_agent))
         .route("/agents/{id}/rename", post(rename_agent))
+        .route("/agents/{id}/take-back", post(take_back))
         .route("/agents/{id}/terminal", get(terminal))
         .route("/agents/{id}/shells", get(background_shells))
         .route("/agents/{id}/shells/{shell}/output", get(background_shell_output))
@@ -455,6 +456,8 @@ async fn open_project(State(state): State<AppState>, Path(id): Path<String>, Jso
     }
     state.auth.open_project(&machine.id, &body.project, body.open).map_err(bad)?;
     tracing::info!(machine = %machine.name, project = %body.project, open = body.open, "changed where a linked machine's orchestrators may work");
+    // It's told on the stream it follows.
+    state.hub.groups_changed();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -490,10 +493,14 @@ struct TreeQuery {
     local: Option<String>,
 }
 
-/// The tree: this machine's, with its linked machines' folded in.
-fn full_view(state: &AppState, local: bool) -> serde_json::Value {
+/// The tree: this machine's, with its linked machines' folded in. A linked
+/// machine asks for the first alone, and gets what's its own here with it.
+fn full_view(state: &AppState, local: bool, device: &Device) -> serde_json::Value {
     let mut view = serde_json::to_value(state.hub.view()).unwrap_or_default();
     if local {
+        if state.auth.is_machine(&device.id) {
+            view["link"] = serde_json::to_value(crate::workers::for_link(&state.hub, &state.auth, device)).unwrap_or_default();
+        }
         return view;
     }
     if let Some(fields) = view.as_object_mut() {
@@ -506,8 +513,8 @@ fn full_view(state: &AppState, local: bool) -> serde_json::Value {
     }
 }
 
-async fn tree(State(state): State<AppState>, Query(q): Query<TreeQuery>) -> Json<serde_json::Value> {
-    Json(full_view(&state, q.local.is_some()))
+async fn tree(State(state): State<AppState>, Extension(device): Extension<Device>, Query(q): Query<TreeQuery>) -> Json<serde_json::Value> {
+    Json(full_view(&state, q.local.is_some(), &device))
 }
 
 /// The whole tree on connect and again after every change. It is a few KB,
@@ -529,12 +536,13 @@ async fn events(
     };
     let checks = tokio_stream::wrappers::IntervalStream::new(tokio::time::interval(std::time::Duration::from_secs(30))).map(|_| false);
     let auth = state.auth.clone();
+    let id = device.id.clone();
     let stream = changes
         .merge(checks)
-        .take_while(move |_| auth.devices().iter().any(|d| d.id == device.id))
+        .take_while(move |_| auth.devices().iter().any(|d| d.id == id))
         .filter(|changed| *changed)
         .map(move |_| {
-            let json = serde_json::to_string(&full_view(&state, local)).unwrap_or_default();
+            let json = serde_json::to_string(&full_view(&state, local, &device)).unwrap_or_default();
             Ok(Event::default().event("state").data(json))
         });
     Sse::new(stream).keep_alive(KeepAlive::default())
@@ -711,6 +719,15 @@ async fn keys(State(state): State<AppState>, Path(id): Path<String>, Json(body):
 async fn archive(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
     let id = known(&state, id)?;
     crate::daemon::acked(ClientRequest::ArchiveAgent { req_id: 1, id }, 1).await.map_err(failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Takes a session back from the linked machine whose orchestrator leads
+/// it: it carries on, as this machine's own.
+async fn take_back(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    let id = known(&state, id)?;
+    crate::workers::let_go(id.as_str()).map_err(failed)?;
+    state.hub.groups_changed();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1542,6 +1559,30 @@ struct NewGroup {
     color: Option<String>,
     /// What a task is for: its orchestrator's first prompt.
     brief: Option<String>,
+    /// A task's projects on linked machines.
+    #[serde(default)]
+    remote: Vec<RemotePick>,
+}
+
+#[derive(Deserialize)]
+struct RemotePick {
+    machine: String,
+    project: String,
+}
+
+/// Projects on linked machines a task may have: ones open to this machine's
+/// orchestrators, or that it has already.
+fn remote_projects(state: &AppState, picks: Vec<RemotePick>, had: &[crate::groups::Remote]) -> ApiResult<Vec<crate::groups::Remote>> {
+    picks
+        .into_iter()
+        .map(|p| {
+            if let Some(same) = had.iter().find(|h| h.machine == p.machine && h.project == p.project) {
+                return Ok(same.clone());
+            }
+            let name = state.peers.open_project(&p.machine, &p.project).map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
+            Ok(crate::groups::Remote { machine: p.machine, project: p.project, name: crate::transcript::clip(&screen::typable_line(&name), 60) })
+        })
+        .collect()
 }
 
 /// Projects a group may hold: ones nebula has, and no orchestrator's folder.
@@ -1572,10 +1613,14 @@ struct GroupMade {
 /// Makes a group or a task orchestrator, and starts its orchestrator.
 async fn new_group(State(state): State<AppState>, Json(body): Json<NewGroup>) -> ApiResult<Json<GroupMade>> {
     let projects = group_projects(&state, body.projects)?;
+    let remote = remote_projects(&state, body.remote, &[])?;
+    if !remote.is_empty() && body.kind == crate::groups::Kind::Group {
+        return Err(bad("a group's projects are all on one machine: a task orchestrator can work across machines"));
+    }
     let group = match body.kind {
         crate::groups::Kind::Group => state.hub.groups.create(&body.name, projects),
         crate::groups::Kind::Task => {
-            state.hub.groups.create_task(&body.name, projects, body.color.as_deref(), body.brief.as_deref())
+            state.hub.groups.create_task(&body.name, projects, remote, body.color.as_deref(), body.brief.as_deref())
         }
     }
     .map_err(action_failed)?;
@@ -1608,6 +1653,7 @@ async fn start_group_orchestrator(State(state): State<AppState>, Path(id): Path<
 struct EditGroup {
     name: Option<String>,
     projects: Option<Vec<String>>,
+    remote: Option<Vec<RemotePick>>,
 }
 
 /// Renames a group or sets its projects, and tells its orchestrator's
@@ -1615,7 +1661,8 @@ struct EditGroup {
 async fn edit_group(State(state): State<AppState>, Path(id): Path<String>, Json(body): Json<EditGroup>) -> ApiResult<StatusCode> {
     let before = known_group(&state, &id)?;
     let projects = body.projects.map(|p| group_projects(&state, p)).transpose()?;
-    let group = state.hub.groups.edit(&id, body.name.as_deref(), projects).map_err(action_failed)?;
+    let remote = body.remote.map(|r| remote_projects(&state, r, &before.remote)).transpose()?;
+    let group = state.hub.groups.edit(&id, body.name.as_deref(), projects, remote).map_err(action_failed)?;
     state.hub.groups_changed();
     if crate::groups::folder(&id).exists() {
         crate::groups::write_folder(&group, &state.hub.members(&group)).map_err(failed)?;
@@ -1654,6 +1701,8 @@ async fn group_worker(State(state): State<AppState>, Path(id): Path<String>, Jso
             return Err(bad("that session is an orchestrator, not a worker"));
         }
         crate::groups::track(&id, agent.as_str()).map_err(failed)?;
+    } else if let Some(there) = crate::groups::remote_workers(&id).into_iter().find(|w| w.session == body.session) {
+        crate::remote::release(&state.peers, &id, &there).await.map_err(failed)?;
     } else {
         crate::groups::release(&id, &body.session).map_err(failed)?;
     }
@@ -1665,12 +1714,25 @@ async fn group_worker(State(state): State<AppState>, Path(id): Path<String>, Jso
 /// session stops); the projects and their sessions stay as they are.
 async fn delete_group(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
     known_group(&state, &id)?;
+    tracing::info!(group = %id, "deleting a group");
     if let Some(project) = state.hub.group_project(&id) {
         crate::daemon::acked(ClientRequest::RemoveProject { req_id: 1, id: project }, 1).await.map_err(failed)?;
     }
+    let there = crate::groups::remote_workers(&id);
     state.hub.groups.remove(&id).map_err(failed)?;
     crate::groups::forget(&id);
-    tracing::info!(group = %id, "deleted a group");
+    // Its workers on other machines are ordinary sessions there now. One that
+    // can't be reached keeps them as led, by a task that never asks again.
+    tokio::spawn({
+        let peers = state.peers.clone();
+        async move {
+            for w in there {
+                if let Err(e) = crate::remote::release(&peers, &id, &w).await {
+                    tracing::warn!(agent = %w.session, "couldn't let go of an ended task's worker: {e:#}");
+                }
+            }
+        }
+    });
     state.hub.groups_changed();
     Ok(StatusCode::NO_CONTENT)
 }

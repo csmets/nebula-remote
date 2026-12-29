@@ -415,9 +415,15 @@ export function useAgentActions(agent: Agent, onArchived: () => void) {
     api(apiPath`/api/agents/${agent.id}/keys`, { body: { data: "\u001b" } }).catch((e) => setError(errorText(e)));
   };
 
+  const takeBack = () => {
+    setError(null);
+    api(apiPath`/api/agents/${agent.id}/take-back`, { method: "POST" }).catch((e) => setError(errorText(e)));
+  };
+
   const items = [
     { label: "Rename…", onClick: () => setRenaming(true) },
     agent.status === "running" && { label: "Interrupt", hint: "Stops the current turn", keys: "Esc", onClick: interrupt },
+    agent.led_by && { label: `Take it back from ${agent.led_by.machine}`, hint: "Its orchestrator can't read or message it any more", onClick: takeBack },
     { label: "Restart…", hint: "Its CLI is killed and resumed", onClick: () => setAsking("restart") },
     { label: "Archive…", danger: true, onClick: () => setAsking("archive") },
   ];

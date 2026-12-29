@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
-import { api, machineById, type Tree } from "../api";
+import { api, groupProjects, machineById, type Tree } from "../api";
 import { useStoredWidth } from "../components/resize";
 import { HourglassIcon, useNow } from "../components/ui";
 import { useLive } from "../tree";
@@ -1069,7 +1069,7 @@ function Search({ tree, onPick, onClose }: { tree: Tree; onPick: (p: Pick) => vo
       out.push({ kind: "project", id: p.id, label: p.name, sub: "project", hay: p.name.toLowerCase(), rank: 5 });
     }
     for (const g of tree.groups) {
-      const names = g.projects.map((id) => projectName.get(id) ?? "").filter(Boolean);
+      const names = groupProjects(tree, g);
       const task = g.kind === "task";
       const sub = task ? `task orchestrator · ${names.join(" + ") || "any project"}` : `group · ${names.join(" + ")}`;
       out.push({ kind: "group", id: g.id, label: g.name, sub, hay: `${g.name} ${names.join(" ")} ${task ? "task orchestrator" : "group"}`.toLowerCase(), rank: 5 });

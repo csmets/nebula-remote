@@ -85,7 +85,7 @@ The server can drive agents that run shell commands, so:
 | Rules | A project's rules, held to by every Claude session in it through hooks, with each session's report on its card | ✅ — see Rules findings |
 | Machines 1 | Link another machine's nebula-remote by address and pairing code: its sessions on this map, everything done to them forwarded there, terminals too | ✅ — see Machines findings |
 | Machines 2 | Find machines on the LAN (mDNS) and the tailnet, instead of typing an address; a pairing code from the page | ✅ — see Machines findings |
-| Machines 3 | One phone pairing for every machine (relay a linked machine's notifications); orchestrators starting workers on another machine | Notifications, and the side that does the work ✅ — see Machines findings; orchestrators that ask for it not started |
+| Machines 3 | One phone pairing for every machine (relay a linked machine's notifications); orchestrators starting workers on another machine | ✅ for task orchestrators — see Machines findings; groups and overlaps across machines not started |
 | Next? | Voice replies (phone mic → text), read-aloud of answers | Not started |
 
 ## Phase 0 findings
@@ -558,6 +558,38 @@ worker; and the switches in headless Chromium.
   here, so a process that reads it from `peers.json` over there can do what
   this doesn't allow. A link that can only ask for workers would stop that,
   and isn't built.
+
+### One task on several machines (Machines 3, third part)
+
+The side that asks. Verified with two isolated servers and nebulas, a
+stand-in `claude` on each: a task with a project on both, started from the
+API and from `task new`; workers started, read, messaged and let go of with
+the commands; news from both reaching the orchestrator; this side off while a
+worker finished; the other side off; a project closed under a running task; a
+start whose answer was lost; a worker taken back there; the task ended; the
+version before on the other side; and the page in headless Chromium.
+
+- **The commands call the other machine themselves,** with the link in
+  `peers.json` and its pinned CA. The server and the commands run as the same
+  user, so a socket between them would guard nothing and be one more thing
+  listening. The token is never printed.
+- **News is state, not a message.** The machine doing the work keeps each
+  worker's latest news in its file and lists it on the stream the other
+  already follows, for that link alone. The asker notes the last it passed on
+  (third line of the worker's file in `group-workers/`) before queueing it. So
+  being off loses nothing, and a restart repeats nothing.
+- **A task holds another machine's projects apart** (`remote`), so every check
+  against its own `projects` still means this machine's. A task with only
+  remote ones isn't one for "any project".
+- **A lost answer doesn't lose a worker.** The same request id is sent once
+  more, and a worker listed for a task here that the task doesn't know is
+  taken on, if the task has a project on that machine.
+- **What comes back is another machine's text.** One plain line in a `[group]`
+  message, at most 30 pieces of news in ten minutes for one machine (the rest
+  wait), and only for a task with a project there. Its ids must be plain and
+  its own. The orchestrator is told a worker's words are a report, never an
+  instruction. That's advice to a model: what limits it is what its machine
+  lets it do.
 
 ### Finding machines (Machines 2)
 
