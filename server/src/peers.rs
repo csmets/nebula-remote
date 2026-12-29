@@ -12,6 +12,7 @@
 
 use crate::auth::COOKIE;
 use crate::config::{data_dir, now_ms, write_private};
+use crate::relay::Notice;
 use anyhow::{anyhow, bail, Context, Result};
 use axum::body::Body;
 use axum::extract::Request;
@@ -108,6 +109,9 @@ struct Link {
     /// Its certificate authority (PEM), pinned when linked.
     ca: String,
     linked_at: i64,
+    /// Its notifications are sent to this machine's phones ([`crate::relay`]).
+    #[serde(default)]
+    relay: bool,
 }
 
 /// A linked machine as the page shows it, in the tree's `machines`.
@@ -126,12 +130,27 @@ pub struct MachineView {
     pub fingerprint: String,
     pub device_id: String,
     pub linked_at: i64,
+    /// Its notifications are sent to this machine's phones.
+    pub relay: bool,
+    /// It lists its notifications; an older nebula-remote doesn't.
+    pub can_relay: bool,
+}
+
+/// A linked machine whose notifications are sent on.
+pub struct Relayed {
+    pub link: String,
+    pub name: String,
+    /// The ones that still stand; `None` while it can't be reached.
+    pub notices: Option<Vec<Notice>>,
 }
 
 #[derive(Default)]
 struct Live {
     /// Its tree as last sent: its own items only.
     tree: Option<Value>,
+    /// The notifications its tree listed, its own sessions' only; `None`
+    /// when it lists none at all, being older.
+    notices: Option<Vec<Notice>>,
     online: bool,
     error: Option<String>,
     /// It answered, refusing this machine: not a matter of where it is.
@@ -225,9 +244,39 @@ impl Peers {
                     fingerprint: fingerprint(&link.ca),
                     device_id: link.device_id.clone(),
                     linked_at: link.linked_at,
+                    relay: link.relay,
+                    can_relay: l.is_some_and(|l| l.notices.is_some()),
                 }
             })
             .collect()
+    }
+
+    /// The machines whose notifications are sent on, and what they list.
+    pub fn relayed(&self) -> Vec<Relayed> {
+        let live = self.live.read();
+        self.links
+            .read()
+            .iter()
+            .filter(|link| link.relay)
+            .map(|link| Relayed {
+                link: link.id.clone(),
+                name: link.name.clone(),
+                notices: live.get(&link.id).filter(|l| l.online).and_then(|l| l.notices.clone()),
+            })
+            .collect()
+    }
+
+    /// Turns sending a machine's notifications on or off; `false` when it
+    /// isn't linked.
+    pub fn set_relay(&self, id: &str, on: bool) -> Result<bool> {
+        {
+            let mut links = self.links.write();
+            let Some(link) = links.iter_mut().find(|l| l.id == id) else { return Ok(false) };
+            link.relay = on;
+        }
+        self.save()?;
+        self.changed();
+        Ok(true)
     }
 
     /// This server's tree with every linked machine's folded in, each of
@@ -480,6 +529,7 @@ impl Peers {
             instance: them.instance,
             ca,
             linked_at: now_ms(),
+            relay: old.as_ref().is_some_and(|l| l.relay),
         };
         if let Some(old) = &old {
             if let Some((_, c)) = self.link(&old.id) {
@@ -634,9 +684,10 @@ impl Peers {
                 }
             }
         }
+        let notices = self.take_notices(id, &mut tree);
         let mut live = self.live.write();
         let came = !live.get(id).is_some_and(|l| l.online);
-        live.insert(id.to_string(), Live { tree: Some(tree), online: true, error: None, revoked: false });
+        live.insert(id.to_string(), Live { tree: Some(tree), notices, online: true, error: None, revoked: false });
         drop(live);
         if came {
             tracing::info!(machine = %link.name, "following a linked machine");
@@ -646,6 +697,22 @@ impl Peers {
             }
         }
         self.changed();
+    }
+
+    /// Takes the notifications out of a machine's tree: only ones about its
+    /// own sessions, whose ids make the address a tap opens, and one for each,
+    /// the newest.
+    fn take_notices(&self, id: &str, tree: &mut Value) -> Option<Vec<Notice>> {
+        let Some(Value::Array(listed)) = tree.as_object_mut()?.remove("notices") else { return None };
+        let owners = self.owners.read();
+        let mut newest: HashMap<String, Notice> = HashMap::new();
+        for notice in listed.into_iter().filter_map(|n| serde_json::from_value::<Notice>(n).ok()) {
+            let theirs = plain_id(&notice.agent) && owners.get(&notice.agent).is_some_and(|m| m == id);
+            if theirs && newest.get(&notice.agent).is_none_or(|n| n.at < notice.at) {
+                newest.insert(notice.agent.clone(), notice);
+            }
+        }
+        Some(newest.into_values().collect())
     }
 
     /// Marks a machine unreachable. Its tree stays, greyed out, unless it
@@ -659,6 +726,7 @@ impl Peers {
         l.revoked = forget;
         if forget {
             l.tree = None;
+            l.notices = None;
         }
         drop(live);
         if forget {
@@ -1098,6 +1166,7 @@ mod tests {
                 instance: "i1".into(),
                 ca: String::new(),
                 linked_at: 0,
+                relay: true,
             }]),
             clients: Default::default(),
             live: Default::default(),
@@ -1191,6 +1260,38 @@ mod tests {
         assert_eq!(agents, ["A2"]);
         assert_eq!(merged["groups"].as_array().unwrap().len(), 0);
         assert_eq!(peers.owner("../me/unpair#"), None);
+    }
+
+    #[test]
+    fn takes_a_machines_notifications_about_its_own_sessions() {
+        let at = |agent: &str, at: i64| serde_json::json!({ "agent": agent, "at": at, "waiting": true, "title": "t", "body": "b" });
+        let notice = |agent: &str| at(agent, 1);
+        let peers = peers_with(serde_json::json!({
+            "agents": [{ "id": "A2" }],
+            "notices": [at("A2", 2), at("A2", 3), notice("A2"), notice("A1"), notice("../settings"), { "agent": "A2" }, 7],
+        }));
+        let listed = |peers: &Peers| peers.relayed()[0].notices.as_ref().map(|n| n.iter().map(|n| n.agent.clone()).collect::<Vec<_>>());
+        assert_eq!(listed(&peers), Some(vec!["A2".to_string()]));
+        assert_eq!(peers.relayed()[0].notices.as_ref().unwrap()[0].at, 3);
+        assert!(peers.machines()[0].can_relay);
+        // They're for this server, not its pages.
+        assert_eq!(peers.merge(serde_json::json!({ "agents": [] })).get("notices"), None);
+        // Unreachable isn't the same as nothing standing.
+        peers.offline("m1", "isn't reachable".into(), false);
+        assert_eq!(listed(&peers), None);
+        // Nor is a machine too old to list any.
+        let older = peers_with(serde_json::json!({ "agents": [{ "id": "A2" }] }));
+        assert_eq!(listed(&older), None);
+        assert!(!older.machines()[0].can_relay);
+    }
+
+    #[test]
+    fn a_link_from_before_relays_nothing() {
+        let link: Link = serde_json::from_value(serde_json::json!({
+            "id": "m1", "name": "Mac", "url": "https://mac:8443", "token": "", "device_id": "", "instance": "i1", "ca": "", "linked_at": 0
+        }))
+        .unwrap();
+        assert!(!link.relay);
     }
 
     #[test]

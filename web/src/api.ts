@@ -81,6 +81,10 @@ export interface Machine {
   /** This machine's device id there, for `nebula-remote revoke`. */
   device_id: string;
   linked_at: number;
+  /** Its notifications are sent to this machine's phones too. */
+  relay: boolean;
+  /** Its nebula-remote is new enough for that. */
+  can_relay: boolean;
 }
 
 export interface FileDiff {

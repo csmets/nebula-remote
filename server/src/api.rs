@@ -63,6 +63,7 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/machines", post(link_machine))
         .route("/machines/nearby", get(nearby_machines))
         .route("/machines/{id}/unlink", post(unlink_machine))
+        .route("/machines/{id}/relay", post(relay_machine))
         .route("/state", get(tree))
         .route("/events", get(events))
         .route("/agents/{id}/transcript", get(transcript))
@@ -412,6 +413,19 @@ async fn unlink_machine(State(state): State<AppState>, Path(id): Path<String>) -
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+struct RelayMachine {
+    on: bool,
+}
+
+/// Whether a linked machine's notifications are sent to this one's phones.
+async fn relay_machine(State(state): State<AppState>, Path(id): Path<String>, Json(body): Json<RelayMachine>) -> ApiResult<StatusCode> {
+    if !state.peers.set_relay(&id, body.on).map_err(failed)? {
+        return Err((StatusCode::NOT_FOUND, "no such machine".into()));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Moves this device to the tailnet address: a pairing code that unpairs
 /// this device once the phone has paired there.
 async fn handoff(State(state): State<AppState>, Extension(device): Extension<Device>) -> ApiResult<Json<serde_json::Value>> {
@@ -446,8 +460,14 @@ struct TreeQuery {
 
 /// The tree: this machine's, with its linked machines' folded in.
 fn full_view(state: &AppState, local: bool) -> serde_json::Value {
-    let view = serde_json::to_value(state.hub.view()).unwrap_or_default();
-    if local || state.peers.is_empty() {
+    let mut view = serde_json::to_value(state.hub.view()).unwrap_or_default();
+    if local {
+        return view;
+    }
+    if let Some(fields) = view.as_object_mut() {
+        fields.remove("notices");
+    }
+    if state.peers.is_empty() {
         view
     } else {
         state.peers.merge(view)

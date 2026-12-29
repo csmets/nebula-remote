@@ -53,7 +53,8 @@ anyway. Once you've had no keyboard or mouse input for 2 minutes, or you lock
 the screen, whatever still needs you is sent. Anything you've dealt with at
 the desk in the meantime is never sent. Change the delay, or turn this off, in
 **Settings**. Mute a noisy project from its page (the bell) or in
-**Settings → Muted projects**.
+**Settings → Muted projects**. A [linked machine](#machines)'s can come to the
+same phone.
 
 ## What a finished session did
 
@@ -446,11 +447,19 @@ own id (`<id>.nebula-remote.invalid`, which each server adds to its own
 certificate) is accepted, at any address. A phone can pair with the same
 code; it needs only the first two groups.
 
-Link them both ways if you'd like to be able to open either one. Each
-machine still sends its own notifications, so pair the phone with each
-one whose notifications you want. On the desktop the firewall rule in
-[Setup](#setup) already lets the Mac in. On the Mac, allow incoming
-connections when macOS asks.
+**One phone for every machine.** Turn on **Send its notifications here too**
+under a linked machine in **Settings → Machines**, and when a session there
+needs you or finishes, the phones paired with this one hear it too, with that
+machine's name in the title. Tapping it opens the session here. That machine's own settings come
+first (its muted projects, your being at it), then this one's: while you're at
+this PC they wait too. It's off until you turn it on, since a phone paired
+with both machines would get everything twice, and both need a nebula-remote
+that has it. One sent while this machine was off or out of reach arrives once
+it's back, if it still stands.
+
+Link them both ways if you'd like to be able to open either one. On the
+desktop the firewall rule in [Setup](#setup) already lets the Mac in. On the
+Mac, allow incoming connections when macOS asks.
 
 Each server announces itself on the LAN over mDNS (`_nebula-remote._tcp`,
 on its LAN address only) and asks your tailnet's computers whether they
@@ -485,7 +494,8 @@ machine's own ids or routes.
 | `make uninstall-service` | Stop and remove the service |
 
 Data lives in `~/.local/share/nebula-remote/` (TLS cert, VAPID key, paired
-device token hashes, linked machines and their tokens, push subscriptions, notification settings, the map's
+device token hashes, linked machines and their tokens, which of their
+notifications were sent on, push subscriptions, notification settings, the map's
 layout, groups and their orchestrators' folders, projects' rules and each
 session's rules report). The local CA is mkcert's, in
 `~/.local/share/mkcert/`. Its private key never leaves the PC.

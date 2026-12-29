@@ -482,7 +482,7 @@ fn typable(text: &str) -> String {
 }
 
 /// [`typable`], on one line, for a field that Enter submits.
-fn typable_line(text: &str) -> String {
+pub(crate) fn typable_line(text: &str) -> String {
     typable(text).replace(['\n', '\t'], " ")
 }
 
