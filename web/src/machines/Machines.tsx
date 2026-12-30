@@ -3,6 +3,7 @@ import { useLocation } from "react-router";
 import { api, apiPath, errorText, type LinkedMachine, type Machine, type Me, type Nearby, type PairingCode } from "../api";
 import { field, Switch } from "../components/form";
 import { Button, Card } from "../components/ui";
+import { MachineColorPopover } from "../map/colors";
 import { MachineIcon } from "../map/District";
 import { useLive } from "../tree";
 
@@ -417,7 +418,7 @@ function MachineRow({ machine: m }: { machine: Machine }) {
   return (
     <div className="py-3">
       <div className="flex items-center gap-3">
-        <MachineIcon className={`size-5 shrink-0 ${m.online ? "text-muted" : "text-amber"}`} />
+        <MachineIcon className={`size-5 shrink-0 ${m.online ? "text-muted" : "text-amber"}`} color={m.color} />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className="truncate font-medium">{m.name}</span>
@@ -454,6 +455,15 @@ function MachineRow({ machine: m }: { machine: Machine }) {
       <p className="mt-1 text-xs text-muted">
         Fingerprint <span className="font-mono">{m.fingerprint}</span>
       </p>
+      {m.color && (
+        <div className="mt-3 flex items-start gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-medium">Color</div>
+            <p className="mt-0.5 text-sm text-muted">Its projects and sessions are outlined in it, on the map and in the inbox.</p>
+          </div>
+          <MachineColorPopover machine={m} machines={tree?.machines ?? []} />
+        </div>
+      )}
       <div className="mt-3 flex items-start gap-3">
         <div className="min-w-0 flex-1">
           <div className="text-sm font-medium">Send its notifications here too</div>

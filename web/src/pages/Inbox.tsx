@@ -5,6 +5,8 @@ import { BackgroundNote, BellIcon, Button, GearLink, Header, IssuesLink, MapLink
 import { DoneSection } from "../outcome/OutcomeCard";
 import { DecisionsLink } from "../decisions/Decisions";
 import { enablePush, pushState, type PushState } from "../push";
+import { machineOutline } from "../map/colors";
+import { MachineIcon } from "../map/District";
 import { useLive } from "../tree";
 import { TidyLink } from "../tidy/Tidy";
 
@@ -82,8 +84,9 @@ function Section({ title, agents, tree, now }: { title: string; agents: Agent[];
   );
 }
 
-function SessionCard({ agent, tree, now }: { agent: Agent; tree: Tree; now: number }) {
-  const { project, branch, isMain, muted } = placeOf(tree, agent);
+/** `framed`: it's inside something outlined in its machine's color already. */
+function SessionCard({ agent, tree, now, framed }: { agent: Agent; tree: Tree; now: number; framed?: boolean }) {
+  const { project, machine, branch, isMain, muted } = placeOf(tree, agent);
   const eta = etaOf(agent, now);
   return (
     <Link
@@ -91,6 +94,7 @@ function SessionCard({ agent, tree, now }: { agent: Agent; tree: Tree; now: numb
       className={`block rounded-xl border border-l-4 border-line bg-surface p-3 active:bg-surface-2 ${statusLook(agent).edge} ${
         agent.status === "running" ? "work-sweep" : inBackground(agent) ? "work-sweep work-green" : ""
       }`}
+      style={framed ? undefined : machineOutline(machine)}
     >
       <div className="flex items-center gap-2">
         <StatusDot agent={agent} />
@@ -119,7 +123,7 @@ function SessionCard({ agent, tree, now }: { agent: Agent; tree: Tree; now: numb
 function Idle({ agents, tree, now }: { agents: Agent[]; tree: Tree; now: number }) {
   if (agents.length === 0) return null;
   const groups = tree.projects
-    .map((p) => ({ project: p, agents: agents.filter((a) => placeOf(tree, a).projectId === p.id) }))
+    .map((p) => ({ project: p, machine: machineById(tree, p.machine), agents: agents.filter((a) => placeOf(tree, a).projectId === p.id) }))
     .filter((g) => g.agents.length > 0);
   return (
     <section>
@@ -128,21 +132,26 @@ function Idle({ agents, tree, now }: { agents: Agent[]; tree: Tree; now: number 
         <TidyLink />
       </h2>
       <div className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
-        {groups.map(({ project, agents }) => (
-          <details key={project.id} className="group">
+        {groups.map(({ project, machine, agents }) => (
+          <details key={project.id} className="group" style={machine?.color ? { boxShadow: `inset 0 0 0 2px ${machine.color}` } : undefined}>
             <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-3 active:bg-surface-2">
               <svg viewBox="0 0 24 24" className="size-4 text-muted transition group-open:rotate-90" fill="none" stroke="currentColor" strokeWidth="2">
                 <path d="M9 6l6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
               <span className="font-medium">{project.name}</span>
-              {project.machine && <span className="truncate text-xs text-muted">on {machineById(tree, project.machine)?.name}</span>}
+              {machine && (
+                <span className="flex min-w-0 items-center gap-1 text-xs text-muted">
+                  <MachineIcon className="size-3.5 shrink-0" color={machine.color} />
+                  <span className="truncate">on {machine.name}</span>
+                </span>
+              )}
               <span className="ml-auto text-xs text-muted">{agents.length}</span>
             </summary>
             <div className="space-y-2 px-3 pb-3">
               {agents
                 .sort((a, b) => b.status_changed_at - a.status_changed_at)
                 .map((a) => (
-                  <SessionCard key={a.id} agent={a} tree={tree} now={now} />
+                  <SessionCard key={a.id} agent={a} tree={tree} now={now} framed />
                 ))}
             </div>
           </details>

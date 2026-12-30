@@ -118,6 +118,37 @@ struct Link {
     /// Shared rule sets are kept the same there and here ([`crate::rules::sync`]).
     #[serde(default)]
     rules: bool,
+    /// What its projects are outlined in, `#rrggbb`. Given to it when it's
+    /// linked ([`free_color`]); empty in a file from before there was one,
+    /// until it's loaded.
+    #[serde(default)]
+    color: String,
+}
+
+/// The colors a machine is given, in turn: the ones a session's status (red,
+/// amber, blue, green) isn't shown in come first.
+const MACHINE_COLORS: [&str; 10] = ["purple", "teal", "pink", "lime", "indigo", "brown", "cyan", "orange", "violet", "yellow"];
+
+/// A color none of these machines has; when they're all used, the least used.
+fn free_color(links: &[Link]) -> String {
+    MACHINE_COLORS
+        .iter()
+        .filter_map(|name| crate::colors::parse(name).ok())
+        .min_by_key(|hex| links.iter().filter(|l| l.color == *hex).count())
+        .unwrap_or_default()
+}
+
+/// Gives every machine without a color (linked before they had one) its own.
+/// `true` if any was.
+fn color_links(links: &mut [Link]) -> bool {
+    let mut given = false;
+    for i in 0..links.len() {
+        if links[i].color.is_empty() {
+            links[i].color = free_color(links);
+            given = true;
+        }
+    }
+    given
 }
 
 /// A linked machine as the page shows it, in the tree's `machines`.
@@ -147,6 +178,8 @@ pub struct MachineView {
     /// Its projects that this machine's orchestrators may start workers in;
     /// `None` when it doesn't say, being older.
     pub open_projects: Option<Vec<String>>,
+    /// What its projects are outlined in.
+    pub color: String,
 }
 
 /// A worker on a linked machine, as its tree has it.
@@ -222,10 +255,11 @@ pub struct Peers {
 impl Peers {
     pub fn load() -> Arc<Self> {
         let path = data_dir().join("peers.json");
-        let links: Vec<Link> = std::fs::read(&path)
+        let mut links: Vec<Link> = std::fs::read(&path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        let colored = color_links(&mut links);
         let mut clients = HashMap::new();
         let mut live = HashMap::new();
         for link in &links {
@@ -238,7 +272,7 @@ impl Peers {
                 }
             }
         }
-        Arc::new(Self {
+        let peers = Self {
             path,
             links: RwLock::new(links),
             clients: RwLock::new(clients),
@@ -247,7 +281,13 @@ impl Peers {
             followers: Default::default(),
             seen: Default::default(),
             changes: watch::channel(0).0,
-        })
+        };
+        if colored {
+            if let Err(e) = peers.save() {
+                tracing::warn!(error = %format!("{e:#}"), "couldn't save the linked machines' colors");
+            }
+        }
+        Arc::new(peers)
     }
 
     /// Follows every linked machine's tree.
@@ -296,6 +336,7 @@ impl Peers {
                     rules: link.rules,
                     rules_error: l.filter(|_| link.rules).and_then(|l| l.rules_error.clone()),
                     open_projects: l.and_then(|l| l.link.as_ref()).map(|l| l.open.clone()),
+                    color: link.color.clone(),
                 }
             })
             .collect()
@@ -426,6 +467,19 @@ impl Peers {
             let mut links = self.links.write();
             let Some(link) = links.iter_mut().find(|l| l.id == id) else { return Ok(false) };
             link.rules = on;
+        }
+        self.save()?;
+        self.changed();
+        Ok(true)
+    }
+
+    /// Changes what a machine's projects are outlined in (a color from
+    /// [`crate::colors::parse`]); `false` when it isn't linked.
+    pub fn set_color(&self, id: &str, color: String) -> Result<bool> {
+        {
+            let mut links = self.links.write();
+            let Some(link) = links.iter_mut().find(|l| l.id == id) else { return Ok(false) };
+            link.color = color;
         }
         self.save()?;
         self.changed();
@@ -706,6 +760,7 @@ impl Peers {
             linked_at: now_ms(),
             relay: old.as_ref().is_some_and(|l| l.relay),
             rules: old.as_ref().is_some_and(|l| l.rules),
+            color: old.as_ref().map_or_else(|| free_color(&self.links.read()), |l| l.color.clone()),
         };
         if let Some(old) = &old {
             if let Some((_, c)) = self.link(&old.id) {
@@ -1373,6 +1428,7 @@ mod tests {
                 linked_at: 0,
                 relay: true,
                 rules: false,
+                color: String::new(),
             }]),
             clients: Default::default(),
             live: Default::default(),
@@ -1384,6 +1440,29 @@ mod tests {
         let link = peers.links.read()[0].clone();
         peers.take(&link, tree);
         peers
+    }
+
+    #[test]
+    fn machines_get_colors_of_their_own() {
+        let one = peers_with(serde_json::json!({})).links.read()[0].clone();
+        let mut links = vec![one; MACHINE_COLORS.len()];
+        // One picked already keeps its color, and no other is given it.
+        links[3].color = crate::colors::parse("purple").unwrap();
+        assert!(color_links(&mut links));
+        assert_eq!(links[3].color, crate::colors::parse("purple").unwrap());
+        assert_eq!(links.iter().map(|l| l.color.as_str()).collect::<HashSet<_>>().len(), links.len());
+        assert!(!color_links(&mut links));
+        // Every one is used: one of them again, not none.
+        assert!(!free_color(&links).is_empty());
+    }
+
+    #[test]
+    fn links_from_before_colors_still_load() {
+        let mut saved = serde_json::to_value(&*peers_with(serde_json::json!({})).links.read()).unwrap();
+        saved[0].as_object_mut().unwrap().remove("color");
+        let mut links: Vec<Link> = serde_json::from_value(saved).unwrap();
+        assert!(color_links(&mut links));
+        assert!(!links[0].color.is_empty());
     }
 
     #[tokio::test]

@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { ago, errorText, placeOf, type Agent, type Tree } from "../api";
 import { Composer } from "../components/Composer";
 import { BackgroundNote, BellIcon, StatusDot, statusLook } from "../components/ui";
+import { machineOutline } from "../map/colors";
 import { RulesFacts } from "../rules/Rules";
 import { leftOpen, useOutcome, type CheckRun, type Outcome, type OutcomePr } from "./outcome";
 import { archiveWithUndo, showToast } from "./toast";
@@ -40,7 +41,7 @@ export function DoneSection({ agents, tree, now }: { agents: Agent[]; tree: Tree
 
 /** A finished session in the inbox: what it did, and what you'd do next. */
 export function OutcomeCard({ agent, tree, now }: { agent: Agent; tree: Tree; now: number }) {
-  const { project, branch, isMain, muted } = placeOf(tree, agent);
+  const { project, machine, branch, isMain, muted } = placeOf(tree, agent);
   const { outcome, error } = useOutcome(agent);
   const [replying, setReplying] = useState(false);
   const composer = useRef<HTMLDivElement>(null);
@@ -48,7 +49,7 @@ export function OutcomeCard({ agent, tree, now }: { agent: Agent; tree: Tree; no
     if (replying) composer.current?.querySelector("textarea")?.focus();
   }, [replying]);
   return (
-    <div className={`rounded-xl border border-l-4 border-line bg-surface ${statusLook(agent).edge}`}>
+    <div className={`rounded-xl border border-l-4 border-line bg-surface ${statusLook(agent).edge}`} style={machineOutline(machine)}>
       <Link to={`/s/${agent.id}`} className="block px-3 pt-3 active:bg-surface-2">
         <div className="flex items-center gap-2">
           <StatusDot agent={agent} />

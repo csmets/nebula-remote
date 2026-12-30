@@ -103,6 +103,8 @@ export interface Machine {
   /** Its projects this machine's orchestrators may start workers in, set on
    * it. Null: it doesn't say, being older or not reached yet. */
   open_projects: string[] | null;
+  /** What its projects are outlined in; an older server doesn't say. */
+  color?: string;
 }
 
 export interface FileDiff {
