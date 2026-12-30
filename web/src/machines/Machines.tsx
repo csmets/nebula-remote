@@ -403,10 +403,10 @@ function MachineRow({ machine: m }: { machine: Machine }) {
     }
   };
 
-  const relay = async (on: boolean) => {
+  const turn = async (path: string, on: boolean) => {
     setError(null);
     try {
-      await api(apiPath`/api/machines/${m.id}/relay`, { body: { on } });
+      await api(path, { body: { on } });
     } catch (e) {
       setError(errorText(e));
     }
@@ -465,7 +465,18 @@ function MachineRow({ machine: m }: { machine: Machine }) {
             <p className="mt-1 text-sm text-amber">Needs a newer nebula-remote on {m.name}: update it there first.</p>
           )}
         </div>
-        <Switch label={`Send ${m.name}'s notifications here too`} checked={m.relay} onChange={relay} />
+        <Switch label={`Send ${m.name}'s notifications here too`} checked={m.relay} onChange={(on) => turn(apiPath`/api/machines/${m.id}/relay`, on)} />
+      </div>
+      <div className="mt-3 flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-sm font-medium">Share rule sets</div>
+          <p className="mt-0.5 text-sm text-muted">
+            Keeps shared rules the same here and on {m.name}: adding, editing or deleting one on either does it on both. Each project still picks the sets
+            it uses.
+          </p>
+          {m.rules && m.online && m.rules_error && <p className="mt-1 text-sm text-amber">Not synced: {m.rules_error}</p>}
+        </div>
+        <Switch label={`Share rule sets with ${m.name}`} checked={Boolean(m.rules)} onChange={(on) => turn(apiPath`/api/machines/${m.id}/rules`, on)} />
       </div>
       <div className="mt-3">
         <div className="text-sm font-medium">Where orchestrators here may start workers</div>

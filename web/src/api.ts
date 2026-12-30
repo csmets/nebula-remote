@@ -95,6 +95,11 @@ export interface Machine {
   relay: boolean;
   /** Its nebula-remote is new enough for that. */
   can_relay: boolean;
+  /** Shared rule sets are kept the same there and here; an older server
+   * doesn't say. */
+  rules?: boolean;
+  /** Why the last try at that failed. */
+  rules_error?: string | null;
   /** Its projects this machine's orchestrators may start workers in, set on
    * it. Null: it doesn't say, being older or not reached yet. */
   open_projects: string[] | null;

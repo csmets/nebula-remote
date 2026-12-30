@@ -157,11 +157,16 @@ function SharedSets({ state, all }: { state: RulesState; all: SharedRules[] }) {
   const used = usedSets(state.data);
   const others = all.filter((s) => !used.includes(s));
   const [naming, setNaming] = useState(false);
+  const { tree } = useLive();
+  const machine = machineOfProject(tree, state.projectId);
+  const synced = (tree?.machines ?? []).filter((m) => m.rules && (!machine || m.id === machine));
   return (
     <section className="space-y-3 border-t border-line pt-4">
       <div className="px-1">
         <h2 className="text-sm font-semibold">Shared rules</h2>
-        <p className="text-sm text-muted">Sets written once and used by several projects. A change to one reaches every project that uses it.</p>
+        <p className="text-sm text-muted">Sets written once and used by several projects. A change to one reaches every project that uses it.
+          {synced.length > 0 && ` Kept in sync with ${machine ? "this machine" : synced.map((m) => m.name).join(", ")}.`}
+        </p>
       </div>
       {used.map((s) => (
         <SharedSet key={s.id} set={s} state={state} />
@@ -292,7 +297,7 @@ function SharedSet({ set, state }: { set: SharedRules; state: RulesState }) {
         <div className="flex items-center gap-2 text-sm">
           <span className="flex-1">
             Delete this set{others.length > 0 ? ` for ${others.length + 1} projects` : ""}
-            {set.rules.length > 0 ? ", with its rules" : ""}?
+            {set.rules.length > 0 ? ", with its rules" : ""}? Machines it's synced with lose it too.
           </span>
           <button
             type="button"

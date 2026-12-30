@@ -669,6 +669,7 @@ async fn serve(args: ServeArgs) -> Result<()> {
         state.auth.clone(),
     ));
     tokio::spawn(remote::watch(state.hub.clone(), state.peers.clone()));
+    tokio::spawn(rules::sync::run(state.peers.clone()));
     let tailnet_url = state.tailnet_url.clone();
     let app = api::router(state, args.web_dir);
     let tls = RustlsConfig::from_pem_file(&certs.cert, &certs.key).await?;

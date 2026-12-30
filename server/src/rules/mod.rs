@@ -14,6 +14,7 @@
 pub mod hook;
 pub mod install;
 pub mod shared;
+pub mod sync;
 
 use crate::config::{data_dir, now_ms, write_private};
 use crate::screen::Conflict;
@@ -77,6 +78,22 @@ pub struct Rule {
     pub created_at: i64,
     /// When its text last changed: an edit names the one it was made on.
     pub updated_at: i64,
+    /// When it was last switched on or off; 0: never.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub switched_at: i64,
+    /// A shared rule's name on every machine; its `id` is this machine's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub uid: String,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
+/// The time of a change to something last changed at `last`: later, even
+/// when that was on a machine whose clock is ahead.
+fn after(last: i64) -> i64 {
+    now_ms().max(last.saturating_add(1))
 }
 
 fn on() -> bool {
@@ -153,7 +170,7 @@ fn clean_text(text: &str) -> Result<String> {
 
 fn new_rule(id: String, text: String) -> Rule {
     let at = now_ms();
-    Rule { id, text, enabled: true, created_at: at, updated_at: at }
+    Rule { id, text, enabled: true, created_at: at, updated_at: at, switched_at: 0, uid: String::new() }
 }
 
 fn edit_rule(rules: &mut [Rule], id: &str, edit: Edit) -> Result<Rule> {
@@ -164,10 +181,11 @@ fn edit_rule(rules: &mut [Rule], id: &str, edit: Edit) -> Result<Rule> {
             return Err(Conflict("this rule was changed on another screen".into()).into());
         }
         rule.text = text;
-        rule.updated_at = now_ms().max(rule.updated_at + 1);
+        rule.updated_at = after(rule.updated_at);
     }
-    if let Some(enabled) = edit.enabled {
+    if let Some(enabled) = edit.enabled.filter(|e| *e != rule.enabled) {
         rule.enabled = enabled;
+        rule.switched_at = after(rule.switched_at);
     }
     Ok(rule.clone())
 }

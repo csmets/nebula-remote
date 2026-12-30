@@ -192,8 +192,19 @@ rules** on the same tab, make a set ("Production web apps"), add rules to it,
 and tap **Use here** in each other project that should meet them. A set is
 kept once, so a change to it reaches every project that uses it. Its rules are
 numbered `sr1`, `sr2`… in an agent's report, beside the project's own `r1`,
-`r2`…. A project can have 40 rules, shared ones counted. Sets are kept per
-machine: a [linked machine](#machines)'s projects use that machine's sets.
+`r2`…. A project can have 40 rules, shared ones counted.
+
+To have the same sets on a [linked machine](#machines), turn on **Share rule
+sets** under it in **Settings → Machines**. It works both ways over the one
+link, so turn it on on either machine: a change made on the one with the
+switch goes at once, one made on the other within 15 seconds, and any made
+while one was off once it's back. Until then that machine's agents go by the
+rules they had. The latest edit wins, and a deletion wins over any edit. Tap
+**Use here** once in each project there: which projects use a set isn't
+synced, and neither are a project's own rules. Two sets made separately stay
+two, even with the same name. The `sr` numbers can differ between machines.
+It's off until you turn it on, since it lets that machine write rules this
+one's agents are held to. Both need a nebula-remote that has it.
 
 The hooks are in Claude Code's user settings (`~/.claude/settings.json`),
 put there when a project gets its first rule, beside whatever else is
@@ -523,7 +534,8 @@ once it's reached there. Being found grants nothing: linking still takes a
 code from that machine, checked as above.
 
 A linked machine is trusted with what you do to its own sessions, not with
-this one. Its answers are served here as JSON, text or pictures only, under
+this one (unless you [share rule sets](#rules) with it: then what it says is a
+rule is one here). Its answers are served here as JSON, text or pictures only, under
 this machine's sandbox policy, so nothing it sends runs as a page here. Its
 items' ids must be plain ids, and they never take over one of this
 machine's own ids or routes.

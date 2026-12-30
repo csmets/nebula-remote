@@ -689,7 +689,7 @@ mod tests {
     use super::*;
 
     fn rule(id: &str, text: &str) -> Rule {
-        Rule { id: id.into(), text: text.into(), enabled: true, created_at: 0, updated_at: 0 }
+        Rule { id: id.into(), text: text.into(), enabled: true, created_at: 0, updated_at: 0, switched_at: 0, uid: String::new() }
     }
 
     fn checked(id: &str, text: &str) -> Checked {
@@ -841,7 +841,7 @@ mod tests {
         assert_eq!(rules_at(base.join("api-as-project")).await, None);
 
         // A project with only a shared rule is held to it, worktrees too.
-        let set = super::super::shared::Set { id: "s1".into(), name: "Web".into(), rules: vec![rule("sr1", "Shared.")] };
+        let set = super::super::shared::Set { id: "s1".into(), name: "Web".into(), named_at: 0, rules: vec![rule("sr1", "Shared.")] };
         super::super::write_private(&data.join("shared/sets.json"), &serde_json::to_vec(&serde_json::json!({ "sets": [set] })).unwrap()).unwrap();
         super::super::modify_in(&data, "pSolo", &solo, |r| Ok(r.sets.push("s1".into()))).unwrap();
         assert_eq!(rules_at(solo.clone()).await, Some(("pSolo".into(), vec!["Shared.".into()])));

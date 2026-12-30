@@ -446,6 +446,14 @@ hand for the paths an agent rarely takes.
   down so it isn't read as a project's.
 - **Shared rules are `sr1`, not `s1`.** A report's line that starts with a
   rule's id is that rule's answer, and a note that wraps can start with "S3".
+- **Synced sets are merged, not copied.** The machine with the link posts its
+  sets to `/api/rule-sync` and folds in the answer, so one link works both
+  ways. Per name, text and switch the later change wins (an edit is always
+  later than what it was made on, whatever the clocks say), and deletions are
+  kept (`gone`) and beat edits. `sr` numbers are each machine's own; rules
+  match by `uid`. The 40-rule limit isn't applied to a merge: a refusal would
+  leave the machines different. Off by default: it gives the other machine a
+  way into the prompts of agents here.
 
 ## Machines findings
 

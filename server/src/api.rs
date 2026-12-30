@@ -67,6 +67,7 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/machines/nearby", get(nearby_machines))
         .route("/machines/{id}/unlink", post(unlink_machine))
         .route("/machines/{id}/relay", post(relay_machine))
+        .route("/machines/{id}/rules", post(share_rules))
         .route("/state", get(tree))
         .route("/events", get(events))
         .route("/agents/{id}/transcript", get(transcript))
@@ -107,6 +108,7 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/rule-sets/{set}/rules", post(add_shared_rule))
         .route("/rule-sets/{set}/rules/{rule}", post(edit_shared_rule))
         .route("/rule-sets/{set}/rules/{rule}/delete", post(delete_shared_rule))
+        .route("/rule-sync", post(sync_rule_sets).layer(DefaultBodyLimit::max(16 * 1024 * 1024)))
         .route("/rules/hooks", post(install_rule_hooks))
         .route("/projects/{id}/issues", get(project_issues))
         .route("/projects/{id}/issues/{number}", get(project_issue))
@@ -436,6 +438,15 @@ async fn relay_machine(State(state): State<AppState>, Path(id): Path<String>, Js
     if !state.peers.set_relay(&id, body.on).map_err(failed)? {
         return Err((StatusCode::NOT_FOUND, "no such machine".into()));
     }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Keeps the shared rule sets the same on a linked machine and here, or stops.
+async fn share_rules(State(state): State<AppState>, Path(id): Path<String>, Json(body): Json<RelayMachine>) -> ApiResult<StatusCode> {
+    if !state.peers.set_rules(&id, body.on).map_err(failed)? {
+        return Err((StatusCode::NOT_FOUND, "no such machine".into()));
+    }
+    crate::rules::shared::touch();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1599,6 +1610,12 @@ async fn edit_shared_rule(Path((set, rule)): Path<(String, String)>, Json(edit):
 async fn delete_shared_rule(Path((set, rule)): Path<(String, String)>) -> ApiResult<StatusCode> {
     crate::rules::shared::remove(&set, &rule).map_err(action_failed)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// A machine this one is linked to by sends its sets; it gets back both
+/// machines' folded together.
+async fn sync_rule_sets(Json(theirs): Json<crate::rules::shared::Sets>) -> ApiResult<Json<crate::rules::shared::Sets>> {
+    Ok(Json(crate::rules::sync::take(theirs).await.map_err(action_failed)?))
 }
 
 /// Puts the hooks into Claude Code's settings now: for when they were

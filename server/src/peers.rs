@@ -115,6 +115,9 @@ struct Link {
     /// Its notifications are sent to this machine's phones ([`crate::relay`]).
     #[serde(default)]
     relay: bool,
+    /// Shared rule sets are kept the same there and here ([`crate::rules::sync`]).
+    #[serde(default)]
+    rules: bool,
 }
 
 /// A linked machine as the page shows it, in the tree's `machines`.
@@ -137,6 +140,10 @@ pub struct MachineView {
     pub relay: bool,
     /// It lists its notifications; an older nebula-remote doesn't.
     pub can_relay: bool,
+    /// Shared rule sets are kept the same there and here.
+    pub rules: bool,
+    /// Why the last try at that failed.
+    pub rules_error: Option<String>,
     /// Its projects that this machine's orchestrators may start workers in;
     /// `None` when it doesn't say, being older.
     pub open_projects: Option<Vec<String>>,
@@ -189,6 +196,8 @@ struct Live {
     /// What's open to this machine's orchestrators there, and their workers;
     /// `None` when it doesn't say.
     link: Option<ForLink>,
+    /// Why its shared rule sets couldn't be synced, last time.
+    rules_error: Option<String>,
     online: bool,
     error: Option<String>,
     /// It answered, refusing this machine: not a matter of where it is.
@@ -284,6 +293,8 @@ impl Peers {
                     linked_at: link.linked_at,
                     relay: link.relay,
                     can_relay: l.is_some_and(|l| l.notices.is_some()),
+                    rules: link.rules,
+                    rules_error: l.filter(|_| link.rules).and_then(|l| l.rules_error.clone()),
                     open_projects: l.and_then(|l| l.link.as_ref()).map(|l| l.open.clone()),
                 }
             })
@@ -406,6 +417,39 @@ impl Peers {
         self.save()?;
         self.changed();
         Ok(true)
+    }
+
+    /// Turns keeping shared rule sets the same with a machine on or off;
+    /// `false` when it isn't linked.
+    pub fn set_rules(&self, id: &str, on: bool) -> Result<bool> {
+        {
+            let mut links = self.links.write();
+            let Some(link) = links.iter_mut().find(|l| l.id == id) else { return Ok(false) };
+            link.rules = on;
+        }
+        self.save()?;
+        self.changed();
+        Ok(true)
+    }
+
+    /// The machines to keep shared rule sets the same with, of those that
+    /// can be reached.
+    pub fn sharing_rules(&self) -> Vec<String> {
+        let live = self.live.read();
+        self.links.read().iter().filter(|l| l.rules && live.get(&l.id).is_some_and(|l| l.online)).map(|l| l.id.clone()).collect()
+    }
+
+    /// Notes how syncing the rule sets with a machine went.
+    pub fn rules_synced(&self, id: &str, error: Option<String>) {
+        {
+            let mut live = self.live.write();
+            let Some(l) = live.get_mut(id).filter(|l| l.rules_error != error) else { return };
+            if let Some(e) = &error {
+                tracing::warn!(machine = %id, error = %e, "couldn't sync the shared rules");
+            }
+            l.rules_error = error;
+        }
+        self.changed();
     }
 
     /// This server's tree with every linked machine's folded in, each of
@@ -661,6 +705,7 @@ impl Peers {
             ca,
             linked_at: now_ms(),
             relay: old.as_ref().is_some_and(|l| l.relay),
+            rules: old.as_ref().is_some_and(|l| l.rules),
         };
         if let Some(old) = &old {
             if let Some((_, c)) = self.link(&old.id) {
@@ -819,7 +864,8 @@ impl Peers {
         let for_link = self.take_link(id, &mut tree);
         let mut live = self.live.write();
         let came = !live.get(id).is_some_and(|l| l.online);
-        live.insert(id.to_string(), Live { tree: Some(tree), notices, link: for_link, online: true, error: None, revoked: false });
+        let rules_error = live.get(id).and_then(|l| l.rules_error.clone());
+        live.insert(id.to_string(), Live { tree: Some(tree), notices, link: for_link, rules_error, online: true, error: None, revoked: false });
         drop(live);
         if came {
             tracing::info!(machine = %link.name, "following a linked machine");
@@ -1326,6 +1372,7 @@ mod tests {
                 ca: String::new(),
                 linked_at: 0,
                 relay: true,
+                rules: false,
             }]),
             clients: Default::default(),
             live: Default::default(),
@@ -1474,7 +1521,7 @@ mod tests {
             "id": "m1", "name": "Mac", "url": "https://mac:8443", "token": "", "device_id": "", "instance": "i1", "ca": "", "linked_at": 0
         }))
         .unwrap();
-        assert!(!link.relay);
+        assert!(!link.relay && !link.rules);
     }
 
     #[test]
