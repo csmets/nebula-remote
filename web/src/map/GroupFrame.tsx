@@ -12,6 +12,7 @@ export function orchestratorState(agent: Agent | null): { text: string; classNam
   if (heat === "needs") return { text: "needs you", className: HEAT_LOOK.needs.text };
   if (heat === "running") return { text: "working", className: HEAT_LOOK.running.text };
   if (heat === "done") return { text: "answered", className: HEAT_LOOK.done.text };
+  if (heat === "background") return { text: "in background", className: HEAT_LOOK.background.text };
   return { text: "ready", className: "text-muted" };
 }
 

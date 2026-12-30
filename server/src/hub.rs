@@ -3,6 +3,7 @@
 //! status changes that become phone notifications.
 
 use crate::auth::Auth;
+use crate::background::{self, Work};
 use crate::colors;
 use crate::daemon::Connection;
 use crate::estimate::{Ask, Estimator, Size};
@@ -17,7 +18,7 @@ use crate::transcript::{Item, Transcripts};
 use crate::voice::Speaker;
 use crate::workers;
 use nebula_core::{
-    Agent, AgentId, AgentRole, AgentStatus, ClientRequest, Entity, EntityId, Project, ProjectId,
+    Agent, AgentId, AgentKind, AgentRole, AgentStatus, ClientRequest, Entity, EntityId, Project, ProjectId,
     ServerEvent, TerminalId, TerminalTab, Worktree, WorktreeId,
 };
 use parking_lot::{Mutex, RwLock};
@@ -49,6 +50,9 @@ const NOTE_TRIES: u32 = 5;
 const OVERLAP_SETTLE: Duration = Duration::from_secs(2);
 /// How often worktree colors are read again, for ones the CLI set.
 const COLOR_CHECK: Duration = Duration::from_secs(2);
+/// How often sessions are checked for work left running in the background:
+/// nebula's status only follows their turns.
+const BACKGROUND_CHECK: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 struct Tree {
@@ -137,6 +141,8 @@ pub struct Hub {
     /// Checkouts to scan again, and the wake-up for the scanner.
     to_scan: Mutex<HashSet<WorktreeId>>,
     scan_wake: tokio::sync::Notify,
+    /// What each session has running in the background, for those with any.
+    background: RwLock<HashMap<AgentId, Vec<Work>>>,
     /// Each worktree's color on the map, by worktree id.
     colors: RwLock<HashMap<String, String>>,
     /// Each project checkout's GitHub repo ([`crate::prs::repo_of`]), and
@@ -180,6 +186,7 @@ impl Hub {
             scans: Mutex::new(HashMap::new()),
             to_scan: Mutex::new(HashSet::new()),
             scan_wake: tokio::sync::Notify::new(),
+            background: RwLock::new(HashMap::new()),
             colors: RwLock::new(colors::all()),
             repos: Mutex::new(HashMap::new()),
         })
@@ -398,6 +405,38 @@ impl Hub {
                 *self.colors.write() = fresh;
                 self.bump();
             } else if tasks {
+                self.bump();
+            }
+        }
+    }
+
+    /// Keeps [`Self::background`] current: a Claude session whose turn ended
+    /// may have left agents or shells working, which nebula shows as idle.
+    pub async fn watch_background(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(BACKGROUND_CHECK).await;
+            let watched = |a: &Agent| a.alive && !a.archived && a.kind == AgentKind::Claude;
+            let mut found = HashMap::new();
+            if self.tree.read().agents.values().any(watched) {
+                // Fresh: the deltas carry no session ids.
+                let Ok(agents) = crate::daemon::agents().await else { continue };
+                let sessions: Vec<(AgentId, String)> =
+                    agents.into_iter().filter(watched).filter_map(|a| Some((a.id, a.session_id?))).collect();
+                {
+                    let mut tree = self.tree.write();
+                    for (id, sid) in &sessions {
+                        if let Some(a) = tree.agents.get_mut(id) {
+                            a.session_id = Some(sid.clone());
+                        }
+                    }
+                }
+                let transcripts = self.transcripts.clone();
+                let looked = tokio::task::spawn_blocking(move || background::running(&transcripts, sessions)).await;
+                let Ok(running) = looked else { continue };
+                found = running;
+            }
+            if *self.background.read() != found {
+                *self.background.write() = found;
                 self.bump();
             }
         }
@@ -1129,6 +1168,7 @@ impl Hub {
             .collect();
         drop(colors);
         let mut led_by = workers::led_by(&self.auth);
+        let background = self.background.read();
         let agents = tree
             .agents
             .values()
@@ -1149,6 +1189,7 @@ impl Hub {
                 kind: format!("{:?}", a.kind).to_lowercase(),
                 model: a.model.clone(),
                 alive: a.alive,
+                background: background.get(&a.id).cloned().unwrap_or_default(),
                 last_prompt: a.recent_prompts.last().map(|p| p.text.clone()),
                 prompt_at: a.recent_prompts.last().map(|p| p.submitted_at),
                 estimate: a
@@ -1160,6 +1201,7 @@ impl Hub {
                 led_by: led_by.remove(a.id.as_str()),
             })
             .collect();
+        drop(background);
         let mut archived: Vec<ArchivedView> = tree
             .agents
             .values()
@@ -1319,6 +1361,9 @@ struct AgentView {
     kind: String,
     model: Option<String>,
     alive: bool,
+    /// What it has running in the background, whatever its status: a turn
+    /// can end with agents and shells still at work.
+    background: Vec<Work>,
     last_prompt: Option<String>,
     /// Epoch ms the last prompt was sent: when the current turn began.
     prompt_at: Option<i64>,

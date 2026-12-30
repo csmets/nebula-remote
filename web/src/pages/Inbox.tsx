@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
-import { ago, etaOf, machineById, placeOf, type Agent, type Tree } from "../api";
-import { BellIcon, Button, GearLink, Header, IssuesLink, MapLink, NotesLink, ProjectsLink, PullRequestsLink, StatusDot, statusLook, useNow } from "../components/ui";
+import { ago, etaOf, inBackground, machineById, placeOf, type Agent, type Tree } from "../api";
+import { BackgroundNote, BellIcon, Button, GearLink, Header, IssuesLink, MapLink, NotesLink, ProjectsLink, PullRequestsLink, StatusDot, statusLook, useNow } from "../components/ui";
 import { DoneSection } from "../outcome/OutcomeCard";
 import { DecisionsLink } from "../decisions/Decisions";
 import { enablePush, pushState, type PushState } from "../push";
@@ -17,19 +17,21 @@ export function Inbox() {
   const needs = tree.agents.filter((a) => a.status === "needs_feedback").sort(byRecent);
   const done = tree.agents.filter((a) => a.status === "finished" && a.unseen).sort(byRecent);
   const working = tree.agents.filter((a) => a.status === "running").sort(byRecent);
-  const rest = tree.agents.filter((a) => !needs.includes(a) && !done.includes(a) && !working.includes(a));
+  const background = tree.agents.filter((a) => inBackground(a) && !done.includes(a)).sort(byRecent);
+  const rest = tree.agents.filter((a) => ![needs, done, working, background].some((list) => list.includes(a)));
 
   return (
     <>
       <Header title={<Title />} right={<HeaderLinks />} />
       <main className="mx-auto max-w-2xl space-y-6 px-4 py-4 pb-28">
         <PushBanner />
-        {needs.length + done.length + working.length === 0 && (
+        {needs.length + done.length + working.length + background.length === 0 && (
           <p className="py-8 text-center text-sm text-muted">Nothing needs you. Everything is idle.</p>
         )}
         <Section title="Needs you" agents={needs} tree={tree} now={now} />
         <DoneSection agents={done} tree={tree} now={now} />
         <Section title="Working" agents={working} tree={tree} now={now} />
+        <Section title="In background" agents={background} tree={tree} now={now} />
         <Idle agents={rest} tree={tree} now={now} />
       </main>
       <Link
@@ -86,17 +88,19 @@ function SessionCard({ agent, tree, now }: { agent: Agent; tree: Tree; now: numb
   return (
     <Link
       to={`/s/${agent.id}`}
-      className={`block rounded-xl border border-l-4 border-line bg-surface p-3 active:bg-surface-2 ${statusLook(agent.status, agent.unseen).edge} ${
-        agent.status === "running" ? "work-sweep" : ""
+      className={`block rounded-xl border border-l-4 border-line bg-surface p-3 active:bg-surface-2 ${statusLook(agent).edge} ${
+        agent.status === "running" ? "work-sweep" : inBackground(agent) ? "work-sweep work-green" : ""
       }`}
     >
       <div className="flex items-center gap-2">
         <StatusDot agent={agent} />
         <span className="truncate font-medium">{agent.name}</span>
+        <span className="ml-auto" />
+        <BackgroundNote agent={agent} />
         {eta ? (
-          <span className={`ml-auto shrink-0 text-xs ${eta.over ? "text-amber" : "text-muted"}`}>{eta.text}</span>
+          <span className={`shrink-0 text-xs ${eta.over ? "text-amber" : "text-muted"}`}>{eta.text}</span>
         ) : (
-          <span className="ml-auto shrink-0 text-xs text-muted">{ago(agent.status_changed_at, now)}</span>
+          <span className="shrink-0 text-xs text-muted">{ago(agent.status_changed_at, now)}</span>
         )}
       </div>
       <div className="mt-1 flex items-center gap-1 text-xs text-muted">

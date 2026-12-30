@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { ago, errorText, placeOf, type Agent, type Tree } from "../api";
 import { Composer } from "../components/Composer";
-import { BellIcon, StatusDot, statusLook } from "../components/ui";
+import { BackgroundNote, BellIcon, StatusDot, statusLook } from "../components/ui";
 import { RulesFacts } from "../rules/Rules";
 import { leftOpen, useOutcome, type CheckRun, type Outcome, type OutcomePr } from "./outcome";
 import { archiveWithUndo, showToast } from "./toast";
@@ -48,12 +48,14 @@ export function OutcomeCard({ agent, tree, now }: { agent: Agent; tree: Tree; no
     if (replying) composer.current?.querySelector("textarea")?.focus();
   }, [replying]);
   return (
-    <div className={`rounded-xl border border-l-4 border-line bg-surface ${statusLook(agent.status, agent.unseen).edge}`}>
+    <div className={`rounded-xl border border-l-4 border-line bg-surface ${statusLook(agent).edge}`}>
       <Link to={`/s/${agent.id}`} className="block px-3 pt-3 active:bg-surface-2">
         <div className="flex items-center gap-2">
           <StatusDot agent={agent} />
           <span className="truncate font-medium">{agent.name}</span>
-          <span className="ml-auto shrink-0 text-xs text-muted">{ago(agent.status_changed_at, now)}</span>
+          <span className="ml-auto" />
+          <BackgroundNote agent={agent} />
+          <span className="shrink-0 text-xs text-muted">{ago(agent.status_changed_at, now)}</span>
         </div>
         <div className="mt-1 flex items-center gap-1 text-xs text-muted">
           <span className="truncate">

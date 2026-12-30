@@ -621,6 +621,7 @@ async fn serve(args: ServeArgs) -> Result<()> {
     tokio::spawn(hub.clone().deliver_notes());
     tokio::spawn(hub.clone().scan_overlaps());
     tokio::spawn(hub.clone().watch_colors());
+    tokio::spawn(hub.clone().watch_background());
     tokio::spawn(nebula_remote::outcome::digest::watch(hub.clone(), notifier.clone(), auth.clone()));
     tokio::spawn(nebula_remote::tidy::run());
     tokio::task::spawn_blocking(|| {

@@ -1,8 +1,8 @@
 import { memo, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type { FromIssue } from "../issues/Issues";
 import type { FromNote } from "../notes/Notes";
-import { ago, etaOf, type Agent, type Machine } from "../api";
-import { HourglassIcon, RunBars } from "../components/ui";
+import { ago, backgroundOf, etaOf, inBackground, type Agent, type Machine } from "../api";
+import { BackgroundNote, HourglassIcon, RunBars } from "../components/ui";
 import { OverlapBadge } from "../overlaps/Overlaps";
 import type { Detail } from "./camera";
 import { CARD_HEAD, HEAD, PAD, ROW_H, type CardBox, type DistrictBox, type Point } from "./layout";
@@ -75,6 +75,14 @@ export const HEAT_LOOK: Record<Heat, { dot: string; edge: string; glow: string; 
     text: "text-blue",
     fill: "bg-blue/25",
     label: "done",
+  },
+  background: {
+    dot: "bg-green",
+    edge: "border-green/60",
+    glow: "",
+    text: "text-green",
+    fill: "bg-green/20",
+    label: "in background",
   },
   idle: { dot: "bg-muted/45", edge: "border-line", glow: "", text: "text-text", fill: "bg-surface-2", label: "idle" },
 };
@@ -263,13 +271,13 @@ function Colors({ node, style }: { node: ProjectNode; style?: CSSProperties }) {
 }
 
 function Counts({ node, now, className = "", style }: { node: ProjectNode; now: number; className?: string; style?: CSSProperties }) {
-  const shown = (["needs", "running", "done"] as const).filter((h) => node.counts[h] > 0);
+  const shown = (["needs", "running", "done", "background"] as const).filter((h) => node.counts[h] > 0);
   if (shown.length === 0 && node.apps === 0) return null;
   const busy = longRunning(node.worktrees.flatMap((w) => w.agents), now);
   return (
     <span className={`flex items-center gap-[0.8em] font-medium ${className}`} style={style}>
       {shown.map((h) => (
-        <span key={h} className={`flex items-center gap-[0.35em] ${HEAT_LOOK[h].text}`}>
+        <span key={h} className={`flex items-center gap-[0.35em] ${HEAT_LOOK[h].text}`} title={`${node.counts[h]} ${HEAT_LOOK[h].label}`}>
           <span className={`inline-block size-[0.6em] rounded-full ${HEAT_LOOK[h].dot}`} />
           {node.counts[h]}
           {h === "running" && busy > 0 && (
@@ -305,7 +313,7 @@ function FarCard({ card }: { card: CardBox }) {
   return (
     <div
       className={`absolute overflow-hidden rounded-2xl border-2 ${HEAT_LOOK[heat].fill} ${heat === "idle" && app ? APP_EDGE : HEAT_LOOK[heat].edge} ${
-        heat === "running" ? "work-shimmer" : ""
+        heat === "running" ? "work-shimmer" : heat === "background" ? "work-shimmer work-green" : ""
       }`}
       style={{ left: card.x, top: card.y, width: card.w, height: card.h }}
     >
@@ -442,7 +450,7 @@ function Row({
       onContextMenu={menuOn(onMenu, "agent", agent.id)}
       className={`flex w-full items-center gap-2.5 px-3 text-left hover:bg-surface-2 ${selected ? "bg-accent/15" : ""} ${
         stale ? "opacity-50" : ""
-      } ${heat === "running" ? "work-sweep" : ""}`}
+      } ${heat === "running" ? "work-sweep" : inBackground(agent) ? "work-sweep work-green" : ""}`}
       style={{ height: ROW_H, ...(near ? {} : { "--sweep": "3px" }) } as CSSProperties}
     >
       <Dot agent={agent} large={!near} />
@@ -452,6 +460,7 @@ function Row({
         </div>
         {near && <div className="truncate text-[11.5px] text-muted">{agent.last_prompt ?? agent.kind}</div>}
       </div>
+      {near && <BackgroundNote agent={agent} className="text-[11px]" />}
       {near &&
         (eta ? (
           <span className={`shrink-0 text-[11px] ${eta.over ? "text-amber" : "text-muted"}`} title={eta.title}>
@@ -470,13 +479,14 @@ function Row({
   );
 }
 
-export function Dot({ agent, large }: { agent: Pick<Agent, "status" | "unseen" | "alive">; large?: boolean }) {
+export function Dot({ agent, large }: { agent: Pick<Agent, "status" | "unseen" | "alive" | "background">; large?: boolean }) {
   const heat = heatOf(agent);
   const size = large ? "size-4" : "size-2.5";
   if (heat === "idle" && !agent.alive) return <span className={`${size} shrink-0 rounded-full border-2 border-muted/45`} />;
   return (
     <span
-      className={`${size} shrink-0 rounded-full ${HEAT_LOOK[heat].dot} ${heat === "running" ? "work-spin" : ""}`}
+      className={`${size} shrink-0 rounded-full ${HEAT_LOOK[heat].dot} ${heat === "running" ? "work-spin" : inBackground(agent) ? "work-spin work-green" : ""}`}
+      title={backgroundOf(agent)?.title}
       style={large ? ({ "--ring": "2px" } as CSSProperties) : undefined}
     />
   );

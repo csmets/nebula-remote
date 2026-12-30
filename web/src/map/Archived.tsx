@@ -1,11 +1,11 @@
 import { useState } from "react";
-import { ago, api, apiPath, errorText, type Agent, type ArchivedAgent, type Tree } from "../api";
+import { ago, api, apiPath, errorText, inBackground, type Agent, type ArchivedAgent, type Tree } from "../api";
 import { useNow } from "../components/ui";
 
-/** Sessions that are done with: not mid-turn, not waiting on you, and not a
- * group's orchestrator. What "archive the finished ones" takes. */
+/** Sessions that are done with: not mid-turn, not waiting on you, with
+ * nothing left running in the background, and not a group's orchestrator. What "archive the finished ones" takes. */
 export const archivable = (agents: Agent[]) =>
-  agents.filter((a) => a.role !== "orchestrator" && a.status !== "running" && a.status !== "needs_feedback");
+  agents.filter((a) => a.role !== "orchestrator" && a.status !== "running" && a.status !== "needs_feedback" && !inBackground(a));
 
 /** Archives each; throws once all were tried if any failed. */
 export async function archiveAll(ids: string[]) {

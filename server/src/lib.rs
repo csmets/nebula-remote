@@ -1,5 +1,6 @@
 pub mod api;
 pub mod auth;
+pub mod background;
 pub mod cert;
 pub mod changes;
 pub mod colors;

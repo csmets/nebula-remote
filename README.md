@@ -56,6 +56,15 @@ the desk in the meantime is never sent. Change the delay, or turn this off, in
 **Settings → Muted projects**. A [linked machine](#machines)'s can come to the
 same phone.
 
+## Still working in the background
+
+A Claude session can end its turn with agents, shells, monitors or workflows
+still running. Those show in green rather than gray: a green dot with a ring
+going round it, and what's running ("1 agent · 2 shells"; hover for each by
+name). The inbox lists them under **In background**, and the map counts them
+beside the ones working. A finish you haven't read stays blue, with the green
+ring. "Archive the finished ones" leaves them alone.
+
 ## What a finished session did
 
 Each finished session in the inbox's **Done** is a card with what it did,

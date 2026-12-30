@@ -703,7 +703,7 @@ export function MapPage() {
   } as CSSProperties;
 
   const totals = useMemo(() => {
-    const t: Record<Heat, number> = { needs: 0, running: 0, done: 0, idle: 0 };
+    const t: Record<Heat, number> = { needs: 0, running: 0, done: 0, background: 0, idle: 0 };
     for (const n of shown) for (const h of Object.keys(t) as Heat[]) t[h] += n.counts[h];
     return t;
   }, [shown]);
@@ -965,7 +965,7 @@ function Hud({
   onNewTask: () => void;
   filterButton: ReactNode;
 }) {
-  const shown = (["needs", "running", "done"] as const).filter((h) => totals[h] > 0);
+  const shown = (["needs", "running", "done", "background"] as const).filter((h) => totals[h] > 0);
   const navigate = useNavigate();
   return (
     <div className="absolute top-3 left-3 flex max-w-[calc(100vw-1.5rem)] items-center gap-1 rounded-2xl border border-line bg-surface/90 p-1.5 whitespace-nowrap shadow-lg backdrop-blur sm:pl-3">
