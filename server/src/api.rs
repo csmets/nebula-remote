@@ -68,6 +68,7 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/machines/{id}/unlink", post(unlink_machine))
         .route("/machines/{id}/relay", post(relay_machine))
         .route("/machines/{id}/rules", post(share_rules))
+        .route("/machines/{id}/color", post(color_machine))
         .route("/state", get(tree))
         .route("/events", get(events))
         .route("/agents/{id}/transcript", get(transcript))
@@ -447,6 +448,21 @@ async fn share_rules(State(state): State<AppState>, Path(id): Path<String>, Json
         return Err((StatusCode::NOT_FOUND, "no such machine".into()));
     }
     crate::rules::shared::touch();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct MachineColor {
+    /// A palette name or a hex color.
+    color: String,
+}
+
+/// Changes what a linked machine's projects are outlined in.
+async fn color_machine(State(state): State<AppState>, Path(id): Path<String>, Json(body): Json<MachineColor>) -> ApiResult<StatusCode> {
+    let color = crate::colors::parse(&body.color).map_err(bad)?;
+    if !state.peers.set_color(&id, color).map_err(failed)? {
+        return Err((StatusCode::NOT_FOUND, "no such machine".into()));
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

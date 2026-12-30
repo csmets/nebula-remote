@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { api, apiPath, errorText, type Tree } from "../api";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { api, apiPath, errorText, type Machine, type Tree } from "../api";
 import { Popover } from "./panel";
 
 /** The colors to pick from by name: the same list `nebula-remote color`
@@ -40,10 +40,22 @@ export function ColorDot({ color, className = "size-2.5", style }: { color?: str
  * picker reports every step of a drag. */
 const CUSTOM_SETTLE_MS = 350;
 
-/** The palette, a custom color and none, for one worktree. A pick is saved
- * at once; the map shows it when the tree comes back. */
-export function ColorPicker({ tree, worktreeId, onDone }: { tree: Tree; worktreeId: string; onDone?: () => void }) {
-  const current = tree.worktrees.find((w) => w.id === worktreeId)?.color ?? null;
+/** The palette, a custom color and, when `clearable`, none. A pick is saved
+ * at once; `current` follows when the tree comes back. */
+function Picker({
+  current,
+  clearable,
+  onSave,
+  onDone,
+  note,
+}: {
+  current: string | null;
+  clearable?: boolean;
+  onSave: (color: string | null) => Promise<unknown>;
+  onDone?: () => void;
+  /** What's said under it about the color shown. */
+  note: (shown: string | null) => ReactNode;
+}) {
   const [shown, setShown] = useState(current);
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -51,26 +63,17 @@ export function ColorPicker({ tree, worktreeId, onDone }: { tree: Tree; worktree
   useEffect(() => () => clearTimeout(timer.current), []);
 
   const save = async (color: string | null, close: boolean) => {
+    clearTimeout(timer.current);
     setShown(color);
     setError(null);
     try {
-      await setWorktreeColor(worktreeId, color);
+      await onSave(color);
       if (close) onDone?.();
     } catch (e) {
       setError(errorText(e));
       setShown(current);
     }
   };
-
-  // The other worktrees it's grouped with by color.
-  const others = shown
-    ? tree.worktrees
-        .filter((w) => w.id !== worktreeId && w.color === shown)
-        .map((w) => {
-          const project = tree.projects.find((p) => p.id === w.project_id)?.name ?? "";
-          return `${project} · ${w.is_main ? "root" : w.branch}`;
-        })
-    : [];
   const custom = shown && !PALETTE.some((p) => p.hex === shown);
 
   return (
@@ -85,7 +88,7 @@ export function ColorPicker({ tree, worktreeId, onDone }: { tree: Tree; worktree
               aria-checked={on}
               aria-label={p.name}
               title={p.name}
-              onClick={() => save(on ? null : p.hex, !on)}
+              onClick={() => (on && clearable ? save(null, false) : save(p.hex, true))}
               className={`grid size-7 place-items-center rounded-full ring-offset-2 ring-offset-surface hover:scale-110 ${on ? "ring-2 ring-text" : ""}`}
               style={{ background: p.hex }}
             >
@@ -113,24 +116,76 @@ export function ColorPicker({ tree, worktreeId, onDone }: { tree: Tree; worktree
           />
           {custom ? shown : "Custom…"}
         </label>
-        {shown && (
+        {shown && clearable && (
           <button onClick={() => save(null, true)} className="h-8 rounded-lg px-2.5 text-sm text-muted hover:bg-surface-2 hover:text-text">
             No color
           </button>
         )}
       </div>
-      {error ? (
-        <p className="text-xs text-red">{error}</p>
-      ) : others.length > 0 ? (
-        <p className="text-xs text-muted">
-          Same color as {others.slice(0, 3).join(", ")}
-          {others.length > 3 && ` and ${others.length - 3} more`}
-        </p>
-      ) : (
-        <p className="text-xs text-muted">Give worktrees that belong together one color, to see them as one on the map.</p>
-      )}
+      <p className={`text-xs ${error ? "text-red" : "text-muted"}`}>{error ?? note(shown)}</p>
     </div>
   );
+}
+
+/** The picker for one worktree. */
+export function ColorPicker({ tree, worktreeId, onDone }: { tree: Tree; worktreeId: string; onDone?: () => void }) {
+  // The other worktrees it's grouped with by color.
+  const sharing = (color: string | null) =>
+    color
+      ? tree.worktrees
+          .filter((w) => w.id !== worktreeId && w.color === color)
+          .map((w) => {
+            const project = tree.projects.find((p) => p.id === w.project_id)?.name ?? "";
+            return `${project} · ${w.is_main ? "root" : w.branch}`;
+          })
+      : [];
+  return (
+    <Picker
+      current={tree.worktrees.find((w) => w.id === worktreeId)?.color ?? null}
+      clearable
+      onSave={(color) => setWorktreeColor(worktreeId, color)}
+      onDone={onDone}
+      note={(shown) => {
+        const others = sharing(shown);
+        if (others.length === 0) return "Give worktrees that belong together one color, to see them as one on the map.";
+        return `Same color as ${others.slice(0, 3).join(", ")}${others.length > 3 ? ` and ${others.length - 3} more` : ""}`;
+      }}
+    />
+  );
+}
+
+/** A linked machine's color as a button, with the picker under it. */
+export function MachineColorPopover({ machine, machines }: { machine: Machine; machines: Machine[] }) {
+  const { color } = machine;
+  // An older server has none to change.
+  if (!color) return null;
+  return (
+    <Popover
+      label={`${machine.name}'s color: ${colorName(color)}`}
+      buttonClass="grid size-9 place-items-center rounded-lg bg-surface-2 hover:bg-line"
+      width="w-72"
+      button={<span className="size-4 rounded-full" style={{ background: color, boxShadow: `0 0 0 3px ${tint(color, 30)}` }} />}
+    >
+      {(close) => (
+        <Picker
+          current={color}
+          onSave={(picked) => api(apiPath`/api/machines/${machine.id}/color`, { body: { color: picked } })}
+          onDone={close}
+          note={(shown) => {
+            const same = machines.filter((m) => m.id !== machine.id && m.color === shown).map((m) => m.name);
+            return same.length > 0 ? `Same color as ${same.join(", ")}` : "Pick one no other machine has, to tell its projects apart.";
+          }}
+        />
+      )}
+    </Popover>
+  );
+}
+
+/** An outline in a linked machine's color, around a card about something on
+ * it; none for this machine's own. A shadow, so it takes no room and leaves
+ * the card's border to its status and its outline to keyboard focus. */
+export function machineOutline(machine: Machine | undefined): CSSProperties | undefined {
+  return machine?.color ? { boxShadow: `0 0 0 2px ${machine.color}` } : undefined;
 }
 
 function Check() {

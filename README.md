@@ -485,8 +485,11 @@ archiving. Starting a session in one of its projects starts it there.
 Not listed? **Not listed? Type its address** takes `192.168.1.50`,
 `mac.local` or its tailnet name, with the code.
 
-Its projects get a tab with its name on the map. While it can't be reached
-they're faded, as they last were. The link is one of that machine's
+Its projects get a tab with its name on the map, and an outline in its color
+there, in the inbox and in the projects list, so the same project on two
+machines is easy to tell apart. Each machine is given a color of its own when
+it's linked; change it under **Color** in **Settings → Machines**. While it
+can't be reached they're faded, as they last were. The link is one of that machine's
 `nebula-remote devices`. **Unlink…** in Settings ends it from this side,
 `nebula-remote revoke` from the other. A link can't be used to ask that
 machine for a pairing code: those are made from its own page or terminal.

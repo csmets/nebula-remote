@@ -117,12 +117,21 @@ export const District = memo(function District({ node, box, pos, labels, machine
   const picked = selection?.kind === "project" && selection.id === node.project.id;
   // A machine that can't be reached: what it last sent, faded.
   const away = machine && !machine.online;
+  const machineColor = machine?.color;
   return (
     <div className={`absolute ${ghost || away ? "opacity-55" : ""}`} style={{ left: pos.x, top: pos.y, width: box.w, height: box.h }}>
       {look.glow && (
         <div className={`pointer-events-none absolute inset-0 rounded-[30px] ${look.glow} ${node.heat === "needs" ? "map-breathe" : node.heat === "running" ? "map-breathe-slow" : ""}`} />
       )}
       <div className={`absolute inset-0 rounded-[30px] border-2 bg-surface/45 ${look.edge} ${picked ? "ring-4 ring-accent" : ""}`} />
+      {/* Its machine's color, around the edge its status colors: as thick on
+       * screen zoomed out, up to what keeps it off its neighbours. */}
+      {machineColor && (
+        <div
+          className="pointer-events-none absolute inset-0 rounded-[30px]"
+          style={{ outline: `clamp(4px, calc(3px / var(--k)), 16px) solid ${machineColor}`, outlineOffset: picked ? 4 : 0 }}
+        />
+      )}
       {/* Which machine it's on, as a tab on its edge: out of the header's way. */}
       {machine && !far && <MachineChip machine={machine} className="absolute -top-3 left-7 z-10 shadow-sm" />}
 
@@ -221,7 +230,7 @@ function FarLabel({ node, machine, width, now }: { node: ProjectNode; machine?: 
         </span>
         {machine && (
           <span className="flex max-w-full items-center gap-[0.3em] truncate text-muted" style={{ fontSize: `min(calc(12px / var(--k)), ${fits * 0.75}px)` }}>
-            <MachineIcon className="size-[1em] shrink-0" />
+            <MachineIcon className="size-[1em] shrink-0" color={machine.color} />
             {machine.name}
             {!machine.online && " · offline"}
           </span>
@@ -233,23 +242,24 @@ function FarLabel({ node, machine, width, now }: { node: ProjectNode; machine?: 
   );
 }
 
-/** The linked machine a project is on, beside its name. */
+/** The linked machine a project is on, beside its name, in its color. */
 export function MachineChip({ machine, className = "" }: { machine: Machine; className?: string }) {
   return (
     <span
-      className={`flex max-w-52 items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs ${machine.online ? "border-line bg-surface text-muted" : "border-amber/50 bg-amber/10 text-amber"} ${className}`}
+      className={`flex max-w-52 items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs ${machine.online ? "border-line bg-surface text-muted" : "border-amber/50 bg-surface text-amber"} ${className}`}
+      style={machine.color ? { borderColor: machine.color } : undefined}
       title={machine.online ? `On ${machine.name} (${machine.url})` : (machine.error ?? `${machine.name} can't be reached`)}
     >
-      <MachineIcon className="size-3.5 shrink-0" />
+      <MachineIcon className="size-3.5 shrink-0" color={machine.color} />
       <span className="truncate">{machine.name}</span>
       {!machine.online && <span className="shrink-0">· offline</span>}
     </span>
   );
 }
 
-export function MachineIcon({ className = "" }: { className?: string }) {
+export function MachineIcon({ className = "", color }: { className?: string; color?: string }) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} style={color ? { color } : undefined} aria-hidden>
       <rect x="3" y="4" width="18" height="12" rx="2" />
       <path d="M8 20h8M12 16v4" />
     </svg>

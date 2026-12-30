@@ -1,8 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { ago, api, apiPath, errorText, inBackground, onMachine, projectsByActivity, setProjectMuted, type Agent, type Tree, type Worktree, type WorktreeCheck } from "../api";
+import { ago, api, apiPath, errorText, inBackground, machineById, onMachine, projectsByActivity, setProjectMuted, type Agent, type Tree, type Worktree, type WorktreeCheck } from "../api";
 import { field, Segmented } from "../components/form";
 import { BackgroundNote, BellIcon, Button, Card, Header, IssueIcon, NotesIcon, PullRequestIcon, StatusDot, useNow } from "../components/ui";
+import { machineOutline } from "../map/colors";
+import { MachineChip } from "../map/District";
 import { openCount, useNotes } from "../notes/Notes";
 import { RulesLink } from "../rules/Rules";
 import { useLive } from "../tree";
@@ -32,10 +34,12 @@ export function Projects() {
           const waiting = agents.filter((a) => a.status === "needs_feedback").length;
           const working = agents.filter((a) => a.status === "running").length;
           const background = agents.filter(inBackground).length;
+          const machine = machineById(tree, p.machine);
           return (
-            <Link key={p.id} to={`/p/${p.id}`} className="block rounded-xl border border-line bg-surface p-3 active:bg-surface-2">
+            <Link key={p.id} to={`/p/${p.id}`} className="block rounded-xl border border-line bg-surface p-3 active:bg-surface-2" style={machineOutline(machine)}>
               <div className="flex items-center gap-2">
                 <span className="truncate font-medium">{p.name}</span>
+                {machine && <MachineChip machine={machine} />}
                 <span className="ml-auto flex shrink-0 gap-2 text-xs">
                   {waiting > 0 && <span className="text-red">{waiting} waiting</span>}
                   {working > 0 && <span className="text-amber">{working} working</span>}
