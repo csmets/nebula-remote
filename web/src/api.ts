@@ -301,6 +301,9 @@ export interface Agent {
   kind: string;
   model: string | null;
   alive: boolean;
+  /** What it has running in the background, whatever its status. A linked
+   * machine on an older version doesn't say. */
+  background?: BackgroundWork[];
   last_prompt: string | null;
   /** Epoch ms the last prompt was sent: when the current turn began. */
   prompt_at: number | null;
@@ -715,6 +718,31 @@ export function ago(ms: number, now = Date.now()) {
   if (h < 24) return `${h}h`;
   return `${Math.round(h / 24)}d`;
 }
+
+/** Something a Claude session has running in the background. */
+export interface BackgroundWork {
+  kind: "agent" | "shell" | "monitor" | "workflow";
+  /** What it's for, or a shell's command. */
+  label: string | null;
+}
+
+/** "2 agents · 1 shell", and each by name; null with nothing running. */
+export function backgroundOf(a: Pick<Agent, "background">): { text: string; title: string } | null {
+  const work = a.background ?? [];
+  if (work.length === 0) return null;
+  const kinds = [...new Set(work.map((w) => w.kind))];
+  const text = kinds
+    .map((kind) => {
+      const n = work.filter((w) => w.kind === kind).length;
+      return `${n} ${kind}${n === 1 ? "" : "s"}`;
+    })
+    .join(" · ");
+  return { text, title: ["Running in the background:", ...work.map((w) => `${w.kind}: ${w.label ?? "unnamed"}`)].join("\n") };
+}
+
+/** Its turn is over, but it left something working in the background. */
+export const inBackground = (a: Pick<Agent, "status" | "background">) =>
+  a.status !== "running" && a.status !== "needs_feedback" && (a.background ?? []).length > 0;
 
 /** A shell a Claude session left running in the background. */
 export interface BackgroundShell {

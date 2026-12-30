@@ -1,14 +1,16 @@
-import type { Agent, Group, Project, Shell, Tree, Worktree } from "../api";
+import { inBackground, type Agent, type Group, type Project, type Shell, type Tree, type Worktree } from "../api";
 
-/** How much a session wants you: nebula's red, amber and blue, else nothing. */
-export type Heat = "needs" | "running" | "done" | "idle";
+/** How much a session wants you: nebula's red, amber and blue, green
+ * for one whose turn left something running, else nothing. */
+export type Heat = "needs" | "running" | "done" | "background" | "idle";
 
-export const HEAT_RANK: Record<Heat, number> = { needs: 0, running: 1, done: 2, idle: 3 };
+export const HEAT_RANK: Record<Heat, number> = { needs: 0, running: 1, done: 2, background: 3, idle: 4 };
 
-export function heatOf(a: Pick<Agent, "status" | "unseen">): Heat {
+export function heatOf(a: Pick<Agent, "status" | "unseen" | "background">): Heat {
   if (a.status === "needs_feedback") return "needs";
   if (a.status === "running") return "running";
   if (a.status === "finished" && a.unseen) return "done";
+  if (inBackground(a)) return "background";
   return "idle";
 }
 
@@ -92,7 +94,7 @@ export function buildModel(tree: Tree): ProjectNode[] {
       // one an agent cut in another project has none of its own.
       .sort((a, b) => Number(b.worktree.is_main) - Number(a.worktree.is_main) || a.worktree.id.localeCompare(b.worktree.id));
     const agents = worktrees.flatMap((w) => w.agents);
-    const counts: Record<Heat, number> = { needs: 0, running: 0, done: 0, idle: 0 };
+    const counts: Record<Heat, number> = { needs: 0, running: 0, done: 0, background: 0, idle: 0 };
     for (const a of agents) counts[heatOf(a)]++;
     return {
       project,
@@ -110,7 +112,8 @@ export function isEmpty(node: ProjectNode): boolean {
   return node.worktrees.every((w) => w.worktree.is_main && w.agents.length === 0 && !w.app);
 }
 
-/** Sessions in the order `.` walks them: waiting on you, working, unread finishes. */
+/** Sessions in the order `.` walks them: waiting on you, working, unread
+ * finishes, still running something in the background. */
 export function attentionOrder(tree: Tree): Agent[] {
   return tree.agents
     .filter((a) => heatOf(a) !== "idle")

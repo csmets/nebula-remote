@@ -1739,6 +1739,7 @@ dependencies = [
  "hex",
  "hyper",
  "hyper-util",
+ "libc",
  "mdns-sd",
  "nebula-core",
  "parking_lot",

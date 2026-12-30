@@ -8,7 +8,7 @@
 
 use crate::transcript::BackgroundShell;
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -28,19 +28,32 @@ pub struct ShellView {
 
 /// The session's shells that are still running, oldest first.
 pub fn running(session_id: &str, shells: Vec<BackgroundShell>) -> Vec<ShellView> {
-    let open: Vec<(BackgroundShell, PathBuf)> = shells
+    running_in(vec![(session_id.to_string(), shells)]).remove(session_id).unwrap_or_default()
+}
+
+/// The same for several sessions, looking over the machine's processes once.
+/// Sessions with none running are left out.
+pub fn running_in(sessions: Vec<(String, Vec<BackgroundShell>)>) -> HashMap<String, Vec<ShellView>> {
+    let open: Vec<(String, BackgroundShell, PathBuf)> = sessions
         .into_iter()
-        .filter(|s| !s.ended)
-        .filter_map(|s| output_file(session_id, &s).map(|path| (s, path)))
+        .flat_map(|(session, shells)| shells.into_iter().map(move |s| (session.clone(), s)))
+        .filter(|(_, s)| !s.ended)
+        .filter_map(|(session, s)| output_file(&session, &s).map(|path| (session, s, path)))
         .collect();
+    let mut running: HashMap<String, Vec<ShellView>> = HashMap::new();
     if open.is_empty() {
-        return Vec::new();
+        return running;
     }
-    let held = held_open(&open.iter().map(|(_, path)| path.clone()).collect());
-    open.into_iter()
-        .filter(|(_, path)| held.contains(path))
-        .map(|(s, _)| ShellView { id: s.task_id, command: s.command, description: s.description, started_at: s.started_at })
-        .collect()
+    let held = held_open(&open.iter().map(|(_, _, path)| path.clone()).collect());
+    for (session, s, _) in open.into_iter().filter(|(_, _, path)| held.contains(path)) {
+        running.entry(session).or_default().push(ShellView {
+            id: s.task_id,
+            command: s.command,
+            description: s.description,
+            started_at: s.started_at,
+        });
+    }
+    running
 }
 
 /// Whether one shell is still running.
@@ -136,9 +149,12 @@ pub fn output_file(session_id: &str, shell: &BackgroundShell) -> Option<PathBuf>
     }
     // Claude's folder in the temp dir is `claude-<uid>`: ours, so its
     // processes are the ones we can see.
-    let uid = std::fs::metadata("/proc/self").ok()?.uid();
+    let uid = uid();
     let claude_dir = format!("claude-{uid}");
-    let under_tmp = [std::env::temp_dir(), PathBuf::from("/tmp")].iter().any(|tmp| {
+    // On macOS both are links into /private, which is how Claude names them.
+    let temps = [std::env::temp_dir(), PathBuf::from("/tmp")];
+    let real_temps = temps.iter().filter_map(|tmp| std::fs::canonicalize(tmp).ok());
+    let under_tmp = temps.iter().cloned().chain(real_temps).any(|tmp| {
         path.strip_prefix(tmp)
             .ok()
             .and_then(|rest| rest.components().next())
@@ -156,7 +172,36 @@ pub fn output_file(session_id: &str, shell: &BackgroundShell) -> Option<PathBuf>
     (meta.is_file() && meta.uid() == uid).then_some(real)
 }
 
+fn uid() -> u32 {
+    // SAFETY: getuid takes nothing, touches no memory and can't fail.
+    unsafe { libc::getuid() }
+}
+
+/// Which of `paths` some process has open as its stdout or stderr. There's
+/// no /proc on macOS; lsof, which comes with it, says the same.
+#[cfg(target_os = "macos")]
+fn held_open(paths: &HashSet<PathBuf>) -> HashSet<PathBuf> {
+    let listed = std::process::Command::new("/usr/sbin/lsof")
+        .args(["-w", "-n", "-P", "-a", "-u", &uid().to_string(), "-d", "1,2", "-Fn"])
+        .stdin(std::process::Stdio::null())
+        .output();
+    match listed {
+        // It exits nonzero over any process it couldn't read: what it
+        // printed still stands.
+        Ok(out) => String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|line| line.strip_prefix('n').map(PathBuf::from))
+            .filter(|path| paths.contains(path))
+            .collect(),
+        Err(e) => {
+            tracing::warn!(error = %e, "couldn't run lsof to look for background shells");
+            HashSet::new()
+        }
+    }
+}
+
 /// Which of `paths` some process has open as its stdout or stderr.
+#[cfg(not(target_os = "macos"))]
 fn held_open(paths: &HashSet<PathBuf>) -> HashSet<PathBuf> {
     let mut held = HashSet::new();
     let Ok(procs) = std::fs::read_dir("/proc") else { return held };
@@ -188,7 +233,7 @@ mod tests {
 
     /// A task folder laid out as Claude lays it out, in the real temp dir.
     fn task_dir(session: &str) -> PathBuf {
-        let uid = std::fs::metadata("/proc/self").unwrap().uid();
+        let uid = uid();
         let dir = std::env::temp_dir()
             .join(format!("claude-{uid}"))
             .join(format!("-nebula-remote-test-{}-{session}", std::process::id()))
@@ -243,7 +288,7 @@ mod tests {
         let file = std::fs::File::create(&path).unwrap();
         let mut child = std::process::Command::new("sleep").arg("30").stdout(file).spawn().unwrap();
         let s = shell("b1", path.clone());
-        // The child shows in /proc a moment after it is spawned.
+        // The child shows up a moment after it is spawned.
         let started = std::time::Instant::now();
         while !is_running("s4", &s) && started.elapsed() < std::time::Duration::from_secs(5) {
             std::thread::sleep(std::time::Duration::from_millis(20));

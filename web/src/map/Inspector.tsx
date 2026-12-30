@@ -6,7 +6,7 @@ import { Composer } from "../components/Composer";
 import { DialogPanel } from "../components/DialogPanel";
 import { Segmented } from "../components/form";
 import { ResizeHandle } from "../components/resize";
-import { RunBars, statusLook, useNow } from "../components/ui";
+import { BackgroundNote, RunBars, statusLook, useNow } from "../components/ui";
 import { DiagramCard } from "../code/Diagram";
 import { ChangeList, PrCard, useWorktreeChanges, type Scope } from "../pages/Changes";
 import { Chat, useScreen } from "../pages/Session";
@@ -324,7 +324,7 @@ export function ChatPane({ agent }: { agent: Agent }) {
 
 function StatusLine({ agent }: { agent: Agent }) {
   const now = useNow(15_000);
-  const look = statusLook(agent.status, agent.unseen);
+  const look = statusLook(agent);
   const eta = etaOf(agent, now);
   const text =
     agent.status === "needs_feedback"
@@ -338,6 +338,7 @@ function StatusLine({ agent }: { agent: Agent }) {
     <div className={`flex items-center gap-2 text-xs ${look.text}`} title={eta?.title}>
       <Dot agent={agent} />
       {text}
+      <BackgroundNote agent={agent} />
       <ShellsChip agentId={agent.id} />
     </div>
   );
@@ -491,6 +492,7 @@ function WorktreePanel({
                 <div className={`truncate text-sm font-medium ${heat === "idle" ? "" : HEAT_LOOK[heat].text}`}>{a.name}</div>
                 {a.last_prompt && <div className="truncate text-xs text-muted">{a.last_prompt}</div>}
               </div>
+              <BackgroundNote agent={a} />
               <span className="shrink-0 text-xs text-muted">{ago(a.status_changed_at, now)}</span>
             </button>
           );

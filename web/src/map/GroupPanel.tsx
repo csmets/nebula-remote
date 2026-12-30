@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ago, api, apiPath, errorText, groupProjects, machineById, openHere, type Agent, type Group, type Project, type RemoteProject, type Tree } from "../api";
 import { field, Label } from "../components/form";
 import { tint } from "./colors";
-import { useNow } from "../components/ui";
+import { BackgroundNote, useNow } from "../components/ui";
 import { Plus, type Made } from "./Actions";
 import { Dot, HEAT_LOOK, type Selection } from "./District";
 import { GroupIcon, orchestratorState } from "./GroupFrame";
@@ -651,6 +651,7 @@ function SessionRow({
             {agent.last_prompt && ` · ${agent.last_prompt}`}
           </span>
         </span>
+        <BackgroundNote agent={agent} />
         <span className="shrink-0 text-xs text-muted">{ago(agent.status_changed_at, now)}</span>
       </button>
       <button

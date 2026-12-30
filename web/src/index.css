@@ -198,10 +198,15 @@ body {
   inset: -35%;
   border-radius: 9999px;
   border: var(--ring, 1.5px) solid transparent;
-  border-top-color: var(--amber);
-  border-right-color: color-mix(in srgb, var(--amber) 45%, transparent);
+  border-top-color: var(--work, var(--amber));
+  border-right-color: color-mix(in srgb, var(--work, var(--amber)) 45%, transparent);
   animation: work-spin 0.9s linear infinite;
   pointer-events: none;
+}
+
+/* Work left in the background, after the turn. */
+.work-green {
+  --work: var(--green);
 }
 
 /* Its row or card: a light runs along the bottom edge. */
@@ -216,7 +221,7 @@ body {
   bottom: 0;
   width: 40%;
   height: var(--sweep, 2px);
-  background: linear-gradient(90deg, transparent, var(--amber), transparent);
+  background: linear-gradient(90deg, transparent, var(--work, var(--amber)), transparent);
   animation: work-sweep 1.8s ease-in-out infinite;
   pointer-events: none;
 }
@@ -238,7 +243,7 @@ body {
   background: linear-gradient(
     100deg,
     transparent 25%,
-    color-mix(in srgb, var(--amber) 35%, transparent) 50%,
+    color-mix(in srgb, var(--work, var(--amber)) 35%, transparent) 50%,
     transparent 75%
   );
   animation: work-shimmer 2.4s ease-in-out infinite;

@@ -7,7 +7,7 @@ import { ShellsChip } from "../components/BackgroundShells";
 import { Composer } from "../components/Composer";
 import { DialogPanel } from "../components/DialogPanel";
 import { SessionMenu, SessionTabs, SessionTitle } from "../components/session";
-import { Header, StatusDot, statusLook, useNow } from "../components/ui";
+import { BackgroundNote, Header, StatusDot, statusLook, useNow } from "../components/ui";
 import { useLive } from "../tree";
 
 type ToolItem = Extract<Item, { kind: "tool" }>;
@@ -135,7 +135,7 @@ export function useScreen(id: string, watch: "fast" | "slow" | null): [Screen | 
 
 function StatusLine({ agent }: { agent: Agent }) {
   const now = useNow(15_000);
-  const look = statusLook(agent.status, agent.unseen);
+  const look = statusLook(agent);
   const text =
     agent.status === "needs_feedback"
       ? "Waiting for you"
@@ -146,6 +146,7 @@ function StatusLine({ agent }: { agent: Agent }) {
     <div className={`flex items-center gap-2 text-xs ${look.text}`}>
       <StatusDot agent={agent} />
       {text}
+      <BackgroundNote agent={agent} />
       <ShellsChip agentId={agent.id} />
     </div>
   );

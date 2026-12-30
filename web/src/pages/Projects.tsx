@@ -1,8 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { ago, api, apiPath, errorText, onMachine, projectsByActivity, setProjectMuted, type Agent, type Tree, type Worktree, type WorktreeCheck } from "../api";
+import { ago, api, apiPath, errorText, inBackground, onMachine, projectsByActivity, setProjectMuted, type Agent, type Tree, type Worktree, type WorktreeCheck } from "../api";
 import { field, Segmented } from "../components/form";
-import { BellIcon, Button, Card, Header, IssueIcon, NotesIcon, PullRequestIcon, StatusDot, useNow } from "../components/ui";
+import { BackgroundNote, BellIcon, Button, Card, Header, IssueIcon, NotesIcon, PullRequestIcon, StatusDot, useNow } from "../components/ui";
 import { openCount, useNotes } from "../notes/Notes";
 import { RulesLink } from "../rules/Rules";
 import { useLive } from "../tree";
@@ -31,6 +31,7 @@ export function Projects() {
           const agents = tree!.agents.filter((a) => worktrees.some((w) => w.id === a.worktree_id));
           const waiting = agents.filter((a) => a.status === "needs_feedback").length;
           const working = agents.filter((a) => a.status === "running").length;
+          const background = agents.filter(inBackground).length;
           return (
             <Link key={p.id} to={`/p/${p.id}`} className="block rounded-xl border border-line bg-surface p-3 active:bg-surface-2">
               <div className="flex items-center gap-2">
@@ -38,6 +39,7 @@ export function Projects() {
                 <span className="ml-auto flex shrink-0 gap-2 text-xs">
                   {waiting > 0 && <span className="text-red">{waiting} waiting</span>}
                   {working > 0 && <span className="text-amber">{working} working</span>}
+                  {background > 0 && <span className="text-green">{background} in background</span>}
                 </span>
               </div>
               <div className="mt-1 truncate text-xs text-muted">
@@ -231,7 +233,9 @@ function WorktreeCard({ worktree, agents }: { worktree: Worktree; agents: Agent[
             <Link key={a.id} to={`/s/${a.id}`} className="flex items-center gap-2 rounded-lg px-1 py-1.5 active:bg-surface-2">
               <StatusDot agent={a} />
               <span className="truncate text-sm">{a.name}</span>
-              <span className="ml-auto shrink-0 text-xs text-muted">{ago(a.status_changed_at, now)}</span>
+              <span className="ml-auto" />
+              <BackgroundNote agent={a} />
+              <span className="shrink-0 text-xs text-muted">{ago(a.status_changed_at, now)}</span>
             </Link>
           ))}
         </div>

@@ -74,6 +74,11 @@ struct Parsed {
     /// Bash tool_use id → (command, description), until its result says
     /// whether it went to the background.
     bash_calls: HashMap<String, (String, Option<String>)>,
+    /// Agents, monitors and workflows sent to the background, in order.
+    tasks: Vec<BackgroundTask>,
+    /// Tool_use id of a call that may start one → (kind, description),
+    /// until its result says whether it did.
+    task_calls: HashMap<String, (TaskKind, Option<String>)>,
     /// TaskStop / KillShell tool_use id → the task it stops.
     stops: HashMap<String, String>,
 }
@@ -94,6 +99,28 @@ pub struct BackgroundShell {
     pub output: PathBuf,
     /// The transcript says it ended (a notification, or Claude stopped it).
     /// One still open may have died without a word: `shells` checks.
+    pub ended: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    Agent,
+    Monitor,
+    Workflow,
+    Shell,
+}
+
+/// Work other than a shell that Claude runs in the background, inside its
+/// own process: a subagent, a monitor, a workflow.
+#[derive(Debug, Clone)]
+pub struct BackgroundTask {
+    pub task_id: String,
+    pub kind: TaskKind,
+    pub description: Option<String>,
+    pub started_at: Option<String>,
+    /// The transcript says it ended. One still open may have died with the
+    /// process it ran in: `background` checks.
     pub ended: bool,
 }
 
@@ -128,6 +155,12 @@ impl Transcripts {
     /// None when no transcript exists.
     pub fn shells(&self, session_id: &str) -> Option<Vec<BackgroundShell>> {
         self.caught_up(session_id, |entry| entry.shells.clone())
+    }
+
+    /// Everything the session sent to the background, ended or not: its
+    /// shells, and the rest. None when no transcript exists.
+    pub fn background(&self, session_id: &str) -> Option<(Vec<BackgroundShell>, Vec<BackgroundTask>)> {
+        self.caught_up(session_id, |entry| (entry.shells.clone(), entry.tasks.clone()))
     }
 
     /// `f` on a session's transcript, read up to its end.
@@ -216,7 +249,9 @@ impl Parsed {
     fn ingest(&mut self, line: &[u8]) {
         // Most lines are request blobs and bookkeeping; skip them unparsed.
         let Ok(text) = std::str::from_utf8(line) else { return };
-        if text.contains("<task-notification>") && text.contains(r#""type":"attachment""#) {
+        if text.contains("<task-notification>")
+            && (text.contains(r#""type":"attachment""#) || text.contains(r#""type":"queue-operation""#))
+        {
             self.queued_notification(text);
             return;
         }
@@ -319,6 +354,16 @@ impl Parsed {
                     self.bash_calls.insert(id.clone(), (clip(command.lines().next().unwrap_or(""), 200), description));
                 }
             }
+            let starts = match name.as_str() {
+                "Agent" | "Task" | "SendMessage" => Some(TaskKind::Agent),
+                "Monitor" => Some(TaskKind::Monitor),
+                "Workflow" => Some(TaskKind::Workflow),
+                _ => None,
+            };
+            if let Some(kind) = starts {
+                let description = input.get("description").and_then(Value::as_str).map(|d| clip(d, 200));
+                self.task_calls.insert(id.clone(), (kind, description));
+            }
             if name == "TaskStop" || name == "KillShell" {
                 let task = ["task_id", "shell_id", "id"].iter().find_map(|k| input.get(*k).and_then(Value::as_str));
                 if let Some(task) = task {
@@ -339,6 +384,7 @@ impl Parsed {
         let Some(id) = result.get("tool_use_id").and_then(Value::as_str) else { return };
         let failed = result.get("is_error").and_then(Value::as_bool).unwrap_or(false);
         self.settle_shell(id, failed, details);
+        self.settle_task(id, failed, details);
         let Some(&i) = self.tools.get(id) else { return };
         match &mut self.items[i] {
             Item::Tool { state, .. } => *state = if failed { ToolState::Error } else { ToolState::Ok },
@@ -421,6 +467,7 @@ impl Parsed {
         if let Some(task) = self.stops.remove(id) {
             if !failed {
                 self.shells.iter_mut().filter(|s| s.task_id == task).for_each(|s| s.ended = true);
+                self.tasks.iter_mut().filter(|t| t.task_id == task).for_each(|t| t.ended = true);
             }
             return;
         }
@@ -430,10 +477,7 @@ impl Parsed {
         if failed || task_id.is_empty() {
             return;
         }
-        let started_at = self.items.get(self.tools.get(id).copied().unwrap_or(usize::MAX)).and_then(|item| match item {
-            Item::Tool { at, .. } => at.clone(),
-            _ => None,
-        });
+        let started_at = self.called_at(id);
         self.shells.push(BackgroundShell {
             task_id: task_id.to_string(),
             command,
@@ -444,17 +488,53 @@ impl Parsed {
         });
     }
 
+    /// When a tool call was made.
+    fn called_at(&self, id: &str) -> Option<String> {
+        match self.items.get(*self.tools.get(id)?)? {
+            Item::Tool { at, .. } => at.clone(),
+            _ => None,
+        }
+    }
+
+    /// The result of a call that may start an agent, monitor or workflow in
+    /// the background, or (a message to one that finished) start it again.
+    fn settle_task(&mut self, id: &str, failed: bool, details: Option<&Value>) {
+        let Some((kind, description)) = self.task_calls.remove(id) else { return };
+        let Some(details) = details.filter(|_| !failed) else { return };
+        let field = |key: &str| details.get(key).and_then(Value::as_str).filter(|v| !v.is_empty());
+        let started_at = self.called_at(id);
+        if let Some(resumed) = field("resumedAgentId") {
+            if let Some(task) = self.tasks.iter_mut().find(|t| t.task_id == resumed) {
+                task.ended = false;
+                task.started_at = started_at;
+                return;
+            }
+        }
+        let task_id = match kind {
+            // An agent that ran in the foreground has an id too, and is done.
+            TaskKind::Agent if details.get("isAsync").and_then(Value::as_bool) == Some(true) => field("agentId"),
+            TaskKind::Agent => field("resumedAgentId"),
+            _ => field("taskId"),
+        };
+        let Some(task_id) = task_id else { return };
+        self.tasks.push(BackgroundTask { task_id: task_id.to_string(), kind, description, started_at, ended: false });
+    }
+
     /// A task notification that arrived mid-turn: Claude records it as a
-    /// queued command attachment instead of a user message. It ends shells
-    /// and settles checks all the same; the chat shows it once Claude reads it.
+    /// queued command (and an attachment once it's read) instead of a user
+    /// message. It ends what ran in the background and settles checks all
+    /// the same; the chat shows it once Claude reads it.
     fn queued_notification(&mut self, text: &str) {
         let Ok(entry) = serde_json::from_str::<Value>(text) else { return };
-        if entry.get("type").and_then(Value::as_str) != Some("attachment")
-            || entry.get("isSidechain").and_then(Value::as_bool) == Some(true)
-        {
+        if entry.get("isSidechain").and_then(Value::as_bool) == Some(true) {
             return;
         }
-        let Some(prompt) = entry.pointer("/attachment/prompt").and_then(Value::as_str) else { return };
+        let prompt = match entry.get("type").and_then(Value::as_str) {
+            Some("attachment") => entry.pointer("/attachment/prompt"),
+            Some("queue-operation") => entry.get("content"),
+            _ => None,
+        };
+        let Some(prompt) = prompt.and_then(Value::as_str) else { return };
         if prompt.trim_start().starts_with("<task-notification>") {
             self.settle_background_check(prompt);
             self.end_shells(prompt);
@@ -470,7 +550,13 @@ impl Parsed {
             if let Some(task) = tag(rest, "task-id") {
                 self.shells.iter_mut().filter(|s| s.task_id == task).for_each(|s| s.ended = true);
             }
-            rest = &rest["<task-id>".len()..];
+            let after = &rest["<task-id>".len()..];
+            // A monitor's events name it too: only a status says it ended.
+            let own = &after[..after.find("<task-id>").unwrap_or(after.len())];
+            if let Some(task) = tag(rest, "task-id").filter(|_| own.contains("<status>")) {
+                self.tasks.iter_mut().filter(|t| t.task_id == task).for_each(|t| t.ended = true);
+            }
+            rest = after;
         }
     }
 }
@@ -633,6 +719,34 @@ mod tests {
         assert_eq!(p.shells[0].description.as_deref(), Some("Start the dev server"));
         assert_eq!(p.shells[0].started_at.as_deref(), Some("T1"));
         assert!(p.bash_calls.is_empty() && p.stops.is_empty());
+    }
+
+    #[test]
+    fn tracks_agents_and_monitors_in_the_background() {
+        let mut p = Parsed::default();
+        let open = |p: &Parsed| p.tasks.iter().filter(|t| !t.ended).map(|t| t.task_id.clone()).collect::<Vec<_>>();
+        for line in [
+            r#"{"type":"assistant","timestamp":"T1","message":{"content":[{"type":"tool_use","id":"t1","name":"Agent","input":{"description":"Review it","prompt":"x"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"launched"}]},"toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"a1"}}"#,
+            // One that ran in the foreground is over with its result.
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Agent","input":{"description":"Quick","prompt":"x"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"done"}]},"toolUseResult":{"status":"completed","agentId":"a2"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t3","name":"Monitor","input":{"command":"tail -f x","description":"Errors"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t3","content":"started"}]},"toolUseResult":{"taskId":"m1","timeoutMs":30000,"persistent":false}}"#,
+            r#"{"type":"queue-operation","operation":"enqueue","content":"<task-notification>\n<task-id>m1</task-id>\n<summary>Monitor event</summary>\n<event>one</event>\n</task-notification>"}"#,
+        ] {
+            p.ingest(line.as_bytes());
+        }
+        assert_eq!(open(&p), ["a1", "m1"]);
+        assert_eq!((p.tasks[0].kind, p.tasks[0].description.as_deref(), p.tasks[0].started_at.as_deref()), (TaskKind::Agent, Some("Review it"), Some("T1")));
+        p.ingest(br#"{"type":"queue-operation","operation":"enqueue","content":"<task-notification>\n<task-id>m1</task-id>\n<status>completed</status>\n</task-notification>"}"#);
+        p.ingest(br#"{"type":"user","message":{"content":"<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n<summary>done</summary>\n</task-notification>"}}"#);
+        assert!(open(&p).is_empty());
+        // A message to a finished agent sets it going again.
+        p.ingest(br#"{"type":"assistant","timestamp":"T2","message":{"content":[{"type":"tool_use","id":"t4","name":"SendMessage","input":{"to":"a1","message":"more"}}]}}"#);
+        p.ingest(br#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t4","content":"ok"}]},"toolUseResult":{"success":true,"resumedAgentId":"a1"}}"#);
+        assert_eq!(open(&p), ["a1"]);
+        assert!(p.task_calls.is_empty());
     }
 
     #[test]

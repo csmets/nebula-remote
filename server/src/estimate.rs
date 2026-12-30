@@ -391,7 +391,7 @@ fn reply_text(content: Content) -> Option<String> {
 }
 
 /// `2026-12-15T03:12:45.123Z` as epoch ms.
-fn epoch_ms(stamp: &str) -> Option<i64> {
+pub(crate) fn epoch_ms(stamp: &str) -> Option<i64> {
     let b = stamp.as_bytes();
     if b.len() < 19 || b[4] != b'-' || b[10] != b'T' {
         return None;

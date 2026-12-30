@@ -1,18 +1,24 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router";
-import type { Agent, Status } from "../api";
+import { backgroundOf, inBackground, type Agent } from "../api";
 import { useLive } from "../tree";
 
-/** Nebula's own card colors: red asks, blue is an unread finish, amber is working. */
-export function statusLook(status: Status, unseen: boolean) {
-  switch (status) {
+/** Nebula's own card colors: red asks, blue is an unread finish, amber is working.
+ * Green, which nebula doesn't show, is a turn that ended with agents or
+ * shells still at work. */
+export function statusLook(agent: Pick<Agent, "status" | "unseen" | "background">) {
+  const background = inBackground(agent);
+  if (background && !(agent.status === "finished" && agent.unseen)) {
+    return { label: "In background", dot: "bg-green work-spin work-green", edge: "border-l-green", text: "text-green" };
+  }
+  switch (agent.status) {
     case "needs_feedback":
       return { label: "Needs you", dot: "bg-red", edge: "border-l-red", text: "text-red" };
     case "running":
       return { label: "Working", dot: "bg-amber work-spin", edge: "border-l-amber", text: "text-amber" };
     case "finished":
-      return unseen
-        ? { label: "Done", dot: "bg-blue", edge: "border-l-blue", text: "text-blue" }
+      return agent.unseen
+        ? { label: "Done", dot: background ? "bg-blue work-spin work-green" : "bg-blue", edge: "border-l-blue", text: "text-blue" }
         : { label: "Idle", dot: "bg-muted/50", edge: "border-l-line", text: "text-muted" };
     case "fresh":
       return { label: "New", dot: "bg-muted/50", edge: "border-l-line", text: "text-muted" };
@@ -23,8 +29,19 @@ export function statusLook(status: Status, unseen: boolean) {
   }
 }
 
-export function StatusDot({ agent }: { agent: Pick<Agent, "status" | "unseen"> }) {
-  return <span className={`inline-block size-2.5 shrink-0 rounded-full ${statusLook(agent.status, agent.unseen).dot}`} />;
+export function StatusDot({ agent }: { agent: Pick<Agent, "status" | "unseen" | "background"> }) {
+  return <span className={`inline-block size-2.5 shrink-0 rounded-full ${statusLook(agent).dot}`} title={backgroundOf(agent)?.title} />;
+}
+
+/** "1 agent · 2 shells" in green, when its turn is over and they're not. */
+export function BackgroundNote({ agent, className = "text-xs" }: { agent: Pick<Agent, "status" | "background">; className?: string }) {
+  const work = inBackground(agent) ? backgroundOf(agent) : null;
+  if (!work) return null;
+  return (
+    <span className={`shrink-0 text-green ${className}`} title={work.title}>
+      {work.text}
+    </span>
+  );
 }
 
 /** Re-renders every `ms`, for relative times. */
