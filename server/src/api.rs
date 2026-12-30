@@ -67,6 +67,7 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/machines/nearby", get(nearby_machines))
         .route("/machines/{id}/unlink", post(unlink_machine))
         .route("/machines/{id}/relay", post(relay_machine))
+        .route("/machines/{id}/rules", post(share_rules))
         .route("/state", get(tree))
         .route("/events", get(events))
         .route("/agents/{id}/transcript", get(transcript))
@@ -100,6 +101,14 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/projects/{id}/rules", get(project_rules).post(add_rule))
         .route("/projects/{id}/rules/{rule}", post(edit_rule))
         .route("/projects/{id}/rules/{rule}/delete", post(delete_rule))
+        .route("/projects/{id}/rule-sets", post(new_rule_set))
+        .route("/projects/{id}/rule-sets/{set}", post(use_rule_set))
+        .route("/rule-sets/{set}", post(rename_rule_set))
+        .route("/rule-sets/{set}/delete", post(delete_rule_set))
+        .route("/rule-sets/{set}/rules", post(add_shared_rule))
+        .route("/rule-sets/{set}/rules/{rule}", post(edit_shared_rule))
+        .route("/rule-sets/{set}/rules/{rule}/delete", post(delete_shared_rule))
+        .route("/rule-sync", post(sync_rule_sets).layer(DefaultBodyLimit::max(16 * 1024 * 1024)))
         .route("/rules/hooks", post(install_rule_hooks))
         .route("/projects/{id}/issues", get(project_issues))
         .route("/projects/{id}/issues/{number}", get(project_issue))
@@ -429,6 +438,15 @@ async fn relay_machine(State(state): State<AppState>, Path(id): Path<String>, Js
     if !state.peers.set_relay(&id, body.on).map_err(failed)? {
         return Err((StatusCode::NOT_FOUND, "no such machine".into()));
     }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Keeps the shared rule sets the same on a linked machine and here, or stops.
+async fn share_rules(State(state): State<AppState>, Path(id): Path<String>, Json(body): Json<RelayMachine>) -> ApiResult<StatusCode> {
+    if !state.peers.set_rules(&id, body.on).map_err(failed)? {
+        return Err((StatusCode::NOT_FOUND, "no such machine".into()));
+    }
+    crate::rules::shared::touch();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1480,6 +1498,8 @@ async fn delete_note(State(state): State<AppState>, Path((id, note)): Path<(Stri
 struct RulesView {
     #[serde(flatten)]
     rules: crate::rules::Rules,
+    /// Every shared set on this machine; `sets` has the ids of the ones it uses.
+    shared: Vec<crate::rules::shared::Used>,
     /// Whether Claude Code's settings run the hooks that hold agents to them.
     hooks: crate::rules::install::Status,
 }
@@ -1493,7 +1513,11 @@ fn rules_project(state: &AppState, id: String) -> ApiResult<(ProjectId, PathBuf)
 
 async fn rules_view(project: ProjectId) -> ApiResult<Json<RulesView>> {
     let view = tokio::task::spawn_blocking(move || -> anyhow::Result<RulesView> {
-        Ok(RulesView { rules: crate::rules::load(project.as_str())?, hooks: crate::rules::install::status() })
+        Ok(RulesView {
+            rules: crate::rules::load(project.as_str())?,
+            shared: crate::rules::shared::list()?,
+            hooks: crate::rules::install::status(),
+        })
     })
     .await
     .map_err(failed)?
@@ -1533,6 +1557,65 @@ async fn delete_rule(State(state): State<AppState>, Path((id, rule)): Path<(Stri
     let (id, root) = rules_project(&state, id)?;
     crate::rules::remove(id.as_str(), &root, &rule).map_err(action_failed)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+// Shared sets are this machine's own: for a linked machine's project, the
+// page asks that machine with `?machine=`.
+
+#[derive(Deserialize)]
+struct SetName {
+    name: String,
+}
+
+/// A new shared set, used by the project it's made from.
+async fn new_rule_set(State(state): State<AppState>, Path(id): Path<String>, Json(body): Json<SetName>) -> ApiResult<Json<crate::rules::shared::Set>> {
+    let (id, root) = rules_project(&state, id)?;
+    Ok(Json(crate::rules::shared::create(id.as_str(), &root, &body.name).map_err(action_failed)?))
+}
+
+#[derive(Deserialize)]
+struct UseSet {
+    on: bool,
+}
+
+async fn use_rule_set(State(state): State<AppState>, Path((id, set)): Path<(String, String)>, Json(body): Json<UseSet>) -> ApiResult<StatusCode> {
+    let (id, root) = rules_project(&state, id)?;
+    crate::rules::shared::attach(id.as_str(), &root, &set, body.on).map_err(action_failed)?;
+    tokio::task::spawn_blocking(crate::rules::install::ensure_if_needed);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn rename_rule_set(Path(set): Path<String>, Json(body): Json<SetName>) -> ApiResult<StatusCode> {
+    crate::rules::shared::rename(&set, &body.name).map_err(action_failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_rule_set(Path(set): Path<String>) -> ApiResult<StatusCode> {
+    crate::rules::shared::delete(&set).map_err(action_failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn add_shared_rule(Path(set): Path<String>, Json(body): Json<NewRule>) -> ApiResult<Json<crate::rules::Rule>> {
+    let rule = crate::rules::shared::add(&set, &body.text).map_err(action_failed)?;
+    tokio::task::spawn_blocking(crate::rules::install::ensure_if_needed);
+    Ok(Json(rule))
+}
+
+async fn edit_shared_rule(Path((set, rule)): Path<(String, String)>, Json(edit): Json<crate::rules::Edit>) -> ApiResult<Json<crate::rules::Rule>> {
+    let rule = crate::rules::shared::edit(&set, &rule, edit).map_err(action_failed)?;
+    tokio::task::spawn_blocking(crate::rules::install::ensure_if_needed);
+    Ok(Json(rule))
+}
+
+async fn delete_shared_rule(Path((set, rule)): Path<(String, String)>) -> ApiResult<StatusCode> {
+    crate::rules::shared::remove(&set, &rule).map_err(action_failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// A machine this one is linked to by sends its sets; it gets back both
+/// machines' folded together.
+async fn sync_rule_sets(Json(theirs): Json<crate::rules::shared::Sets>) -> ApiResult<Json<crate::rules::shared::Sets>> {
+    Ok(Json(crate::rules::sync::take(theirs).await.map_err(action_failed)?))
 }
 
 /// Puts the hooks into Claude Code's settings now: for when they were

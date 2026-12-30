@@ -19,7 +19,7 @@ import {
   type TidyReport,
   type TidyResult,
   type TidySettings,
-} from "./tidy";
+} from "./report";
 
 const DAYS: [string, string][] = [
   ["1", "1 day"],

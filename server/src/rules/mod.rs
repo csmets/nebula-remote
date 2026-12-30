@@ -8,17 +8,20 @@
 //!
 //! One file per project. The server is the only writer; the hooks only read
 //! them, and find a session's project by its checkout's path, which each
-//! file keeps, so they never need to ask nebula.
+//! file keeps, so they never need to ask nebula. A project can also use
+//! rules shared with others ([`shared`]).
 
 pub mod hook;
 pub mod install;
+pub mod shared;
+pub mod sync;
 
 use crate::config::{data_dir, now_ms, write_private};
 use crate::screen::Conflict;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 const MAX_TEXT_BYTES: usize = 2000;
 const MAX_RULES: usize = 40;
@@ -32,6 +35,9 @@ pub struct Rules {
     /// In the order they were added.
     #[serde(default)]
     pub rules: Vec<Rule>,
+    /// The shared sets it uses, by id. One that was deleted counts for nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sets: Vec<String>,
     /// The number the next rule gets. Numbers aren't reused, so a report on
     /// a deleted rule never answers a new one.
     #[serde(default)]
@@ -42,15 +48,27 @@ pub struct Rules {
 }
 
 impl Rules {
-    /// The rules agents are held to now: the ones not switched off.
-    pub fn active(&self) -> Vec<&Rule> {
-        self.rules.iter().filter(|r| r.enabled).collect()
+    /// The rules agents are held to now, the ones not switched off: its own,
+    /// then each shared set's.
+    fn active(&self, sets: &[shared::Set]) -> Vec<Rule> {
+        let shared = shared::of(self, sets).into_iter().flat_map(|s| &s.rules);
+        self.rules.iter().chain(shared).filter(|r| r.enabled).cloned().collect()
     }
+}
+
+/// A project that holds its agents to rules.
+#[derive(Debug, Clone)]
+pub struct Held {
+    pub project: String,
+    pub root: PathBuf,
+    /// The rules that are on, shared ones too.
+    pub active: Vec<Rule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Rule {
-    /// `r1`, `r2`…: what an agent's report names it by.
+    /// `r1`, `r2`…: what an agent's report names it by. A shared rule's is
+    /// `sr1`, `sr2`…
     pub id: String,
     /// Plain text, as typed.
     pub text: String,
@@ -60,6 +78,22 @@ pub struct Rule {
     pub created_at: i64,
     /// When its text last changed: an edit names the one it was made on.
     pub updated_at: i64,
+    /// When it was last switched on or off; 0: never.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub switched_at: i64,
+    /// A shared rule's name on every machine; its `id` is this machine's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub uid: String,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
+/// The time of a change to something last changed at `last`: later, even
+/// when that was on a machine whose clock is ahead.
+fn after(last: i64) -> i64 {
+    now_ms().max(last.saturating_add(1))
 }
 
 fn on() -> bool {
@@ -102,15 +136,24 @@ fn load_in(dir: &Path, project: &str) -> Result<Rules> {
     }
 }
 
-fn modify_in<T>(dir: &Path, project: &str, root: &Path, change: impl FnOnce(&mut Rules) -> Result<T>) -> Result<T> {
+/// Held while any rules file, a project's or the shared sets', is changed.
+fn locked() -> MutexGuard<'static, ()> {
     static WRITING: Mutex<()> = Mutex::new(());
-    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    let path = file_in(dir, project)?;
-    let mut rules = load_in(dir, project)?;
-    let out = change(&mut rules)?;
+    WRITING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Writes a project's rules. Only while [`locked`].
+fn save_in(dir: &Path, project: &str, root: &Path, rules: &mut Rules) -> Result<()> {
     rules.root = root.to_path_buf();
     rules.version += 1;
-    write_private(&path, &serde_json::to_vec_pretty(&rules)?)?;
+    write_private(&file_in(dir, project)?, &serde_json::to_vec_pretty(rules)?)
+}
+
+fn modify_in<T>(dir: &Path, project: &str, root: &Path, change: impl FnOnce(&mut Rules) -> Result<T>) -> Result<T> {
+    let _writing = locked();
+    let mut rules = load_in(dir, project)?;
+    let out = change(&mut rules)?;
+    save_in(dir, project, root, &mut rules)?;
     Ok(out)
 }
 
@@ -125,59 +168,58 @@ fn clean_text(text: &str) -> Result<String> {
     Ok(text.to_string())
 }
 
-fn find<'a>(rules: &'a mut Rules, id: &str) -> Result<&'a mut Rule> {
-    rules
-        .rules
-        .iter_mut()
-        .find(|r| r.id == id)
-        .ok_or_else(|| Conflict("that rule was deleted".into()).into())
+fn new_rule(id: String, text: String) -> Rule {
+    let at = now_ms();
+    Rule { id, text, enabled: true, created_at: at, updated_at: at, switched_at: 0, uid: String::new() }
+}
+
+fn edit_rule(rules: &mut [Rule], id: &str, edit: Edit) -> Result<Rule> {
+    let text = edit.text.as_deref().map(clean_text).transpose()?;
+    let rule = rules.iter_mut().find(|r| r.id == id).ok_or_else(|| Conflict("that rule was deleted".into()))?;
+    if let Some(text) = text.filter(|t| *t != rule.text) {
+        if edit.base.is_some_and(|base| base != rule.updated_at) {
+            return Err(Conflict("this rule was changed on another screen".into()).into());
+        }
+        rule.text = text;
+        rule.updated_at = after(rule.updated_at);
+    }
+    if let Some(enabled) = edit.enabled.filter(|e| *e != rule.enabled) {
+        rule.enabled = enabled;
+        rule.switched_at = after(rule.switched_at);
+    }
+    Ok(rule.clone())
+}
+
+fn remove_rule(rules: &mut Vec<Rule>, id: &str) -> Result<()> {
+    let before = rules.len();
+    rules.retain(|r| r.id != id);
+    if rules.len() == before {
+        return Err(Conflict("that rule was deleted".into()).into());
+    }
+    Ok(())
 }
 
 fn add_in(dir: &Path, project: &str, root: &Path, text: &str) -> Result<Rule> {
     let text = clean_text(text)?;
     modify_in(dir, project, root, |rules| {
-        if rules.rules.len() >= MAX_RULES {
-            return Err(Conflict(format!("a project can have {MAX_RULES} rules: fold some together")).into());
+        if rules.rules.len() + shared::count_in(dir, rules)? >= MAX_RULES {
+            return Err(Conflict(format!("a project can have {MAX_RULES} rules, shared ones counted: fold some together")).into());
         }
         let taken = rules.rules.iter().filter_map(|r| r.id.strip_prefix('r')?.parse::<u32>().ok()).max().unwrap_or(0);
         let number = rules.next.max(taken + 1).max(1);
         rules.next = number + 1;
-        let at = now_ms();
-        let rule = Rule { id: format!("r{number}"), text, enabled: true, created_at: at, updated_at: at };
+        let rule = new_rule(format!("r{number}"), text);
         rules.rules.push(rule.clone());
         Ok(rule)
     })
 }
 
 fn edit_in(dir: &Path, project: &str, root: &Path, id: &str, edit: Edit) -> Result<Rule> {
-    let text = edit.text.as_deref().map(clean_text).transpose()?;
-    modify_in(dir, project, root, |rules| {
-        let rule = find(rules, id)?;
-        if let Some(text) = text {
-            if edit.base.is_some_and(|base| base != rule.updated_at) && text != rule.text {
-                return Err(Conflict("this rule was changed on another screen".into()).into());
-            }
-            if text != rule.text {
-                rule.text = text;
-                rule.updated_at = now_ms().max(rule.updated_at + 1);
-            }
-        }
-        if let Some(enabled) = edit.enabled {
-            rule.enabled = enabled;
-        }
-        Ok(rule.clone())
-    })
+    modify_in(dir, project, root, |rules| edit_rule(&mut rules.rules, id, edit))
 }
 
 fn remove_in(dir: &Path, project: &str, root: &Path, id: &str) -> Result<()> {
-    modify_in(dir, project, root, |rules| {
-        let before = rules.rules.len();
-        rules.rules.retain(|r| r.id != id);
-        if rules.rules.len() == before {
-            return Err(Conflict("that rule was deleted".into()).into());
-        }
-        Ok(())
-    })
+    modify_in(dir, project, root, |rules| remove_rule(&mut rules.rules, id))
 }
 
 /// Every project that has, or had, rules: switched off or deleted ones too.
@@ -193,9 +235,23 @@ pub(crate) fn listed_in(dir: &Path) -> Vec<(String, Rules)> {
         .collect()
 }
 
-/// Every project with a rule on, and its rules.
-fn all_in(dir: &Path) -> Vec<(String, Rules)> {
-    listed_in(dir).into_iter().filter(|(_, r)| !r.active().is_empty()).collect()
+/// Every project with a rule on, its own or a shared one.
+fn all_in(dir: &Path) -> Vec<Held> {
+    let projects = listed_in(dir);
+    if projects.is_empty() {
+        return Vec::new();
+    }
+    let sets = shared::all_in(dir);
+    projects
+        .into_iter()
+        .map(|(project, r)| Held { project, active: r.active(&sets), root: r.root })
+        .filter(|h| !h.active.is_empty())
+        .collect()
+}
+
+/// The rules a project's agents are held to now, shared ones too.
+fn active_in(dir: &Path, rules: &Rules) -> Vec<Rule> {
+    rules.active(&if rules.sets.is_empty() { Vec::new() } else { shared::all_in(dir) })
 }
 
 /// The project's rules, in the order they were added.
@@ -217,8 +273,8 @@ pub fn remove(project: &str, root: &Path, id: &str) -> Result<()> {
     remove_in(&dir(), project, root, id)
 }
 
-/// Every project with a rule on, and its rules.
-pub fn all() -> Vec<(String, Rules)> {
+/// Every project with a rule on, and the ones that are.
+pub fn all() -> Vec<Held> {
     all_in(&dir())
 }
 
@@ -257,7 +313,7 @@ mod tests {
 
         let rules = load_in(&dir, "p1").unwrap();
         assert_eq!(rules.root, root);
-        assert_eq!(rules.active().iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["r1"]);
+        assert_eq!(rules.active(&[]).iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["r1"]);
         assert_eq!(rules.version, 4);
 
         remove_in(&dir, "p1", root, "r1").unwrap();
@@ -305,7 +361,7 @@ mod tests {
         edit_in(&dir, "p2", Path::new("/b"), "r1", Edit { enabled: Some(false), ..Edit::default() }).unwrap();
         let all = all_in(&dir);
         assert_eq!(all.len(), 1);
-        assert_eq!(all[0].0, "p1");
+        assert_eq!(all[0].project, "p1");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

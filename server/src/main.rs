@@ -546,8 +546,9 @@ async fn main() -> Result<()> {
                     (None, true) => println!("The rules' hooks are in {}", status.settings),
                     (None, false) => println!("The rules' hooks aren't in {} (`nebula-remote rules install`)", status.settings),
                 }
-                for (project, r) in rules::all() {
-                    println!("{project} ({}): {} rule{} on", r.root.display(), r.active().len(), if r.active().len() == 1 { "" } else { "s" });
+                for held in rules::all() {
+                    let n = held.active.len();
+                    println!("{} ({}): {n} rule{} on", held.project, held.root.display(), if n == 1 { "" } else { "s" });
                 }
                 Ok(())
             }
@@ -668,6 +669,7 @@ async fn serve(args: ServeArgs) -> Result<()> {
         state.auth.clone(),
     ));
     tokio::spawn(remote::watch(state.hub.clone(), state.peers.clone()));
+    tokio::spawn(rules::sync::run(state.peers.clone()));
     let tailnet_url = state.tailnet_url.clone();
     let app = api::router(state, args.web_dir);
     let tls = RustlsConfig::from_pem_file(&certs.cert, &certs.key).await?;
