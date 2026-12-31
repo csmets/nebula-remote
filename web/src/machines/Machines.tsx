@@ -4,7 +4,7 @@ import { api, apiPath, errorText, type LinkedMachine, type Machine, type Me, typ
 import { field, Switch } from "../components/form";
 import { Button, Card } from "../components/ui";
 import { MachineColorPopover } from "../map/colors";
-import { MachineIcon } from "../map/District";
+import { MachineIcon } from "../map/parts";
 import { useLive } from "../tree";
 
 /** How often the lists of machines nearby, and linked to this one, are read

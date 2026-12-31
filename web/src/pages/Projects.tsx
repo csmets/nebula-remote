@@ -4,7 +4,7 @@ import { ago, api, apiPath, errorText, inBackground, machineById, onMachine, pro
 import { field, Segmented } from "../components/form";
 import { BackgroundNote, BellIcon, Button, Card, Header, IssueIcon, NotesIcon, PullRequestIcon, StatusDot, useNow } from "../components/ui";
 import { machineOutline } from "../map/colors";
-import { MachineChip } from "../map/District";
+import { MachineChip } from "../map/parts";
 import { openCount, useNotes } from "../notes/Notes";
 import { RulesLink } from "../rules/Rules";
 import { useLive } from "../tree";

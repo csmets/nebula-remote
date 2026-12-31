@@ -6,7 +6,7 @@ import { DoneSection } from "../outcome/OutcomeCard";
 import { DecisionsLink } from "../decisions/Decisions";
 import { enablePush, pushState, type PushState } from "../push";
 import { machineOutline } from "../map/colors";
-import { MachineIcon } from "../map/District";
+import { MachineIcon } from "../map/parts";
 import { useLive } from "../tree";
 import { TidyLink } from "../tidy/Tidy";
 

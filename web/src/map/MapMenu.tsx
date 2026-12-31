@@ -3,7 +3,7 @@ import { api, apiPath, errorText, setProjectMuted, taskLedBy, type Tree, type Wo
 import { DeleteConfirm } from "../pages/Projects";
 import { archivable, archiveAll, archivedIn } from "./Archived";
 import { ColorPicker, colorName } from "./colors";
-import type { Place, Selection } from "./District";
+import type { Place, Selection } from "./parts";
 import { leadItem } from "./Actions";
 import { Confirm, RenameField, useEscape, type MenuItem } from "./panel";
 

@@ -1,7 +1,7 @@
 import type { Agent, Group, Tree } from "../api";
 import { ColorDot } from "./colors";
-import { Dot, HEAT_LOOK } from "./District";
-import { orchestratorState } from "./GroupFrame";
+import { Dot, HEAT_LOOK } from "./parts";
+import { orchestratorState } from "./parts";
 import { heatOf } from "./model";
 
 /** The task orchestrators, under the map's top bar: one chip each, in its

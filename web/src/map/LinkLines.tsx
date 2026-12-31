@@ -1,6 +1,6 @@
 import { memo, type CSSProperties } from "react";
-import { Dot } from "./District";
-import { GroupIcon, orchestratorState } from "./GroupFrame";
+import { Dot } from "./parts";
+import { GroupIcon, orchestratorState } from "./parts";
 import { HUB_H, HUB_W, type Hub, type Link } from "./links";
 import { tint } from "./colors";
 

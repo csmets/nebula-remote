@@ -13,7 +13,7 @@ import { Chat, useScreen } from "../pages/Session";
 import { codeUrl } from "../code/url";
 import { ArchivedList, archivable, archiveAll } from "./Archived";
 import { AddProjectPanel, leadItem, NewSessionPanel, Plus, ProjectPanel, useAgentActions, useWorktreeDelete, type Made } from "./Actions";
-import { Dot, HEAT_LOOK, type Selection } from "./District";
+import { Dot, HEAT_LOOK, type Selection } from "./parts";
 import { GroupPanel, NewGroupPanel } from "./GroupPanel";
 import type { Labels } from "./Filter";
 import { ColorDot, ColorPopover } from "./colors";

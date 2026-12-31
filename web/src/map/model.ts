@@ -39,7 +39,7 @@ export interface WorktreeNode {
 }
 
 /** How many files a checkout shares with other branches and its base. */
-function sharedFiles(tree: Tree, worktreeId: string): { shared: number; sharedWithBranches: boolean } {
+export function sharedFiles(tree: Tree, worktreeId: string): { shared: number; sharedWithBranches: boolean } {
   const paths = new Set<string>();
   let least = 0;
   let sharedWithBranches = false;

@@ -3,7 +3,7 @@ import { api, apiPath, errorText, setProjectMuted, taskLedBy, type Agent, type T
 import { NewSessionForm } from "../pages/NewSession";
 import { AddProjectForm, DeleteConfirm, NewWorktree } from "../pages/Projects";
 import { ArchivedList, archivable, archiveAll } from "./Archived";
-import { Dot, type Selection } from "./District";
+import { Dot, type Selection } from "./parts";
 import { LabelEditor } from "./Filter";
 import { ColorDot } from "./colors";
 import { Confirm, Crumb, Crumbs, Menu, PanelHeader, RenameField, Tabs, type MenuItem } from "./panel";
