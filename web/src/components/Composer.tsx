@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, apiPath, ApiError, errorText, type Agent } from "../api";
+import { EffortSwitch } from "./Effort";
 
 function draftKey(id: string) {
   return `draft:${id}`;
@@ -36,6 +37,8 @@ export function Composer({
 }) {
   const [text, setText] = useState(() => loadDraft(agent.id));
   const [busy, setBusy] = useState(false);
+  // A message waits for a switch, to be answered at the new level.
+  const [switching, setSwitching] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const edit = (value: string) => {
@@ -44,7 +47,7 @@ export function Composer({
   };
 
   const send = async () => {
-    if (!text.trim() || busy) return;
+    if (!text.trim() || busy || switching) return;
     setBusy(true);
     setError(null);
     try {
@@ -78,6 +81,8 @@ export function Composer({
           )}
         </div>
       )}
+      {/* With a question open, the keys would answer it. */}
+      {!dismiss && <EffortSwitch agent={agent} onSwitching={setSwitching} />}
       {error && <p className="text-sm text-red">{error}</p>}
       <div className="flex items-end gap-2">
         <textarea
@@ -97,7 +102,7 @@ export function Composer({
         ) : (
           <button
             onClick={send}
-            disabled={!text.trim() || busy}
+            disabled={!text.trim() || busy || switching}
             className="grid size-11 shrink-0 place-items-center rounded-full bg-accent text-white disabled:opacity-40 dark:text-bg"
             aria-label="Send"
           >

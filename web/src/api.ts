@@ -241,6 +241,14 @@ export interface Harness {
   default_effort: string | null;
 }
 
+/** The effort level a session is on, and those it can be switched to. */
+export interface Effort {
+  /** Fastest first; empty when it can't be switched. */
+  levels: string[];
+  /** Null: not known, or its CLI's own default. */
+  level: string | null;
+}
+
 export interface Preset {
   name: string;
   harness: string;

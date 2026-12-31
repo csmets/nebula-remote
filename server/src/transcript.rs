@@ -15,6 +15,9 @@ use std::path::PathBuf;
 /// How much of the conversation one response carries.
 const MAX_ITEMS: usize = 300;
 
+/// How Claude records that `/effort` changed the level, up to its name.
+const EFFORT_SET: &str = "<local-command-stdout>Set effort level to ";
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Item {
@@ -81,6 +84,8 @@ struct Parsed {
     task_calls: HashMap<String, (TaskKind, Option<String>)>,
     /// TaskStop / KillShell tool_use id → the task it stops.
     stops: HashMap<String, String>,
+    /// The effort level last seen: a reply's own, or a switch since.
+    effort: Option<String>,
 }
 
 /// A shell command Claude runs in the background (`run_in_background`, or
@@ -161,6 +166,12 @@ impl Transcripts {
     /// shells, and the rest. None when no transcript exists.
     pub fn background(&self, session_id: &str) -> Option<(Vec<BackgroundShell>, Vec<BackgroundTask>)> {
         self.caught_up(session_id, |entry| (entry.shells.clone(), entry.tasks.clone()))
+    }
+
+    /// The effort level the session was last on, as its transcript has it.
+    /// A switch in the middle of a turn is only written when the turn ends.
+    pub fn effort(&self, session_id: &str) -> Option<String> {
+        self.caught_up(session_id, |entry| entry.effort.clone()).flatten()
     }
 
     /// `f` on a session's transcript, read up to its end.
@@ -255,6 +266,14 @@ impl Parsed {
             self.queued_notification(text);
             return;
         }
+        // A switch made mid-turn is a system line, not a user one.
+        if text.contains(EFFORT_SET) && text.contains(r#""type":"system""#) {
+            let Ok(entry) = serde_json::from_str::<Entry>(text) else { return };
+            if entry.kind == "system" && !entry.is_sidechain {
+                self.push_effort(entry.content.as_str().unwrap_or_default(), entry.timestamp);
+            }
+            return;
+        }
         if !text.contains(r#""type":"user""#) && !text.contains(r#""type":"assistant""#) {
             return;
         }
@@ -265,6 +284,9 @@ impl Parsed {
         let Some(message) = entry.message else { return };
         let at = entry.timestamp;
         let result = entry.tool_use_result;
+        if entry.kind == "assistant" && entry.effort.is_some() {
+            self.effort = entry.effort;
+        }
         match (entry.kind.as_str(), message.content) {
             ("user", Value::String(s)) => self.push_user(&s, at),
             ("user", Value::Array(blocks)) => {
@@ -301,8 +323,21 @@ impl Parsed {
         }
     }
 
+    /// `/effort`'s own word that the level changed; false for other text.
+    fn push_effort(&mut self, text: &str, at: Option<String>) -> bool {
+        let Some(level) = text.trim().strip_prefix(EFFORT_SET).and_then(|rest| rest.split_whitespace().next()) else {
+            return false;
+        };
+        self.items.push(Item::System { text: format!("Effort set to {level}"), at });
+        self.effort = Some(level.to_string());
+        true
+    }
+
     fn push_user(&mut self, text: &str, at: Option<String>) {
         let text = text.trim();
+        if self.push_effort(text, at.clone()) {
+            return;
+        }
         // Slash-command bookkeeping Claude records as user turns.
         if text.is_empty()
             || text.starts_with("<local-command-")
@@ -322,6 +357,10 @@ impl Parsed {
         // for an Esc or a declined permission prompt.
         if let Some(note) = text.strip_prefix("[Request interrupted").and_then(|t| t.strip_suffix(']')) {
             self.items.push(Item::System { text: format!("Interrupted{note}"), at });
+            return;
+        }
+        // What came of it follows, as a note.
+        if tag(text, "command-name") == Some("/effort") {
             return;
         }
         let text = match tag(text, "command-name") {
@@ -573,6 +612,12 @@ struct Entry {
     is_meta: bool,
     #[serde(default)]
     timestamp: Option<String>,
+    /// On a reply: the effort level it was made at.
+    #[serde(default)]
+    effort: Option<String>,
+    /// On a system line, its text.
+    #[serde(default)]
+    content: Value,
     #[serde(default, rename = "toolUseResult")]
     tool_use_result: Option<Value>,
 }
@@ -657,6 +702,31 @@ mod tests {
         assert!(matches!(&items[1], Item::Tool { summary, state: ToolState::Error, .. } if summary == "cargo build"));
         assert!(matches!(&items[2], Item::Question { answered: false, questions, .. } if questions[0].options[0].label == "A"));
         assert!(matches!(&items[3], Item::Assistant { text, .. } if text == "Done."));
+    }
+
+    #[test]
+    fn follows_the_effort_level() {
+        let mut p = Parsed::default();
+        let mut after = |line: &str| {
+            p.ingest(line.as_bytes());
+            p.effort.clone()
+        };
+        let reply = |level: &str| format!(r#"{{"type":"assistant","effort":"{level}","message":{{"content":[{{"type":"text","text":"Done."}}]}}}}"#);
+        assert_eq!(after(&reply("medium")).as_deref(), Some("medium"));
+        // Switched between turns, then in the middle of one.
+        after(r#"{"type":"user","message":{"content":"<command-name>/effort</command-name>\n<command-message>effort</command-message>\n<command-args></command-args>"}}"#);
+        let idle = r#"{"type":"user","message":{"content":"<local-command-stdout>Set effort level to low (this session only): Quick</local-command-stdout>"}}"#;
+        assert_eq!(after(idle).as_deref(), Some("low"));
+        let running = r#"{"type":"system","subtype":"local_command","content":"<local-command-stdout>Set effort level to xhigh (this session only): Deeper</local-command-stdout>"}"#;
+        assert_eq!(after(running).as_deref(), Some("xhigh"));
+        // Words about it aren't a switch, and a subagent's level isn't the session's.
+        after(r#"{"type":"user","message":{"content":"Set effort level to max (this session only)"}}"#);
+        assert_eq!(after(&reply("max").replace(r#""type":"assistant""#, r#""type":"assistant","isSidechain":true"#)).as_deref(), Some("xhigh"));
+        let shown: Vec<&str> = p.items.iter().map(|i| match i {
+            Item::User { text, .. } | Item::Assistant { text, .. } | Item::System { text, .. } => text.as_str(),
+            _ => "",
+        }).collect();
+        assert_eq!(shown, ["Done.", "Effort set to low", "Effort set to xhigh", "Set effort level to max (this session only)"]);
     }
 
     #[test]

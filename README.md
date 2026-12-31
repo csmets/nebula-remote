@@ -65,6 +65,22 @@ name). The inbox lists them under **In background**, and the map counts them
 beside the ones working. A finish you haven't read stays blue, with the green
 ring. "Archive the finished ones" leaves them alone.
 
+## Switching effort
+
+A Claude session's reply box shows the effort level it's on. Tap it to pick
+another: `low` is fastest, `max` thinks hardest. The switch counts from
+Claude's next step, so you can make it before a message or while it's
+working, and the chat notes it.
+
+- **This chat only.** Your default for new sessions stays as it is (typing
+  `/effort high` changes that too).
+- **Until the session is started again.** Then it's back on the level nebula
+  starts it with. Picking a level for a session that isn't running wakes it.
+- **Nothing is typed over your work.** With a question open, or an unsent
+  message in the session's own prompt on the computer, it says so instead.
+
+Other agents (Codex, Cursor…) don't have the switch yet.
+
 ## What a finished session did
 
 Each finished session in the inbox's **Done** is a card with what it did,
