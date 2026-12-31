@@ -1,0 +1,336 @@
+/* The kitchen is always dark, as it's left on in a room. Sizes go by the
+ * screen, to read from across it. */
+.kitchen {
+  --bg: #0b0d12;
+  --surface: #141821;
+  --surface-2: #1c2130;
+  --line: #262c3b;
+  --text: #e6e9f0;
+  --muted: #8a93a6;
+  --accent: #7c9cff;
+  --red: #ff6b6b;
+  --blue: #5aa9ff;
+  --amber: #f2b84b;
+  --green: #4cc38a;
+  color-scheme: dark;
+}
+.k-headline {
+  font-size: clamp(1.6rem, min(3.4vw, 6vh), 4.5rem);
+  line-height: 1.15;
+}
+.k-name {
+  font-size: clamp(1rem, min(1.5vw, 2.8vh), 2rem);
+  line-height: 1.25;
+}
+.k-small {
+  font-size: clamp(0.875rem, min(1.1vw, 2vh), 1.4rem);
+}
+.k-chef {
+  height: clamp(9rem, 29vh, 30rem);
+  max-width: 90vw;
+  overflow: visible;
+}
+.k-chef-asleep,
+.k-chef-lost {
+  height: clamp(12rem, 48vh, 40rem);
+}
+.k-top {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.5vh;
+}
+/* Two rows of pans: the cook moves beside the words to make room. */
+@media (min-width: 64rem) {
+  [data-many] .k-top {
+    flex-direction: row;
+    gap: 3vw;
+    text-align: left;
+  }
+  [data-many] .k-chef {
+    height: 25vh;
+  }
+  [data-many] .k-name {
+    -webkit-line-clamp: 1;
+  }
+}
+.k-stove {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2vh 2vw;
+  width: min(100%, 110rem);
+}
+.k-burner {
+  width: clamp(9rem, 21vw, 24rem);
+}
+.k-pan {
+  display: block;
+  width: 100%;
+  height: clamp(6rem, 21vh, 18rem);
+  overflow: visible;
+}
+[data-many] .k-pan {
+  height: clamp(5rem, 13vh, 11rem);
+}
+
+/* Everything moves by transform or opacity alone. */
+.kitchen svg * {
+  transform-box: fill-box;
+}
+.k-ring {
+  fill: none;
+  stroke: #c3d0ff;
+  stroke-width: 9;
+  stroke-linecap: round;
+}
+.k-glow {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(60% 50% at 50% 100%, rgb(242 184 75 / 0.16), transparent);
+}
+.k-star {
+  position: absolute;
+  border-radius: 9999px;
+  background: #cdd8ff;
+  opacity: 0.5;
+  animation: k-twinkle 6s ease-in-out infinite;
+}
+/* It never sits still, so nothing burns in to the screen. */
+.k-drift {
+  /* Short of the full height by how far it drifts, or it would scroll. */
+  min-height: calc(100% - 10px);
+  animation: k-drift 240s ease-in-out infinite;
+}
+.k-body {
+  transform-origin: 50% 100%;
+  animation: k-bob 1.6s ease-in-out infinite;
+}
+.k-chef-asleep .k-body {
+  animation: k-breathe 4.6s ease-in-out infinite;
+}
+.k-chef-waiting .k-body,
+.k-chef-lost .k-body {
+  animation: k-bob 3s ease-in-out infinite;
+}
+.k-eyes {
+  transform-origin: center;
+  animation: k-blink 5s linear infinite;
+}
+.k-stir {
+  animation: k-stir 1.4s ease-in-out infinite;
+}
+.k-ring-bell {
+  transform-origin: 50% 0;
+  animation: k-ring-bell 2.4s ease-in-out infinite;
+}
+.k-puzzled {
+  animation: k-bob 3s ease-in-out infinite;
+}
+.k-snore {
+  transform-origin: center;
+  animation: k-snore 4.6s ease-in-out infinite;
+}
+.k-z {
+  animation: k-z 4.6s ease-in-out infinite;
+}
+.k-z:nth-child(2) {
+  animation-delay: 0.5s;
+}
+.k-z:nth-child(3) {
+  animation-delay: 1s;
+}
+
+.k-flames path {
+  fill: #ff9b3d;
+  transform-origin: 50% 100%;
+  animation: k-flame 0.7s ease-in-out var(--late) infinite;
+}
+.k-flames path:nth-child(even) {
+  fill: #ffd15c;
+  animation-duration: 0.5s;
+}
+.k-simmer .k-flames {
+  transform: scaleY(0.5);
+  transform-origin: 50% 100%;
+}
+.k-simmer .k-flames path {
+  fill: #4cc38a;
+  animation-duration: 1.8s;
+}
+.k-steam path {
+  opacity: 0;
+  animation: k-steam 2.4s ease-out var(--late) infinite;
+}
+.k-steam path:nth-child(2) {
+  animation-delay: calc(var(--late) - 0.8s);
+}
+.k-steam path:nth-child(3) {
+  animation-delay: calc(var(--late) - 1.6s);
+}
+.k-simmer .k-steam path {
+  animation-duration: 4.8s;
+}
+.k-lid {
+  transform-origin: 20% 100%;
+  animation: k-lid 0.9s ease-in-out var(--late) infinite;
+}
+.k-toss {
+  transform-origin: center;
+  animation: k-toss 2.6s ease-in-out var(--late) infinite;
+}
+/* Off the heat until it's answered. */
+.k-needs .k-steam,
+.k-simmer .k-lid,
+.k-simmer .k-toss,
+.k-needs .k-lid,
+.k-needs .k-toss {
+  animation: none;
+}
+.k-needs .k-steam {
+  display: none;
+}
+.k-alert {
+  transform-origin: center;
+  animation: k-alert 1.2s ease-in-out infinite;
+}
+
+@keyframes k-twinkle {
+  50% {
+    opacity: 0.12;
+  }
+}
+@keyframes k-drift {
+  0%,
+  100% {
+    transform: translate(-10px, 4px);
+  }
+  25% {
+    transform: translate(8px, 10px);
+  }
+  50% {
+    transform: translate(10px, -6px);
+  }
+  75% {
+    transform: translate(-8px, -10px);
+  }
+}
+@keyframes k-bob {
+  50% {
+    transform: translateY(-7px) rotate(1.2deg);
+  }
+}
+@keyframes k-breathe {
+  50% {
+    transform: scale(1.025, 1.05);
+  }
+}
+@keyframes k-blink {
+  0%,
+  94%,
+  100% {
+    transform: scaleY(1);
+  }
+  97% {
+    transform: scaleY(0.1);
+  }
+}
+@keyframes k-stir {
+  0%,
+  100% {
+    transform: translateX(-52px) rotate(-14deg);
+  }
+  50% {
+    transform: translateX(4px) rotate(8deg);
+  }
+}
+@keyframes k-ring-bell {
+  0%,
+  40%,
+  100% {
+    transform: rotate(0);
+  }
+  8%,
+  24% {
+    transform: rotate(16deg);
+  }
+  16%,
+  32% {
+    transform: rotate(-16deg);
+  }
+}
+@keyframes k-snore {
+  50% {
+    transform: scale(1.5);
+  }
+}
+@keyframes k-z {
+  0% {
+    opacity: 0;
+    transform: translate(-14px, 22px) scale(0.6);
+  }
+  40%,
+  60% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(12px, -20px) scale(1.1);
+  }
+}
+@keyframes k-flame {
+  50% {
+    transform: scale(0.85, 1.35);
+  }
+}
+@keyframes k-steam {
+  0% {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  40% {
+    opacity: 0.6;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-16px);
+  }
+}
+@keyframes k-lid {
+  0%,
+  60%,
+  100% {
+    transform: rotate(0);
+  }
+  30% {
+    transform: rotate(-4deg);
+  }
+}
+@keyframes k-toss {
+  0%,
+  45%,
+  100% {
+    transform: translateY(0) rotate(0);
+  }
+  70% {
+    transform: translateY(-78px) rotate(180deg);
+  }
+  90% {
+    transform: translateY(0) rotate(360deg);
+  }
+}
+@keyframes k-alert {
+  50% {
+    transform: scale(1.16);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kitchen *,
+  .kitchen svg * {
+    animation: none !important;
+  }
+  .k-steam path {
+    opacity: 0.4;
+  }
+}

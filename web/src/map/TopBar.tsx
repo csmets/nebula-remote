@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { Link, useNavigate } from "react-router";
 import { DecisionsMapLink, useDecisionCount } from "../decisions/Decisions";
+import { PotIcon } from "../components/ui";
 import type { Hit } from "./cards";
 import { VIEWS, type View } from "./nav";
 import { Dot, DotsIcon, GroupIcon, PlusIcon } from "./parts";
@@ -76,6 +77,9 @@ export function DesktopBar({
         <DecisionsMapLink />
         <Link to="/tidy?from=map" className={link} title="Archive what's done with, and clean up merged worktrees">
           Tidy
+        </Link>
+        <Link to="/kitchen" className={link} aria-label="Kitchen" title="Kitchen: what's cooking, to leave up on a screen (K)">
+          <PotIcon className="size-5" />
         </Link>
       </nav>
       <div className="flex shrink-0 items-center">
@@ -158,6 +162,7 @@ export function PhoneBar({
           { label: "Pull requests", onClick: () => navigate("/prs?from=map") },
           { label: decisions > 0 ? `Decisions (${decisions})` : "Decisions", onClick: () => navigate("/decisions?from=map") },
           { label: "Tidy", hint: "Archive what's done with", onClick: () => navigate("/tidy?from=map") },
+          { label: "Kitchen", hint: "What's cooking, to leave up on a screen", onClick: () => navigate("/kitchen") },
           ...items,
         ]}
       />

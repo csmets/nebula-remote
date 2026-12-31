@@ -7,6 +7,8 @@ interface Live {
   online: boolean;
 }
 
+const RETRY_MS = 15_000;
+
 const LiveContext = createContext<Live>({ tree: null, online: false });
 
 /** Holds the server's event stream for the whole app, so moving between pages never reconnects. */
@@ -15,13 +17,21 @@ export function TreeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let source: EventSource | null = null;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     const open = () => {
+      clearTimeout(retry);
       source?.close();
       source = new EventSource("/api/events");
       source.addEventListener("state", (e) => {
         setLive({ tree: JSON.parse((e as MessageEvent).data), online: true });
       });
-      source.onerror = () => setLive((l) => ({ ...l, online: false }));
+      source.onerror = () => {
+        setLive((l) => ({ ...l, online: false }));
+        // The browser gives up on an answer that isn't a stream. A screen
+        // left on the kitchen has nobody there to wake it.
+        clearTimeout(retry);
+        if (source?.readyState === EventSource.CLOSED) retry = setTimeout(open, RETRY_MS);
+      };
     };
     // A phone that slept can come back to a stream the browser gave up on.
     const wake = () => {
@@ -31,6 +41,7 @@ export function TreeProvider({ children }: { children: ReactNode }) {
     document.addEventListener("visibilitychange", wake);
     return () => {
       document.removeEventListener("visibilitychange", wake);
+      clearTimeout(retry);
       source?.close();
     };
   }, []);

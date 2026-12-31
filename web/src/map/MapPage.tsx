@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useSearchParams } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import { api, type Machine, type Tree } from "../api";
 import { useStoredWidth } from "../components/resize";
 import { useNow } from "../components/ui";
@@ -30,6 +30,7 @@ const NONE: Machine[] = [];
  * phone, one column, with what's open over it. */
 export function MapPage() {
   const { tree, online } = useLive();
+  const navigate = useNavigate();
   const now = useNow(15_000);
   const [spot, go] = useSpot();
   const { view, selection } = spot;
@@ -373,6 +374,9 @@ export function MapPage() {
         break;
       case "v":
         setView(onCanvas ? lastList.current : "canvas");
+        break;
+      case "k":
+        navigate("/kitchen");
         break;
       case "Escape":
         if (query) setQuery("");
