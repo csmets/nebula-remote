@@ -265,7 +265,8 @@ pub async fn send_cli(task: &Group, session: &str, message: &str) -> Result<()> 
 /// from another machine is: Claude Code runs a message that starts with `!`
 /// as a shell command, unasked, and one with `/` as a command.
 fn from_task(task: &Group, message: &str) -> String {
-    format!("[task] From the orchestrator of “{}”:\n\n{}", clip(&typable_line(&task.name), 60), message.trim())
+    let who = if task.lead { "session leading" } else { "orchestrator of" };
+    format!("[task] From the {who} “{}”:\n\n{}", clip(&typable_line(&task.name), 60), message.trim())
 }
 
 /// Lets go of a worker on another machine: there first, or the next look at

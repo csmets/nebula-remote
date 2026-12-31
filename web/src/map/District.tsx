@@ -1,12 +1,13 @@
 import { memo, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type { FromIssue } from "../issues/Issues";
 import type { FromNote } from "../notes/Notes";
-import { ago, backgroundOf, etaOf, inBackground, type Agent, type Machine } from "../api";
+import { ago, backgroundOf, etaOf, inBackground, type Agent, type Group, type Machine } from "../api";
 import { BackgroundNote, HourglassIcon, RunBars } from "../components/ui";
 import { OverlapBadge } from "../overlaps/Overlaps";
 import type { Detail } from "./camera";
 import { CARD_HEAD, HEAD, PAD, ROW_H, type CardBox, type DistrictBox, type Point } from "./layout";
 import { tint } from "./colors";
+import { GroupIcon } from "./GroupFrame";
 import { heatOf, type Heat, type ProjectNode } from "./model";
 
 export type Selection =
@@ -24,8 +25,9 @@ export type Selection =
   | { kind: "group"; id: string }
   /** The new-group form, with projects already picked. */
   | { kind: "new-group"; projects?: string[] }
-  /** The new task orchestrator form, perhaps kept to some projects. */
-  | { kind: "new-task"; projects?: string[] }
+  /** The new task orchestrator form, perhaps kept to some projects.
+   * `lead`: led by that session instead of an orchestrator. */
+  | { kind: "new-task"; projects?: string[]; lead?: string }
   | null;
 
 /** Where a new session should start. */
@@ -101,6 +103,8 @@ interface Props {
   ghost?: boolean;
   detail: Detail;
   selection: Selection;
+  /** The tasks led by an ordinary session, by that session. */
+  leads: Map<string, Group>;
   now: number;
   onSelect: (sel: Selection) => void;
   onNew: (place: Place) => void;
@@ -111,7 +115,7 @@ interface Props {
 }
 
 /** One project's region on the map. */
-export const District = memo(function District({ node, box, pos, labels, machine, ghost, detail, selection, now, onSelect, onNew, onMenu, onOverlap, onGrab, onFocus }: Props) {
+export const District = memo(function District({ node, box, pos, labels, machine, ghost, detail, selection, leads, now, onSelect, onNew, onMenu, onOverlap, onGrab, onFocus }: Props) {
   const look = HEAT_LOOK[node.heat];
   const far = detail === "far";
   const picked = selection?.kind === "project" && selection.id === node.project.id;
@@ -195,6 +199,7 @@ export const District = memo(function District({ node, box, pos, labels, machine
               card={card}
               detail={detail}
               selection={selection}
+              leads={leads}
               now={now}
               onSelect={onSelect}
               onNew={onNew}
@@ -344,6 +349,7 @@ function Card({
   card,
   detail,
   selection,
+  leads,
   now,
   onSelect,
   onNew,
@@ -353,6 +359,7 @@ function Card({
   card: CardBox;
   detail: Detail;
   selection: Selection;
+  leads: Map<string, Group>;
   now: number;
   onSelect: (sel: Selection) => void;
   onNew: (place: Place) => void;
@@ -419,7 +426,7 @@ function Card({
         </button>
       </div>
       {agents.map((a) => (
-        <Row key={a.id} agent={a} near={near} now={now} selected={selection?.kind === "agent" && selection.id === a.id} onSelect={onSelect} onMenu={onMenu} />
+        <Row key={a.id} agent={a} task={leads.get(a.id)} near={near} now={now} selected={selection?.kind === "agent" && selection.id === a.id} onSelect={onSelect} onMenu={onMenu} />
       ))}
       {agents.length === 0 && (
         <button
@@ -438,6 +445,7 @@ function Card({
 
 function Row({
   agent,
+  task,
   near,
   now,
   selected,
@@ -445,6 +453,8 @@ function Row({
   onMenu,
 }: {
   agent: Agent;
+  /** The task it leads. */
+  task?: Group;
   near: boolean;
   now: number;
   selected: boolean;
@@ -470,6 +480,12 @@ function Row({
         </div>
         {near && <div className="truncate text-[11.5px] text-muted">{agent.last_prompt ?? agent.kind}</div>}
       </div>
+      {task && (
+        <span className="flex max-w-[40%] shrink-0 items-center gap-1 text-accent" style={task.color ? { color: task.color } : undefined} title={`Leads the task “${task.name}”`}>
+          <GroupIcon className={near ? "size-3.5" : "size-5"} />
+          {near && <span className="truncate text-[11px] font-medium">leads</span>}
+        </span>
+      )}
       {near && <BackgroundNote agent={agent} className="text-[11px]" />}
       {near &&
         (eta ? (

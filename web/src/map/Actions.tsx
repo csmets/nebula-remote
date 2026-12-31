@@ -1,12 +1,12 @@
 import { useState } from "react";
-import { api, apiPath, errorText, setProjectMuted, type Agent, type Tree, type Worktree, type WorktreeCheck } from "../api";
+import { api, apiPath, errorText, setProjectMuted, taskLedBy, type Agent, type Tree, type Worktree, type WorktreeCheck } from "../api";
 import { NewSessionForm } from "../pages/NewSession";
 import { AddProjectForm, DeleteConfirm, NewWorktree } from "../pages/Projects";
 import { ArchivedList, archivable, archiveAll } from "./Archived";
 import { Dot, type Selection } from "./District";
 import { LabelEditor } from "./Filter";
 import { ColorDot } from "./colors";
-import { Confirm, Crumb, Crumbs, Menu, PanelHeader, RenameField, Tabs } from "./panel";
+import { Confirm, Crumb, Crumbs, Menu, PanelHeader, RenameField, Tabs, type MenuItem } from "./panel";
 import { NoteList, openCount, useNotes, type FromNote } from "../notes/Notes";
 import { activeCount, RuleList, useRules } from "../rules/Rules";
 import { IssueList, IssueView, openIssues, useIssues, type FromIssue } from "../issues/Issues";
@@ -151,7 +151,7 @@ export function ProjectPanel({
   const agentsIn = (id: string) => tree.agents.filter((a) => a.worktree_id === id).sort((a, b) => a.id.localeCompare(b.id));
   const sessions = tree.agents.filter((a) => worktrees.some((w) => w.id === a.worktree_id)).length;
   const group = tree.groups.find((g) => g.kind !== "task" && g.projects.includes(project.id));
-  const done = archivable(tree.agents.filter((a) => worktrees.some((w) => w.id === a.worktree_id)));
+  const done = archivable(tree, tree.agents.filter((a) => worktrees.some((w) => w.id === a.worktree_id)));
   const [tab, setTab] = useState<ProjectTab>(openOn !== undefined ? "issues" : lastProjectTab);
   const notes = useNotes(project.id);
   const toDo = openCount(notes);
@@ -402,6 +402,18 @@ function WorktreeRow({ worktree, agents, onSelect }: { worktree: Worktree; agent
       </button>
     </li>
   );
+}
+
+/** Making a session a task's leader, or the way to the task it leads. */
+export function leadItem(tree: Tree, agent: Agent, onSelect: (sel: Selection) => void): MenuItem | false {
+  const task = taskLedBy(tree, agent.id);
+  if (task) return { label: `Open the task “${task.name}”`, hint: "This session leads it", onClick: () => onSelect({ kind: "group", id: task.id }) };
+  if (agent.role === "orchestrator" || agent.led_by) return false;
+  return {
+    label: "Let this session lead a task…",
+    hint: "It starts workers and hears from them, and stays where it is",
+    onClick: () => onSelect({ kind: "new-task", lead: agent.id }),
+  };
 }
 
 /** The session's own actions, as nebula offers them. */

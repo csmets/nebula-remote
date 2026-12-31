@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, apiPath, errorText, type Agent, type PullRequest, type RulesOutcome, type Tree } from "../api";
+import { api, apiPath, errorText, taskLedBy, type Agent, type PullRequest, type RulesOutcome, type Tree } from "../api";
 
 export type CheckKind = "test" | "build" | "lint";
 export type Verdict = "running" | "passed" | "failed" | "unknown";
@@ -98,9 +98,9 @@ export function triageQueue(tree: Tree, all: boolean) {
   const byRecent = (a: Agent, b: Agent) => b.status_changed_at - a.status_changed_at;
   const finished = tree.agents.filter((a) => a.status === "finished");
   const done = finished.filter((a) => a.unseen).sort(byRecent);
-  const read = all ? finished.filter((a) => !a.unseen && a.role !== "orchestrator").sort(byRecent) : [];
+  const read = all ? finished.filter((a) => !a.unseen && a.role !== "orchestrator" && !taskLedBy(tree, a.id)).sort(byRecent) : [];
   return [...done, ...read].map((a) => a.id);
 }
 
 /** Read finished sessions that were never closed out. */
-export const leftOpen = (tree: Tree) => tree.agents.filter((a) => a.status === "finished" && !a.unseen && a.role !== "orchestrator");
+export const leftOpen = (tree: Tree) => tree.agents.filter((a) => a.status === "finished" && !a.unseen && a.role !== "orchestrator" && !taskLedBy(tree, a.id));

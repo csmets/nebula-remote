@@ -334,6 +334,9 @@ struct Session {
     changed_at: i64,
     archived: bool,
     orchestrator: bool,
+    /// An ordinary session that leads a task: it stays while it does, and so
+    /// does its worktree, but its project is tidied like any other.
+    leads: bool,
     last_prompt: Option<String>,
 }
 
@@ -378,6 +381,7 @@ impl Model {
                 changed_at: a.status_changed_at,
                 archived: a.archived,
                 orchestrator: a.role == AgentRole::Orchestrator,
+                leads: fences.leaders.contains(a.id.as_str()),
                 last_prompt: a.recent_prompts.last().map(|p| p.text.clone()),
             })
             .collect();
@@ -414,13 +418,15 @@ impl Model {
 /// Folders the sweep never touches, whatever nebula says about them.
 struct Fences {
     dirs: Vec<PathBuf>,
+    /// The ordinary sessions that lead a task.
+    leaders: HashSet<String>,
 }
 
 impl Fences {
     fn here() -> Self {
         let dirs = [crate::groups::root(), crate::orchestrator::default_dir()];
         let canonical: Vec<PathBuf> = dirs.iter().filter_map(|d| d.canonicalize().ok()).collect();
-        Self { dirs: dirs.into_iter().chain(canonical).collect() }
+        Self { dirs: dirs.into_iter().chain(canonical).collect(), leaders: crate::groups::leaders() }
     }
 
     fn fenced(&self, path: &Path) -> bool {
@@ -577,7 +583,7 @@ fn worktree_candidates(model: &Model, prs: &HashMap<String, Lookup>, heads: &Has
     let mut out = Vec::new();
     for place in &model.places {
         let Some(project) = model.project(&place.project) else { continue };
-        if place.is_main || project.protected || model.sessions_in(&place.id).any(|s| s.orchestrator) {
+        if place.is_main || project.protected || model.sessions_in(&place.id).any(|s| s.orchestrator || (s.leads && !s.archived)) {
             continue;
         }
         let Some(lookup) = prs.get(&project.id) else { continue };
@@ -707,7 +713,7 @@ fn stale_candidates(
                 AgentStatus::Terminated | AgentStatus::Disconnected | AgentStatus::Fresh => true,
                 AgentStatus::Running | AgentStatus::NeedsFeedback => false,
             };
-            if s.archived || s.orchestrator || !idle || s.changed_at <= 0 || s.changed_at > cutoff {
+            if s.archived || s.orchestrator || s.leads || !idle || s.changed_at <= 0 || s.changed_at > cutoff {
                 continue;
             }
             out.push(Candidate {
@@ -938,6 +944,8 @@ async fn archive_stale(model: &Model, group: Vec<Candidate>, auto: bool) -> Vec<
             Some("it's archived already")
         } else if s.orchestrator || protected {
             Some("it's an orchestrator's")
+        } else if s.leads {
+            Some("it leads a task")
         } else if s.changed_at != c.since || s.busy() || (s.status == AgentStatus::Finished && s.unseen) {
             Some("it has been used since")
         } else if model.busy_in(&s.worktree).is_some() {
@@ -997,6 +1005,9 @@ async fn retire(model: &Model, c: &Candidate, auto: bool) -> Done {
     let live: Vec<&Session> = model.sessions_in(&place.id).filter(|s| !s.archived).collect();
     if live.iter().any(|s| s.orchestrator) {
         return skip(c, "an orchestrator lives in it");
+    }
+    if let Some(s) = live.iter().find(|s| s.leads) {
+        return skip(c, format!("{} leads a task from it", s.name));
     }
     if live.iter().any(|s| !c.sessions.iter().any(|n| n.id == s.id)) {
         return skip(c, "a session started in it since");
@@ -1310,6 +1321,7 @@ mod tests {
             changed_at: NOW - days_ago * DAY_MS,
             archived: false,
             orchestrator: false,
+            leads: false,
             last_prompt: None,
         }
     }
@@ -1368,7 +1380,7 @@ mod tests {
 
     #[test]
     fn never_touches_main_checkouts_or_group_folders() {
-        let fences = Fences { dirs: vec!["/data/groups".into(), "/home/me/projects/orchestrator".into()] };
+        let fences = Fences { dirs: vec!["/data/groups".into(), "/home/me/projects/orchestrator".into()], leaders: HashSet::new() };
         assert!(fences.fenced(Path::new("/data/groups/g1")));
         assert!(fences.fenced(Path::new("/home/me/projects/orchestrator")));
         assert!(!fences.fenced(Path::new("/home/me/projects/app")));
@@ -1403,7 +1415,7 @@ mod tests {
 
     #[test]
     fn a_project_an_orchestrator_lives_in_is_protected() {
-        let fences = Fences { dirs: vec![] };
+        let fences = Fences { dirs: vec![], leaders: HashSet::from(["lead".to_string()]) };
         let projects = vec![
             Project { id: "o".to_string().into(), name: "orch".into(), repo_path: "/p/orch".into(), sort_order: 0 },
             Project { id: "a".to_string().into(), name: "app".into(), repo_path: "/p/app".into(), sort_order: 1 },
@@ -1419,7 +1431,8 @@ mod tests {
             }))
             .unwrap()
         };
-        let model = Model::of(projects, worktrees, vec![agent("boss", "o-main", "orchestrator"), agent("w", "o-main", "worker"), agent("x", "a-main", "worker")], &fences);
+        let model = Model::of(projects, worktrees, vec![agent("boss", "o-main", "orchestrator"), agent("w", "o-main", "worker"), agent("x", "a-main", "worker"), agent("lead", "a-main", "worker")], &fences);
+        // A session that leads a task stays; its project is tidied all the same.
         assert!(model.project("o").unwrap().protected);
         assert!(!model.project("a").unwrap().protected);
         assert_eq!(ids(&plan(&model, &HashMap::new(), &HashMap::new(), &on())), ["stale:x"]);

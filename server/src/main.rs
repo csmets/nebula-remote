@@ -295,7 +295,7 @@ enum GroupCommand {
 
 #[derive(clap::Args)]
 struct TaskArgs {
-    /// The task's id or name (default: the task whose orchestrator runs this).
+    /// The task's id or name (default: the one the session running this leads).
     #[arg(long, global = true)]
     task: Option<String>,
     #[command(subcommand)]
@@ -305,7 +305,8 @@ struct TaskArgs {
 #[derive(Subcommand)]
 enum TaskCommand {
     /// Start a task orchestrator: a session of its own that plans this task,
-    /// starts and coordinates its workers, and hears when they finish.
+    /// starts and coordinates its workers, and hears when they finish. With
+    /// --lead, the session running this does that itself.
     New {
         /// A short name for the task ("Login redirect", "Q3 cleanup").
         #[arg(long)]
@@ -319,8 +320,13 @@ enum TaskCommand {
         /// or #rrggbb); its workers' worktrees get it. Default: a free one.
         #[arg(long)]
         color: Option<String>,
-        /// What it should do: its first prompt. Several words need no quotes.
-        #[arg(required = true, trailing_var_arg = true)]
+        /// Lead the task from the session that runs this, which stays where
+        /// it is, instead of starting an orchestrator. Prints how to lead.
+        #[arg(long)]
+        lead: bool,
+        /// What it should do: its first prompt (with --lead, optional).
+        /// Several words need no quotes; options go before them.
+        #[arg(required_unless_present = "lead", trailing_var_arg = true)]
         brief: Vec<String>,
     },
     /// Every task orchestrator, with its workers.
@@ -328,6 +334,8 @@ enum TaskCommand {
         #[arg(long)]
         json: bool,
     },
+    /// How to run the task: what `task new --lead` printed, to read again.
+    Rules,
     /// The task's projects, and its workers with their status.
     Show {
         #[arg(long)]
@@ -501,11 +509,15 @@ async fn main() -> Result<()> {
                 Ok(task)
             };
             match args.command {
-                TaskCommand::New { name, projects, color, brief } => {
-                    let how = groups::NewTask { name: &name, projects: &projects, color: color.as_deref(), brief: &brief.join(" ") };
+                TaskCommand::New { name, projects, color, lead, brief } => {
+                    let how = groups::NewTask { name: &name, projects: &projects, color: color.as_deref(), brief: &brief.join(" "), lead };
                     groups::new_task_cli(how).await
                 }
                 TaskCommand::List { json } => groups::list_tasks_cli(json).await,
+                TaskCommand::Rules => {
+                    print!("{}", groups::rules(&task()?));
+                    Ok(())
+                }
                 TaskCommand::Show { json } => groups::show(&task()?, json).await,
                 TaskCommand::Spawn { project, branch, name, color, work } => {
                     let spawn = groups::Spawn { project: &project, branch: branch.as_deref(), name: name.as_deref(), color: color.as_deref() };
