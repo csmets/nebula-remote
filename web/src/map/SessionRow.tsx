@@ -34,8 +34,9 @@ export function Whereabouts({ machine, sent }: { machine?: Machine; sent: boolea
 }
 
 /** The task or group a session is part of. */
-function TeamMark({ row }: { row: Row }) {
+function TeamMark({ row, within }: { row: Row; within?: string }) {
   const { team, leads, agent } = row;
+  if (team && team.id === within && !leads) return null;
   if (!team) {
     if (!agent.led_by) return null;
     return (
@@ -80,6 +81,7 @@ const line = "flex min-w-0 flex-1 gap-2.5 rounded-lg px-2 py-2.5 text-left lg:py
  * and the machine and task when those are news. */
 export function SessionRow({
   row,
+  within,
   now,
   selected,
   lit,
@@ -89,6 +91,8 @@ export function SessionRow({
   onHover,
 }: {
   row: Row;
+  /** The task or group whose sessions these all are: it needn't say so. */
+  within?: string;
   now: number;
   selected: boolean;
   /** Pointed at somewhere else: in the left list, or by a search. */
@@ -132,7 +136,7 @@ export function SessionRow({
               {app && <RunBars className="size-3 text-green" title={`Running: ${app.run_command}`} />}
             </span>
             <Whereabouts machine={row.machine} sent={row.sent} />
-            <TeamMark row={row} />
+            <TeamMark row={row} within={within} />
           </span>
           {row.heat !== "idle" && agent.last_prompt && <span className="mt-1 hidden text-[13px] leading-snug text-muted @min-[1400px]:line-clamp-2">{agent.last_prompt}</span>}
         </span>
