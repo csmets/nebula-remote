@@ -281,15 +281,9 @@ sessions in an isolated nebula daemon on a shared clone of it.
 - **Quiet while coordinating.** An orchestrator turn that answered a
   `[group]` note doesn't push "Done" while any worker is still running or
   waiting, or more news is queued; the one after they've all stopped does.
-- **The map** draws a group as a dashed frame around its projects, with a
-  header (name, orchestrator state, worker dots) that selects and drags the
-  whole group. The orchestrator's folder project has no region of its own.
-  A new group's projects are laid side by side under everything else, once;
-  a project that joins later goes to the right of them. Which projects each
-  group was laid out with is kept in `map.json` beside the positions. When a
-  member grows (its first worker's worktree adds a column) the members it
-  now overlaps step right, or down if they sat below it (`spreadGroup`);
-  that runs on size changes only, so it never fights a drag.
+- **The map** puts a group's projects under one heading, and its
+  orchestrator in the row at the top (name, state, a dot per worker). The
+  orchestrator's folder project has no card of its own.
 - **The orchestrator runs this server's binary.** Its shell's PATH comes
   from the user's profile, so the `nebula-remote` it finds first can be an
   older install than the build serving (a branch build in testing). So
@@ -307,8 +301,8 @@ sessions in an isolated nebula daemon on a shared clone of it.
   task differs in four ways. Its projects may be none (any project) and
   may be shared with other tasks and with a group. It has a color that
   `task spawn` gives its workers' worktrees. Its brief is the
-  orchestrator's first prompt. And the map draws no frame for it, listing
-  it under the top bar instead.
+  orchestrator's first prompt. And the map doesn't gather its projects
+  under a heading.
 - **A file each, so the CLI can make one.** groups.json has one writer,
   the server. The global orchestrator starts tasks from its shell, so each
   task is `<data>/tasks/<id>.json`, which the CLI writes whole. The server
@@ -324,10 +318,11 @@ sessions in an isolated nebula daemon on a shared clone of it.
   session counts: once it's archived the task has no leader, and starting
   an orchestrator clears `lead`. TASK.md holds both texts: the parts between
   `<!-- orchestrator -->` and `<!-- leader -->` marks go to one of them.
-- **Lines are worked out, not measured.** `web/src/map/links.ts` gets each
-  row's place from the layout's own sizes (`CARD_HEAD`, `ROW_H`), so lines
-  follow a dragged project and nothing reads the DOM. Rows that change
-  height or order must change there too.
+- **Lines are measured, not worked out.** `web/src/map/Links.tsx` finds the
+  orchestrators and rows by their `data-` attributes and measures them again
+  when the page's size changes, so a card can be any height. They run in the
+  gaps between cards, and are drawn only for what's pointed at or open
+  unless **Show all links** is on.
 - **One orchestrator per worker.** Worker news goes to the first group or
   task tracking the session. So tracking a session (spawn, adopt,
   Coordinate) removes it from every other group's and task's workers.
@@ -342,7 +337,24 @@ sessions in an isolated nebula daemon on a shared clone of it.
   that no worktree and no other task has. Once every color is taken, it
   takes the least-used one.
 
+## Map findings
+
+- **Nothing is placed by hand.** The map was a canvas to pan, zoom and drag
+  projects around on. With enough projects, finding one meant remembering
+  where it was put. It's now a page: projects by name, busy ones as cards,
+  quiet ones as buttons, so nothing needs arranging. The positions in
+  `map.json` aren't read any more, and are left there.
+- **One card per repo.** Projects of the same GitHub repo on this machine and
+  linked ones share a card (`cards.ts`), and a label goes on all of them. Two
+  clones on one machine stay apart.
+- **Where you are is in the browser's history** (`nav.ts`): the view, the
+  project and what's selected. So Back closes a session, then a project, then
+  the map, which is how a phone gets around.
+- **Labels can't be edited until they've been read.** A save sends all of
+  them, so one made after a failed read would drop the rest.
+
 ## Estimates findings
+
 
 - **Turns are lopsided.** Across ~1,600 of the user's Claude turns (prompt
   to the agent's last reply): half are done in under 4 minutes, a quarter

@@ -39,7 +39,7 @@ export function PanelHeader({
         {subtitle && <div className="truncate text-xs text-muted">{subtitle}</div>}
       </div>
       {actions}
-      <button onClick={onClose} className="grid size-8 place-items-center rounded-lg text-muted hover:bg-surface-2" aria-label="Close" title="Close (Esc)">
+      <button onClick={onClose} className="-mr-1 grid size-10 shrink-0 place-items-center rounded-lg text-muted hover:bg-surface-2 lg:mr-0 lg:size-8" aria-label="Close" title="Close (Esc)">
         <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
           <path d="M6 6l12 12M18 6L6 18" />
         </svg>
@@ -137,7 +137,7 @@ export function Menu({
   label = "More actions",
   align = "right",
   button,
-  buttonClass = "grid size-8 place-items-center rounded-lg text-muted hover:bg-surface-2",
+  buttonClass = "grid size-10 shrink-0 place-items-center rounded-lg text-muted hover:bg-surface-2 lg:size-8",
 }: {
   items: (MenuItem | false | null | undefined)[];
   label?: string;

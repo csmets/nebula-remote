@@ -3,7 +3,7 @@ import { api, apiPath, errorText, setProjectMuted, taskLedBy, type Tree, type Wo
 import { DeleteConfirm } from "../pages/Projects";
 import { archivable, archiveAll, archivedIn } from "./Archived";
 import { ColorPicker, colorName } from "./colors";
-import type { Place, Selection } from "./District";
+import type { Place, Selection } from "./parts";
 import { leadItem } from "./Actions";
 import { Confirm, RenameField, useEscape, type MenuItem } from "./panel";
 
@@ -211,7 +211,7 @@ export function MapMenu({
     subtitle = <span className="font-mono">{project.path}</span>;
     items = [
       { label: "New session", keys: "N", onClick: () => (onClose(), onNew({ project: project.id })) },
-      { label: "Open", hint: "Its branches, labels and settings", onClick: () => (onClose(), onSelect({ kind: "project", id: project.id })) },
+      { label: "Open", hint: "Its sessions, branches, notes and issues", onClick: () => (onClose(), onSelect({ kind: "project", id: project.id })) },
       done.length > 0 && {
         label: `Archive ${plural(done.length, "finished session")}`,
         hint: "In every branch · leaves the ones working or waiting on you",
@@ -220,7 +220,7 @@ export function MapMenu({
           `Archived ${plural(done.length, "session")} in ${project.name}`,
         ),
       },
-      archived > 0 && { label: `Archived sessions (${archived})`, hint: "Restore or delete them", onClick: () => (onClose(), onSelect({ kind: "project", id: project.id })) },
+      archived > 0 && { label: `Archived sessions (${archived})`, hint: "Restore or delete them", onClick: () => (onClose(), onSelect({ kind: "project", id: project.id, tab: "branches" })) },
       { label: "Rename…", hint: "Only nebula's label: the folder keeps its name", onClick: () => setMode("rename") },
       {
         label: project.muted ? "Unmute notifications" : "Mute notifications",

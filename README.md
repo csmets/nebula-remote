@@ -88,6 +88,37 @@ checks passing, 6 files +210 −14"). Back at the PC after half an hour or
 more away, one notification sums up what happened meanwhile ("6 finished,
 3 PRs ready, 1 needs you") and opens triage.
 
+## The map
+
+The map is every project and session on one page, for the PC's big screen.
+(The inbox is for the phone, but the map works there too: **Inbox** at the
+top left goes back.)
+
+- **On the left**, what wants you: sessions waiting on an answer, then the
+  ones that finished, then the ones at work. Answer a question right there
+  (a long one has to be opened in full first), or click a session to open it. **.** and **,** step through the ones that
+  want you.
+- **Orchestrators** are a row at the top: what each is doing, and a dot for
+  every worker it has, by machine.
+- **Projects** are cards, by name, with a group's projects together. A card
+  lists the sessions with something going on; the quiet ones fold into one
+  line. A project with nothing going on is a small button under **Quiet
+  projects**. The same repo on two machines is one card, with the machine on
+  each session.
+- **Tasks**, beside **Projects** at the top, is the same work by task: each
+  one's workers in columns by project, and how many have finished.
+
+Click a session and it opens on the right, beside the map. Click a project's
+name and it fills the page: each session with what it said and changed, the
+quiet ones, and its branches, notes, rules, issues and reviews. **Esc** or
+the browser's Back closes one thing at a time.
+
+**/** finds a session, a branch, a task or a project, whatever is filtered:
+the map narrows as you type, the arrows pick one, and Enter opens it. Filter
+by **label** (add them on a project's page) or by machine, and hide the
+quiet projects with **H**. If the filter hides a session that needs you, the
+map says so. **N** starts a session, **T** opens a terminal.
+
 ## Tidying up on the map
 
 Right-click a session, a branch or a project on the map (long-press on the
@@ -116,9 +147,9 @@ Give worktrees that belong together one color, to see them as one on the
 map: one feature's branches across a group's projects, or the sessions an
 orchestrator started for one task. Right-click a worktree (or a session, or
 use the **⋯**) and pick **Color…**, or tap the swatch at the top of its
-panel: one of 14 colors, any color of your own, or none. Its card gets a
-stripe down its side and a tinted header, still there zoomed out, and the
-picker lists the other worktrees with the same color.
+panel: one of 14 colors, any color of your own, or none. Its branch gets a
+dot in that color wherever it's shown, and the picker lists the other
+worktrees with the same color.
 
 Orchestrators color them too. A group's orchestrator gives a feature's
 workers one color as it starts them (`nebula-remote group spawn --color
@@ -130,7 +161,7 @@ and go when the worktree does.
 
 ## Tidy
 
-**Tidy** (beside the inbox's Idle list, or on the map's top bar) lists what's
+**Tidy** (beside the inbox's Idle list, or at the top of the map) lists what's
 done with, project by project, and what it has tidied:
 
 | | |
@@ -262,9 +293,9 @@ PATH (or `NEBULA_REMOTE_CLAUDE`) and Sonnet (or
 Each prompt a session starts working on gets a rough size: under 5 minutes,
 ~15, ~30, or an hour or more. A working session shows how it's going against
 that ("12m of ~30m"), and "past 45m" in amber once it outruns the guess. On
-the map, a project's header and the bar at the top count the sessions likely
-to be busy for 20 minutes or more (⧗), so you can tell at a glance when it's
-time to go do something else.
+the map, a project's card counts the sessions likely to be busy for 20
+minutes or more (⧗), so you can tell at a glance when it's time to go do
+something else.
 
 The guess comes from Claude Code run headless on the PC with no tools, on
 Haiku (or `NEBULA_REMOTE_ESTIMATE_MODEL`). It's shown the prompt, what the
@@ -318,7 +349,7 @@ add `Bash(nebula-remote review:*)` to your Claude settings.
 
 Some features span several repos: an API and its web app, a library and the
 services that use it. On the map, **New → Group projects** puts those
-projects in one frame, with an orchestrator session of their own. A project
+projects together, with an orchestrator session of their own. A project
 can be in one group; the repos stay where they are on disk.
 
 Tell the group's orchestrator (the group's panel, by typing or by voice)
@@ -342,7 +373,7 @@ It uses these, from its own session:
 | `nebula-remote group adopt <session>` / `release <session>` | Coordinate a session started by hand, or stop |
 | `nebula-remote overlaps --project <p>` | Files the branches in flight change, and which collide: checked before spawning |
 
-Drag a group by its header to move all of its projects. Its panel's
+Its panel's
 **Projects** tab adds and removes projects, and hands any session in them to
 the orchestrator (**Coordinate**) or takes it back (**Release**).
 
@@ -363,13 +394,13 @@ runs `nebula-remote task new` and hands the task over.
 
 Each one gets a color of its own. Every worker it starts gets a worktree in
 that color, so the map shows which worktrees belong to which task. Running
-tasks are listed under the map's top bar: tap one for its orchestrator's
+tasks are listed under **Orchestrators** on the map: tap one for its
 chat, its workers, and the projects it keeps to. Like a group's
 orchestrator, it plans the work, shows you the plan, starts its workers,
 hears when each finishes or needs you, and reports when it's all done.
 
-You can start workers for a task yourself, too. Pick the task under the
-top bar and press **+ Session** on its panel (or **N**). The new-session
+You can start workers for a task yourself, too. Pick the task on the map
+and press **+ Session** on its panel (or **N**). The new-session
 form opens for that task, in its projects, on a new branch by default.
 The session is one of the task's workers, so its orchestrator hears when
 it finishes, and its worktree gets the task's color (the root checkout is
@@ -417,12 +448,11 @@ start an orchestrator to take over.
 
 ### Lines on the map
 
-A line runs from whoever leads a task or a group to each of its workers, in
-the task's color, across projects and linked machines. It moves while the
-worker is working. Select a session, a branch, a project or a task, and the
-lines it's part of stand out while the rest fade. A task orchestrator has
-no card on the map, so its lines start at a sign with the task's name,
-under its first worker's project: click it for the task.
+Point at an orchestrator, or at one of its workers, and lines run from it to
+each worker, in the task's color, across projects and machines. A dashed
+line is work sent to another machine. They stay while the task or one of its
+sessions is open, and **Show all links** keeps every task's on. A worker's
+panel lists who it works with, by machine: click one to go to it.
 
 ### One task on several machines
 
@@ -516,7 +546,7 @@ archiving. Starting a session in one of its projects starts it there.
 Not listed? **Not listed? Type its address** takes `192.168.1.50`,
 `mac.local` or its tailnet name, with the code.
 
-Its projects get a tab with its name on the map, and an outline in its color
+Its projects get its name on the map, and an outline in its color
 there, in the inbox and in the projects list, so the same project on two
 machines is easy to tell apart. Each machine is given a color of its own when
 it's linked; change it under **Color** in **Settings → Machines**. While it
@@ -605,6 +635,6 @@ Data lives in `~/.local/share/nebula-remote/` (TLS cert, VAPID key, paired
 device token hashes, linked machines and their tokens, which of their
 notifications were sent on, the projects open to their orchestrators and the
 workers they started, push subscriptions, notification settings, the map's
-layout, groups and their orchestrators' folders, projects' rules and each
+labels, groups and their orchestrators' folders, projects' rules and each
 session's rules report). The local CA is mkcert's, in
 `~/.local/share/mkcert/`. Its private key never leaves the PC.

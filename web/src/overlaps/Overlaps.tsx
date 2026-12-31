@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { BaseMoved, Lines, OverlapSide, SharedFile, Tree } from "../api";
-import type { Selection } from "../map/District";
+import type { Selection } from "../map/parts";
 import { useEscape } from "../map/panel";
 
 /** One branch's overlap with another, seen from the first. */
