@@ -142,6 +142,31 @@ in the lists, and the ones with no sessions at all on the canvas. If the
 filter hides a session that needs you, the map says so. **N** starts a
 session, **T** opens a terminal.
 
+## The kitchen
+
+A page to leave up on a computer's screen, so you can see from across the room
+whether it's busy. Open it with the pot at the top of the inbox or the map,
+**K** on the map, or go to `/kitchen` (on a phone, it's in the map's **⋯**).
+
+- **Cooking**: each session at work is a pan on the stove, with its name, its
+  project and how long it's been going. Work left in the background simmers on
+  a low green flame.
+- **Waiting**: a session that needs you comes off the heat with a red **!**.
+  When nothing else is cooking, the cook rings the bell.
+- **Ready to serve**: finished sessions you haven't looked at.
+- **Asleep**: nothing's going on. If the page can't reach nebula it says so
+  instead, so asleep always means idle.
+
+It shows the computer it's opened on; **All computers** adds the
+[linked](#machines) ones. Move the mouse for the buttons. **F** fills the
+screen and keeps it on; **Esc** ends that, and again leaves.
+
+In full screen the computer doesn't turn its screen off, sleep or lock itself
+for being idle, as when a video plays. So use it only where you're happy to
+leave a computer unlocked, or click **Keep screen on** to turn just that part
+off. The same button keeps the screen on without full screen. Neither is
+remembered: open the page again and it's back to normal. The page shows session, project and branch names, never your prompts.
+
 ## Tidying up on the map
 
 Right-click a session, a branch or a project on the map (long-press on the

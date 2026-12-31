@@ -24,6 +24,7 @@ import "./index.css";
 
 const TerminalPage = lazy(() => import("./pages/Terminal"));
 const CodePage = lazy(() => import("./code/CodePage"));
+const KitchenPage = lazy(() => import("./kitchen/KitchenPage"));
 
 type Auth = "checking" | "paired" | "unpaired" | "unreachable";
 
@@ -81,6 +82,14 @@ function App() {
           }
         />
         <Route path="/map" element={<MapPage />} />
+        <Route
+          path="/kitchen"
+          element={
+            <Suspense fallback={null}>
+              <KitchenPage />
+            </Suspense>
+          }
+        />
         <Route
           path="/code/:worktreeId"
           element={

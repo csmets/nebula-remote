@@ -236,6 +236,24 @@ export function MapLink() {
   );
 }
 
+/** What's being worked on as an animation, to leave up on a screen. */
+export function KitchenLink({ className = "" }: { className?: string }) {
+  return (
+    <Link to="/kitchen" className={`size-10 place-items-center rounded-full active:bg-surface-2 ${className || "grid"}`} aria-label="Kitchen" title="Kitchen: what's cooking, to leave up on a screen">
+      <PotIcon className="size-5" />
+    </Link>
+  );
+}
+
+export function PotIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M5 11h14v6a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3zM2.5 13H5M19 13h2.5" />
+      <path d="M9 7.5q-1.5-1.5 0-3M14 7.5q-1.5-1.5 0-3" />
+    </svg>
+  );
+}
+
 export function GearLink() {
   return (
     <Link to="/settings" className="-mr-2 grid size-10 place-items-center rounded-full active:bg-surface-2" aria-label="Settings">

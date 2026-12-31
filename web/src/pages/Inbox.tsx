@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { ago, etaOf, inBackground, machineById, placeOf, type Agent, type Tree } from "../api";
-import { BackgroundNote, BellIcon, Button, GearLink, Header, IssuesLink, MapLink, NotesLink, ProjectsLink, PullRequestsLink, StatusDot, statusLook, useNow } from "../components/ui";
+import { BackgroundNote, BellIcon, Button, GearLink, Header, IssuesLink, KitchenLink, MapLink, NotesLink, ProjectsLink, PullRequestsLink, StatusDot, statusLook, useNow } from "../components/ui";
 import { DoneSection } from "../outcome/OutcomeCard";
 import { DecisionsLink } from "../decisions/Decisions";
 import { enablePush, pushState, type PushState } from "../push";
@@ -55,6 +55,8 @@ function HeaderLinks() {
     <div className="flex">
       <DecisionsLink />
       <MapLink />
+      {/* A phone has no room for it here: it's in the map's menu. */}
+      <KitchenLink className="hidden sm:grid" />
       <NotesLink />
       <IssuesLink />
       <PullRequestsLink />
