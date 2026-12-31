@@ -1,6 +1,7 @@
 //! HTTP surface: the JSON API under `/api`, the live tree as server-sent
 //! events, and the built web app for everything else.
 
+use crate::effort::EffortView;
 use crate::auth::{Auth, Device, COOKIE};
 use crate::changes::{self, Scope};
 use crate::discussion::{self, Author, Discussion, Opening, Thread};
@@ -77,6 +78,7 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/agents/{id}/choose", post(choose))
         .route("/agents/{id}/send", post(send))
         .route("/agents/{id}/keys", post(keys))
+        .route("/agents/{id}/effort", get(effort).post(set_effort))
         .route("/agents/{id}/archive", post(archive))
         .route("/agents/{id}/restart", post(restart))
         .route("/agents/{id}/unarchive", post(unarchive))
@@ -748,6 +750,33 @@ struct Keys {
 async fn keys(State(state): State<AppState>, Path(id): Path<String>, Json(body): Json<Keys>) -> ApiResult<StatusCode> {
     let id = known(&state, id)?;
     screen::keys(&id, body.data.as_bytes()).await.map_err(failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The effort level a session is on, and those it can switch to: none when
+/// it can't be switched from here.
+async fn effort(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<EffortView>> {
+    let id = known(&state, id)?;
+    Ok(Json(EffortView::of(&state, &id).await.map_err(failed)?))
+}
+
+#[derive(Deserialize)]
+struct SetEffort {
+    level: String,
+}
+
+async fn set_effort(State(state): State<AppState>, Path(id): Path<String>, Json(body): Json<SetEffort>) -> ApiResult<StatusCode> {
+    let id = known(&state, id)?;
+    if !state.hub.agent(&id).is_some_and(|a| crate::effort::levels(&a).contains(&body.level)) {
+        return Err(bad("this session has no such effort level"));
+    }
+    tracing::info!(agent = %id, level = %body.level, "switching effort");
+    // On a task of its own: a phone that goes away halfway would otherwise
+    // leave Claude's picker open over the prompt.
+    tokio::spawn(async move { crate::effort::switch(&id, &body.level).await })
+        .await
+        .map_err(failed)?
+        .map_err(action_failed)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

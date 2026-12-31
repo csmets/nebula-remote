@@ -8,9 +8,12 @@
 use crate::daemon::{self, Connection, Writer};
 use anyhow::{bail, Context, Result};
 use nebula_core::{AgentId, ClientRequest, ServerEvent, SessionRef};
+use parking_lot::Mutex;
 use serde::Serialize;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, OwnedMutexGuard};
 use tokio::time::{sleep, timeout, Instant};
 
 /// A refusal the caller can act on (HTTP 409), as opposed to a failure.
@@ -29,10 +32,10 @@ impl std::error::Error for Conflict {}
 /// it to its pane as soon as it looks.
 pub const START_SIZE: (u16, u16) = (120, 40);
 
-const ESC: &[u8] = b"\x1b";
-const ENTER: &[u8] = b"\r";
+pub(crate) const ESC: &[u8] = b"\x1b";
+pub(crate) const ENTER: &[u8] = b"\r";
 const SPACE: &[u8] = b" ";
-const BACKSPACE: &[u8] = b"\x7f";
+pub(crate) const BACKSPACE: &[u8] = b"\x7f";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Dialog {
@@ -207,6 +210,18 @@ pub fn prompt_box(lines: &[String]) -> bool {
     lines.windows(2).any(|w| w[0].starts_with("────") && marker(&w[1]).is_some())
 }
 
+/// What's in the prompt box, on its first line: a draft, or Claude's
+/// placeholder. None when the box isn't up. Its mark is in the first column:
+/// the menu of commands under it marks its own pick further in.
+pub(crate) fn prompt_text(lines: &[String]) -> Option<&str> {
+    lines
+        .windows(2)
+        .rev()
+        .filter(|w| w[0].starts_with("────"))
+        .find_map(|w| marker(&w[1]).filter(|(column, _)| *column == 0))
+        .map(|(_, text)| text.trim())
+}
+
 impl Dialog {
     /// The same question, wherever its cursor is.
     pub fn same_as(&self, other: &Dialog) -> bool {
@@ -250,6 +265,15 @@ fn indent(line: &str) -> usize {
 fn is_rule(line: &str) -> bool {
     let t = line.trim();
     t.chars().count() >= 10 && t.chars().all(|c| matches!(c, '─' | '╌' | '━' | '═'))
+}
+
+/// Held while keys go into a session's terminal: an action is several
+/// writes (move, check, Enter), and another's in between would be read as
+/// part of it.
+pub(crate) async fn typing(id: &AgentId) -> OwnedMutexGuard<()> {
+    static SESSIONS: LazyLock<Mutex<HashMap<AgentId, Arc<tokio::sync::Mutex<()>>>>> = LazyLock::new(Default::default);
+    let session = SESSIONS.lock().entry(id.clone()).or_default().clone();
+    session.lock_owned().await
 }
 
 /// One session's terminal, attached for the length of an action.
@@ -303,6 +327,32 @@ impl Live {
         live.parser.process(&replay);
         live.events = events;
         Ok(Some(live))
+    }
+
+    /// Attaches to a session, starting it first when it has no PTY, and
+    /// waits until a started one takes input.
+    pub(crate) async fn attach_ready(id: &AgentId) -> Result<Self> {
+        if let Some(live) = Self::attach(id, false).await? {
+            return Ok(live);
+        }
+        let mut live = Self::attach(id, true).await?.context("nebula could not start the session")?;
+        live.until_ready().await?;
+        Ok(live)
+    }
+
+    /// Takes in output until the screen passes `ready`; false when it
+    /// didn't within `max`.
+    pub(crate) async fn until(&mut self, max: Duration, ready: impl Fn(&[String]) -> bool) -> bool {
+        let deadline = Instant::now() + max;
+        loop {
+            if ready(&self.lines()) {
+                return true;
+            }
+            if Instant::now() > deadline {
+                return false;
+            }
+            self.settle(Duration::from_millis(50), Duration::from_millis(100)).await;
+        }
     }
 
     pub fn lines(&self) -> Vec<String> {
@@ -362,6 +412,16 @@ impl Live {
         }
     }
 
+    /// The key for right or left, as the CLI has asked to get them.
+    pub(crate) fn sideways(&self, right: bool) -> &'static [u8] {
+        match (self.parser.screen().application_cursor(), right) {
+            (false, true) => b"\x1b[C",
+            (false, false) => b"\x1b[D",
+            (true, true) => b"\x1bOC",
+            (true, false) => b"\x1bOD",
+        }
+    }
+
     fn arrow(&self, down: bool) -> &'static [u8] {
         match (self.parser.screen().application_cursor(), down) {
             (false, true) => b"\x1b[B",
@@ -394,6 +454,7 @@ pub async fn read(id: &AgentId) -> Result<Option<(Vec<String>, Option<Dialog>)>>
 /// it held. Its action row (Submit, Next) is what moves on.
 pub async fn choose(id: &AgentId, index: usize, expect: &str, text: Option<&str>) -> Result<()> {
     let text = text.map(typable_line);
+    let _typing = typing(id).await;
     let mut live = Live::attach(id, false).await?.ok_or_else(|| Conflict("the session isn't running".into()))?;
     let result = async {
         let dialog = live.dialog().ok_or_else(|| Conflict("no question is open any more".into()))?;
@@ -443,14 +504,8 @@ pub async fn choose(id: &AgentId, index: usize, expect: &str, text: Option<&str>
 /// (declining a permission request) before the message goes in.
 pub async fn send_message(id: &AgentId, text: &str, dismiss: bool) -> Result<()> {
     let body = message(text).ok_or_else(|| Conflict("the message is empty".into()))?;
-    let mut live = match Live::attach(id, false).await? {
-        Some(live) => live,
-        None => {
-            let mut live = Live::attach(id, true).await?.context("nebula could not start the session")?;
-            live.until_ready().await?;
-            live
-        }
-    };
+    let _typing = typing(id).await;
+    let mut live = Live::attach_ready(id).await?;
     let result = async {
         if live.dialog().is_some() {
             if !dismiss {
@@ -644,6 +699,15 @@ mod tests {
         assert!(prompt_box(&screen(include_str!("../fixtures/idle.txt"))));
         assert!(prompt_box(&screen("──────────── test ─\n❯\n────────────")));
         assert!(!prompt_box(&screen(include_str!("../fixtures/trust.txt"))));
+    }
+
+    #[test]
+    fn reads_what_is_in_the_prompt_box() {
+        let box_with = |text: &str| screen(&format!("❯ earlier\n──────────── one ─\n❯\u{a0}{text}\n────────────\n  ❯ /effort        Set the model's effort level\n    /code-review   Review"));
+        assert_eq!(prompt_text(&box_with("/effort")), Some("/effort"));
+        assert_eq!(prompt_text(&box_with("a draft/effort")), Some("a draft/effort"));
+        assert_eq!(prompt_text(&box_with("")), Some(""));
+        assert_eq!(prompt_text(&screen("❯ earlier\n  ❯ /effort")), None);
     }
 
     #[test]

@@ -168,6 +168,16 @@ pub fn default_harness() -> (AgentKind, Option<String>, Option<String>, Option<S
     (kind, custom, settings.choice(&id, "model"), settings.choice(&id, "effort"))
 }
 
+/// The effort levels nebula offers for a harness; none when it takes none.
+pub fn efforts(harness: &str) -> Vec<String> {
+    let settings = Settings::load();
+    harness::registry(&settings.harnesses, &settings.custom_harnesses)
+        .into_iter()
+        .find(|h| h.id == harness && h.effort.offered)
+        .map(|h| h.effort.efforts)
+        .unwrap_or_default()
+}
+
 /// nebula's worktree base branch setting, if set.
 pub fn base_branch() -> Option<String> {
     let base = Settings::load().worktree_base_branch;
