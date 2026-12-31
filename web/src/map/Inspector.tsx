@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useNavigate } from "react-router";
 import { ago, api, apiPath, errorText, etaOf, placeOf, taskLedBy, type Agent, type Transcript, type Tree, type Worktree } from "../api";
 import { ShellsChip } from "../components/BackgroundShells";
@@ -16,6 +16,9 @@ import { AddProjectPanel, leadItem, NewSessionPanel, Plus, ProjectPanel, useAgen
 import { Dot, HEAT_LOOK, type Selection } from "./parts";
 import { GroupPanel, NewGroupPanel } from "./GroupPanel";
 import type { Labels } from "./Filter";
+import { buildTeam } from "./cards";
+import type { Row } from "./rows";
+import { TeamBlock } from "./Team";
 import { ColorDot, ColorPopover } from "./colors";
 import { heatOf, runningApp } from "./model";
 import { Crumb, Crumbs, Menu, PanelHeader, Tabs } from "./panel";
@@ -29,14 +32,18 @@ const TerminalPane = lazy(() => import("../pages/Terminal").then((m) => ({ defau
 
 export const PANEL_DEFAULT = 480;
 const PANEL_MIN = 360;
+/** The left list's width (its `w-76`). */
+const RAIL = 304;
 /** However wide the panel gets, this much of the map stays in view. */
-const MAP_MIN = 320;
+const MAP_MIN = RAIL + 340;
 /** The panel's width as drawn, on a screen this wide. */
 export const panelWidthFor = (w: number) => Math.round(Math.max(PANEL_MIN, Math.min(w, window.innerWidth - MAP_MIN)));
 
-/** The side panel: what's selected on the map, up close. */
+/** The side panel: what's selected on the map, up close. Beside the map on a
+ * wide screen, over it on a phone. */
 export function Inspector({
   tree,
+  rows,
   selection,
   width,
   labels,
@@ -48,6 +55,8 @@ export function Inspector({
   onClose,
 }: {
   tree: Tree;
+  /** Every session: `buildRows(tree)`. */
+  rows: Row[];
   selection: NonNullable<Selection>;
   width: number;
   /** Every project's labels, once loaded. */
@@ -69,7 +78,7 @@ export function Inspector({
 
   return (
     <aside
-      className="fixed inset-0 z-30 flex flex-col overflow-hidden border-line bg-surface/95 shadow-2xl backdrop-blur md:inset-auto md:top-3 md:right-3 md:bottom-3 md:w-(--panel-w) md:rounded-2xl md:border"
+      className="absolute inset-0 z-20 flex flex-col bg-surface lg:relative lg:inset-auto lg:z-auto lg:w-(--panel-w) lg:shrink-0 lg:border-l lg:border-line"
       style={{ "--panel-w": `max(${PANEL_MIN}px, min(${width}px, calc(100vw - ${MAP_MIN}px)))` } as CSSProperties}
     >
       <ResizeHandle
@@ -78,10 +87,10 @@ export function Inspector({
         clamp={panelWidthFor}
         initial={PANEL_DEFAULT}
         onResize={onResize}
-        className="hidden md:block"
+        className="hidden lg:block"
       />
       {selection.kind === "agent" && agent && worktree ? (
-        <AgentPanel key={agent.id} tree={tree} agent={agent} worktree={worktree} onSelect={onSelect} onClose={onClose} />
+        <AgentPanel key={agent.id} tree={tree} rows={rows} agent={agent} worktree={worktree} onSelect={onSelect} onClose={onClose} />
       ) : selection.kind === "worktree" && worktree ? (
         <WorktreePanel
           // Asked for its terminal again: open on it, whatever tab it was on.
@@ -99,6 +108,8 @@ export function Inspector({
           tree={tree}
           projectId={project.id}
           issue={selection.issue}
+          tab={selection.tab}
+          onTab={(tab) => onSelect({ kind: "project", id: project.id, tab })}
           labels={labels ? (labels[project.id] ?? []) : undefined}
           knownLabels={knownLabels}
           onLabels={(l) => onLabels(project.id, l)}
@@ -121,7 +132,7 @@ export function Inspector({
       ) : selection.kind === "add-project" ? (
         <AddProjectPanel onCreated={onCreated} onClose={onClose} />
       ) : selection.kind === "group" && group ? (
-        <GroupPanel key={group.id} tree={tree} group={group} onSelect={onSelect} onClose={onClose} />
+        <GroupPanel key={group.id} tree={tree} rows={rows} group={group} onSelect={onSelect} onClose={onClose} />
       ) : selection.kind === "new-group" ? (
         <NewGroupPanel tree={tree} projects={selection.projects} onCreated={onCreated} onClose={onClose} />
       ) : selection.kind === "new-task" ? (
@@ -154,12 +165,14 @@ function CodeButton({ worktreeId, agentId }: { worktreeId: string; agentId?: str
 
 function AgentPanel({
   tree,
+  rows,
   agent,
   worktree,
   onSelect,
   onClose,
 }: {
   tree: Tree;
+  rows: Row[];
   agent: Agent;
   worktree: Worktree;
   onSelect: (sel: Selection) => void;
@@ -168,6 +181,8 @@ function AgentPanel({
   const { project, projectId, branch, isMain } = placeOf(tree, agent);
   // The task it leads, else the one it works for.
   const task = taskLedBy(tree, agent.id) ?? tree.groups.find((g) => g.workers.includes(agent.id));
+  const now = useNow(15_000);
+  const team = useMemo(() => (task ? buildTeam(tree, task, rows) : null), [tree, task, rows]);
   const [tab, setTab] = useState<"chat" | "changes" | "terminal">("chat");
   const actions = useAgentActions(agent, () => onSelect({ kind: "worktree", id: worktree.id }));
 
@@ -241,6 +256,15 @@ function AgentPanel({
       />
       {actions.strip}
       <OutcomeStrip agent={agent} onChanges={() => setTab("changes")} onArchived={() => onSelect({ kind: "worktree", id: worktree.id })} />
+      {team && (
+        <TeamBlock
+          team={team}
+          current={agent.id}
+          now={now}
+          onOpen={(id) => onSelect({ kind: "agent", id })}
+          onOpenTeam={() => onSelect({ kind: "group", id: team.id })}
+        />
+      )}
       <Tabs
         value={tab}
         options={[

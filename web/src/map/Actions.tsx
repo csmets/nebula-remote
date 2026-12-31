@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, apiPath, errorText, setProjectMuted, taskLedBy, type Agent, type Tree, type Worktree, type WorktreeCheck } from "../api";
 import { NewSessionForm } from "../pages/NewSession";
 import { AddProjectForm, DeleteConfirm, NewWorktree } from "../pages/Projects";
 import { ArchivedList, archivable, archiveAll } from "./Archived";
-import { Dot, type Selection } from "./parts";
+import { Dot, type ProjectTab, type Selection } from "./parts";
 import { LabelEditor } from "./Filter";
 import { ColorDot } from "./colors";
 import { Confirm, Crumb, Crumbs, Menu, PanelHeader, RenameField, Tabs, type MenuItem } from "./panel";
@@ -13,7 +13,7 @@ import { IssueList, IssueView, openIssues, useIssues, type FromIssue } from "../
 import { PrListView, PrView, RefreshButton, reviewsAsked, usePrs } from "../pages/PullRequests";
 import { ProjectOverlaps } from "../overlaps/Overlaps";
 
-/** Something just made from the map, to fly to once nebula reports it,
+/** Something just made from the map, to go to once nebula reports it,
  * with a problem to show when it only partly worked. */
 export type Made = { kind: "agent" | "worktree" | "project" | "group"; id: string; note?: string };
 
@@ -107,7 +107,7 @@ export function NewSessionPanel({
 export function AddProjectPanel({ onCreated, onClose }: { onCreated: (made: Made) => void; onClose: () => void }) {
   return (
     <>
-      <PanelHeader title="Add a project" subtitle="It gets its own region on the map" onClose={onClose} />
+      <PanelHeader title="Add a project" subtitle="It gets a card of its own on the map" onClose={onClose} />
       <div className="flex-1 overflow-y-auto px-4 py-4">
         <AddProjectForm onAdded={(id) => onCreated({ kind: "project", id })} />
       </div>
@@ -120,6 +120,8 @@ export function ProjectPanel({
   tree,
   projectId,
   issue: openOn,
+  tab: asked,
+  onTab,
   labels,
   knownLabels,
   onLabels,
@@ -131,6 +133,9 @@ export function ProjectPanel({
   projectId: string;
   /** Open on this GitHub issue. */
   issue?: number;
+  /** The tab asked for; none: the one last picked. */
+  tab?: ProjectTab;
+  onTab: (tab: ProjectTab) => void;
   /** Its labels, once the map has loaded them. */
   labels?: string[];
   /** Every label in use, to suggest. */
@@ -152,7 +157,7 @@ export function ProjectPanel({
   const sessions = tree.agents.filter((a) => worktrees.some((w) => w.id === a.worktree_id)).length;
   const group = tree.groups.find((g) => g.kind !== "task" && g.projects.includes(project.id));
   const done = archivable(tree, tree.agents.filter((a) => worktrees.some((w) => w.id === a.worktree_id)));
-  const [tab, setTab] = useState<ProjectTab>(openOn !== undefined ? "issues" : lastProjectTab);
+  const [tab, setTab] = useState<ProjectTab>(openOn !== undefined ? "issues" : (asked ?? lastProjectTab));
   const notes = useNotes(project.id);
   const toDo = openCount(notes);
   const rules = useRules(project.id);
@@ -165,7 +170,17 @@ export function ProjectPanel({
   const [prsSeen, setPrsSeen] = useState(tab === "reviews");
   const prs = usePrs(prsSeen ? project.id : "");
   const [pr, setPr] = useState<number | null>(null);
-  const asked = reviewsAsked(prs);
+  const reviews = reviewsAsked(prs);
+  const show = (t: ProjectTab) => {
+    lastProjectTab = t;
+    setTab(t);
+    if (t === "issues") setIssuesSeen(true);
+    if (t === "reviews") setPrsSeen(true);
+  };
+  // Asked for from the project's screen while this is open.
+  useEffect(() => {
+    if (asked) show(asked);
+  }, [asked]);
 
   return (
     <>
@@ -239,23 +254,17 @@ export function ProjectPanel({
       <Tabs<ProjectTab>
         value={tab}
         onChange={(t) => {
-          lastProjectTab = t;
-          setTab(t);
-          if (t === "issues") {
-            setIssuesSeen(true);
-            setIssue(null);
-          }
-          if (t === "reviews") {
-            setPrsSeen(true);
-            setPr(null);
-          }
+          show(t);
+          if (t === "issues") setIssue(null);
+          if (t === "reviews") setPr(null);
+          onTab(t);
         }}
         options={[
           ["branches", "Branches"],
           ["notes", toDo ? `Notes · ${toDo}` : "Notes"],
           ["rules", rulesOn ? `Rules · ${rulesOn}` : "Rules"],
           ["issues", issueCount ? `Issues · ${issueCount}` : "Issues"],
-          ["reviews", asked ? `Reviews · ${asked}` : "Reviews"],
+          ["reviews", reviews ? `Reviews · ${reviews}` : "Reviews"],
         ]}
       />
       {tab === "reviews" ? (
@@ -371,7 +380,6 @@ export function ProjectPanel({
   );
 }
 
-type ProjectTab = "branches" | "notes" | "rules" | "issues" | "reviews";
 /** The tab a project's panel opens on: the one last picked, so notes stay
  * up while you go from project to project. */
 let lastProjectTab: ProjectTab = "branches";

@@ -1,7 +1,6 @@
 import { useCallback, useState } from "react";
-import { Switch } from "../components/form";
-import { isEmpty, type ProjectNode } from "./model";
-import { Popover } from "./panel";
+import type { Machine } from "../api";
+import { isQuiet, type ProjectCard } from "./cards";
 
 /** Labels by project id: set from a project's panel and kept on the PC, so
  * every screen has the same ones. */
@@ -10,27 +9,30 @@ export type Labels = Record<string, string[]>;
 /** Which projects the map shows. Kept per screen: the phone can show less
  * than the desk does. */
 export interface MapFilter {
-  /** Leave off the projects with no sessions and no side worktrees. */
-  hideEmpty: boolean;
   /** Only the projects with one of these labels; none means any project. */
   labels: string[];
+  /** Only what's on this linked machine ("" is this one); null: on any. */
+  machine: string | null;
+  /** Leave off the projects where nothing is going on. */
+  hideQuiet: boolean;
 }
 
 const STORE = "map:filter";
-const EVERYTHING: MapFilter = { hideEmpty: false, labels: [] };
+export const EVERYTHING: MapFilter = { labels: [], machine: null, hideQuiet: false };
 
-export const isFiltering = (f: MapFilter) => f.hideEmpty || f.labels.length > 0;
+export const isFiltering = (f: MapFilter) => f.hideQuiet || f.labels.length > 0 || f.machine !== null;
 
-export function passes(node: ProjectNode, labels: string[] | undefined, f: MapFilter) {
-  if (f.hideEmpty && isEmpty(node)) return false;
-  return f.labels.length === 0 || f.labels.some((l) => labels?.includes(l));
+export function passes(card: ProjectCard, f: MapFilter) {
+  if (f.hideQuiet && isQuiet(card)) return false;
+  if (f.machine !== null && !card.projects.some((p) => (p.machine ?? "") === f.machine)) return false;
+  return f.labels.length === 0 || f.labels.some((l) => card.labels.includes(l));
 }
 
 export function useMapFilter() {
   const [filter, setState] = useState<MapFilter>(() => {
     try {
       const f = JSON.parse(localStorage.getItem(STORE) ?? "null");
-      return { hideEmpty: f?.hideEmpty === true, labels: strings(f?.labels) };
+      return { labels: strings(f?.labels), machine: typeof f?.machine === "string" ? f.machine : null, hideQuiet: f?.hideQuiet === true };
     } catch {
       return EVERYTHING;
     }
@@ -63,102 +65,87 @@ export function readLabels(raw: unknown): Labels {
 /** A label as kept: trimmed, single spaced, lower case, short. */
 export const cleanLabel = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase().slice(0, 32);
 
-const chip = (on: boolean) =>
-  `flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${
-    on ? "border-accent bg-accent/15 text-accent" : "border-line bg-surface-2 text-text hover:border-muted/50"
+const pill = (on: boolean) =>
+  `flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[13px] font-medium whitespace-nowrap lg:h-[30px] ${
+    on ? "border-accent bg-accent/15 text-accent" : "border-line hover:bg-surface-2"
   }`;
 
-/** The map's filter, in the top bar. */
-export function FilterButton({
+/** The filters over the map: labels, machines, and the quiet projects. On a
+ * phone they're one row to swipe. */
+export function FilterRow({
   filter,
   onChange,
   known,
-  empty,
-  hidden,
+  machines,
+  total,
+  shown,
   hiddenNeeds,
 }: {
   filter: MapFilter;
   onChange: (f: MapFilter) => void;
   /** Every label in use, with how many projects have it. */
   known: [string, number][];
-  /** How many projects have no sessions and no side worktrees. */
-  empty: number;
-  /** How many projects the filter leaves off. */
-  hidden: number;
-  /** Sessions waiting on you in those. */
+  /** The machines linked to this one. */
+  machines: Machine[];
+  /** How many projects there are, and how many the filter leaves. */
+  total: number;
+  shown: number;
+  /** Sessions waiting on you in the projects it leaves off. */
   hiddenNeeds: number;
 }) {
-  const on = isFiltering(filter);
   const toggle = (label: string) =>
-    onChange({
-      ...filter,
-      labels: filter.labels.includes(label) ? filter.labels.filter((l) => l !== label) : [...filter.labels, label],
-    });
+    onChange({ ...filter, labels: filter.labels.includes(label) ? filter.labels.filter((l) => l !== label) : [...filter.labels, label] });
   // A picked label stays listed after its last project drops it, so it can be unpicked.
   const listed: [string, number][] = [...known, ...filter.labels.filter((l) => !known.some(([k]) => k === l)).map((l): [string, number] => [l, 0])];
+  const caption = "hidden shrink-0 text-[13px] text-muted lg:inline";
   return (
-    <Popover
-      label="Filter the map"
-      align="left"
-      width="w-[min(18rem,calc(100vw-2rem))]"
-      buttonClass={`flex items-center gap-1.5 rounded-lg px-2 py-1 text-sm hover:bg-surface-2 ${on ? "font-medium text-accent" : "text-muted"}`}
-      button={
-        <>
-          <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round">
-            <path d="M4 5h16l-6 7.5V19l-4-2v-4.5z" />
-          </svg>
-          {on ? (
-            <span className="tabular-nums">
-              {hidden}
-              <span className="hidden sm:inline"> hidden</span>
-            </span>
-          ) : (
-            <span className="hidden sm:inline">Filter</span>
-          )}
-          {hiddenNeeds > 0 && <span className="size-2 rounded-full bg-red" title={`${hiddenNeeds} hidden session${hiddenNeeds === 1 ? "" : "s"} need you`} />}
-        </>
-      }
-    >
-      {() => (
-        <div className="space-y-4 p-3.5 text-sm whitespace-normal">
-          <div className="flex items-start gap-3">
-            <div className="min-w-0 flex-1">
-              <div className="font-medium">
-                Hide empty projects <kbd className="ml-1 rounded border border-line px-1 font-mono text-[11px] font-normal text-muted">H</kbd>
-              </div>
-              <p className="text-xs text-muted">{empty === 1 ? "1 project has" : `${empty} projects have`} no sessions or worktrees</p>
-            </div>
-            <Switch label="Hide empty projects" checked={filter.hideEmpty} onChange={(hideEmpty) => onChange({ ...filter, hideEmpty })} />
+    <div role="group" aria-label="Filter projects" className="mb-4 flex flex-wrap items-center gap-x-5 gap-y-2 lg:mb-5">
+      <div className="-mx-4 flex min-w-0 basis-[calc(100%+2rem)] items-center gap-1.5 overflow-x-auto px-4 [scrollbar-width:none] lg:mx-0 lg:basis-auto lg:flex-wrap lg:gap-x-5 lg:gap-y-2 lg:overflow-visible lg:px-0">
+        {listed.length > 0 && (
+          <div role="group" aria-label="Label" className="flex items-center gap-1.5 lg:flex-wrap">
+            <span className={caption}>Label</span>
+            {listed.map(([label, count]) => (
+              <button key={label} onClick={() => toggle(label)} aria-pressed={filter.labels.includes(label)} className={pill(filter.labels.includes(label))}>
+                {label}
+                <span className="font-normal text-muted">{count}</span>
+              </button>
+            ))}
           </div>
-          <div>
-            <div className="mb-2 text-xs font-semibold tracking-wide text-muted uppercase">Only with a label</div>
-            {listed.length === 0 ? (
-              <p className="text-xs text-muted">Label projects from their panel, then pick a label here to show only those.</p>
-            ) : (
-              <div className="flex flex-wrap gap-1.5">
-                {listed.map(([label, count]) => (
-                  <button key={label} onClick={() => toggle(label)} aria-pressed={filter.labels.includes(label)} className={chip(filter.labels.includes(label))}>
-                    {label}
-                    <span className="font-normal text-muted">{count}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-            {filter.labels.length > 1 && <p className="mt-2 text-xs text-muted">Showing projects with any of these.</p>}
+        )}
+        {machines.length > 0 && (
+          <div role="group" aria-label="Machine" className="flex items-center gap-1.5 lg:flex-wrap">
+            <span className={caption}>Machine</span>
+            {[{ id: "", name: "This one", online: true }, ...machines].map((m) => (
+              <button
+                key={m.id}
+                onClick={() => onChange({ ...filter, machine: filter.machine === m.id ? null : m.id })}
+                aria-pressed={filter.machine === m.id}
+                title={m.online ? undefined : `${m.name} can't be reached`}
+                className={pill(filter.machine === m.id)}
+              >
+                {m.name}
+                {!m.online && <span className="font-normal text-amber">offline</span>}
+              </button>
+            ))}
           </div>
-          {hiddenNeeds > 0 && (
-            <p className="text-xs text-red">
-              {hiddenNeeds === 1 ? "1 hidden session needs" : `${hiddenNeeds} hidden sessions need`} you.
-            </p>
-          )}
-          {on && (
-            <button onClick={() => onChange(EVERYTHING)} className="h-8 w-full rounded-lg bg-surface-2 font-medium hover:bg-line">
-              Show every project
-            </button>
-          )}
+        )}
+        <button onClick={() => onChange({ ...filter, hideQuiet: !filter.hideQuiet })} aria-pressed={filter.hideQuiet} className={pill(filter.hideQuiet)}>
+          Hide quiet projects
+          <kbd className="hidden rounded border border-line px-1 font-mono text-[11px] font-normal text-muted lg:inline">h</kbd>
+        </button>
+      </div>
+      {isFiltering(filter) && (
+        <div role="status" className="flex flex-wrap items-center gap-x-3 text-[13px] text-muted">
+          <span>
+            {shown} of {total} projects
+          </span>
+          {hiddenNeeds > 0 && <span className="font-medium text-red">{hiddenNeeds === 1 ? "1 hidden session needs you" : `${hiddenNeeds} hidden sessions need you`}</span>}
+          <button onClick={() => onChange(EVERYTHING)} className="min-h-10 font-medium text-accent hover:underline lg:min-h-0">
+            Show every project
+          </button>
         </div>
       )}
-    </Popover>
+    </div>
   );
 }
 

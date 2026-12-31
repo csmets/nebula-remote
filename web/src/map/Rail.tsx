@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ago, api, apiPath, errorText, type Agent, type Dialog, type Screen, type Tree } from "../api";
 import { useScreen } from "../pages/Session";
 import { heatOf, type Heat } from "./model";
@@ -72,9 +72,10 @@ export function Rail({
   );
 }
 
-/** Tells the map which session is under the pointer. One that goes away
- * from under it gets no leave event: that is told too. */
-export function useHover(id: string, onHover: (agentId: string | null) => void) {
+/** Tells the map which session is under the mouse; a tap would leave it
+ * pointed at, so touch doesn't count. One that goes away from under the
+ * mouse gets no leave event: that is told too. */
+export function useHover(id: string, onHover: (id: string | null) => void) {
   const over = useRef(false);
   const latest = useRef(onHover);
   latest.current = onHover;
@@ -85,11 +86,13 @@ export function useHover(id: string, onHover: (agentId: string | null) => void) 
     [],
   );
   return {
-    onMouseEnter: () => {
+    onPointerEnter: (e: ReactPointerEvent) => {
+      if (e.pointerType !== "mouse") return;
       over.current = true;
       onHover(id);
     },
-    onMouseLeave: () => {
+    onPointerLeave: () => {
+      if (!over.current) return;
       over.current = false;
       onHover(null);
     },

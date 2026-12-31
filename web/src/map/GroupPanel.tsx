@@ -4,11 +4,13 @@ import { field, Label } from "../components/form";
 import { tint } from "./colors";
 import { BackgroundNote, useNow } from "../components/ui";
 import { Plus, type Made } from "./Actions";
-import { Dot, HEAT_LOOK, type Selection } from "./parts";
-import { GroupIcon, orchestratorState } from "./parts";
+import { Dot, GroupIcon, HEAT_LOOK, orchestratorState, type Selection } from "./parts";
 import { ChatPane } from "./Inspector";
+import { buildTeam } from "./cards";
 import { heatOf } from "./model";
 import { Confirm, Crumb, Menu, PanelHeader, RenameField, Tabs } from "./panel";
+import type { Row } from "./rows";
+import { TeamBlock } from "./Team";
 
 const primary =
   "flex h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-accent px-3 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50 dark:text-bg";
@@ -231,16 +233,21 @@ export function NewGroupPanel({
  * workers it coordinates. */
 export function GroupPanel({
   tree,
+  rows,
   group,
   onSelect,
   onClose,
 }: {
   tree: Tree;
+  /** Every session: `buildRows(tree)`. */
+  rows: Row[];
   group: Group;
   onSelect: (sel: Selection) => void;
   onClose: () => void;
 }) {
+  const now = useNow(15_000);
   const [tab, setTab] = useState<"orchestrator" | "projects">("orchestrator");
+  const team = useMemo(() => buildTeam(tree, group, rows), [tree, group, rows]);
   const [renaming, setRenaming] = useState(false);
   const [asking, setAsking] = useState<"delete" | "restart" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -368,6 +375,7 @@ export function GroupPanel({
         orchestrator ? (
           <>
             {!led && !orchestrator.last_prompt && (task ? <FirstTask /> : <FirstTime members={members} />)}
+            <TeamBlock team={team} now={now} onOpen={(id) => onSelect({ kind: "agent", id })} />
             <ChatPane key={orchestrator.id} agent={orchestrator} />
           </>
         ) : (

@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { machineById, type Group, type Tree } from "../api";
 import { Dot, GroupIcon, HEAT_LOOK, MachineIcon, menuOn, orchestratorState, PlusIcon, type OpenMenu, type Place, type Selection } from "./parts";
 import { useHover } from "./Rail";
+import { SentIcon } from "./SessionRow";
 import { branchName, stateOf, type Row } from "./rows";
 
 /** As many columns as fit, and one where not even one does. */
@@ -115,13 +116,15 @@ export function TasksView({
 /** Its workers on other machines are started by its orchestrator alone. */
 const onlyRemote = (group: Group) => group.projects.length === 0 && (group.remote ?? []).length > 0;
 
-/** Rows by project, in the order each project's first session was made. */
+/** Rows by project, in the order each project's first session was made. The
+ * same repo on two machines is one project here, as on the map. */
 function byProject(rows: Row[]): Row[][] {
   const out = new Map<string, Row[]>();
   for (const row of rows) {
-    const list = out.get(row.project.id);
+    const id = row.project.repo ?? row.project.id;
+    const list = out.get(id);
     if (list) list.push(row);
-    else out.set(row.project.id, [row]);
+    else out.set(id, [row]);
   }
   return [...out.values()];
 }
@@ -234,7 +237,7 @@ function Card({
       </span>
       {(sent || machine) && (
         <span className="flex items-center gap-1.5 text-[13px] text-muted">
-          {sent && <MachineIcon className="size-3.5 shrink-0" color={machine?.color} />}
+          {sent ? <SentIcon className="size-4 text-text" /> : <MachineIcon className="size-3.5 shrink-0" color={machine?.color} />}
           <span className="min-w-0 truncate">
             {sent ? "Sent to" : "On"} {machine?.name ?? "this machine"}
           </span>
