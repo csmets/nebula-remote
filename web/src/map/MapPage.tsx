@@ -36,11 +36,23 @@ export function MapPage() {
 
   const [labels, setLabels] = useState<Labels | null>(null);
   const [labelsDirty, setLabelsDirty] = useState(0);
+  // Until they're read they can't be edited: a save sends them all, and would
+  // drop the ones it never saw. So one that fails is tried again.
   useEffect(() => {
-    api<{ labels?: unknown }>("/api/map/layout").then(
-      (l) => setLabels(readLabels(l.labels)),
-      () => setLabels({}),
-    );
+    let timer: number | undefined;
+    let gone = false;
+    const load = () =>
+      api<{ labels?: unknown }>("/api/map/layout").then(
+        (l) => !gone && setLabels(readLabels(l.labels)),
+        () => {
+          if (!gone) timer = window.setTimeout(load, 5000);
+        },
+      );
+    load();
+    return () => {
+      gone = true;
+      clearTimeout(timer);
+    };
   }, []);
   // The server keeps what a save leaves out.
   useEffect(() => {
@@ -87,10 +99,15 @@ export function MapPage() {
 
   const [stored, setFilter] = useMapFilter();
   const machines = tree?.machines ?? NONE;
-  // A machine that was unlinked can't be picked off, so it doesn't count.
+  // A machine that was unlinked and a label no project has (or none yet, as
+  // they load) can't be picked off, so they don't count.
   const filter = useMemo(
-    () => (stored.machine && !machines.some((m) => m.id === stored.machine) ? { ...stored, machine: null } : stored),
-    [stored, machines],
+    () => ({
+      ...stored,
+      labels: stored.labels.filter((l) => labelNames.includes(l)),
+      machine: machines.some((m) => m.id === stored.machine) || stored.machine === "" ? stored.machine : null,
+    }),
+    [stored, machines, labelNames],
   );
   const filtering = isFiltering(filter);
   // What's selected stays on the map, so nothing vanishes from under you.

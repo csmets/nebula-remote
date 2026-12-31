@@ -25,7 +25,7 @@ function leaderLine({ group, leader, machine }: Team) {
 }
 
 /** An orchestrator above the projects: how it's doing, and its workers by
- * machine. Its lines start here. */
+ * machine, closer together where there's little room. Its lines start here. */
 export function TeamChip({
   team,
   selected,
@@ -47,26 +47,26 @@ export function TeamChip({
       onClick={onOpen}
       {...useHover(team.id, onHover)}
       aria-current={selected || undefined}
-      className={`flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border bg-surface px-3 py-2.5 text-left hover:bg-surface-2 lg:max-w-[440px] lg:flex-col lg:items-start ${
+      className={`flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border bg-surface px-3 py-2.5 text-left hover:bg-surface-2 @min-[560px]:max-w-[440px] @min-[560px]:flex-col @min-[560px]:items-start ${
         needs ? "border-red/60" : "border-line"
       } ${selected ? "ring-2 ring-accent" : ""} ${team.machine && !team.machine.online ? "opacity-55" : ""}`}
       style={lit && !needs ? { borderColor: team.color } : undefined}
     >
-      <span className="flex min-w-0 flex-1 items-center gap-2 lg:w-full lg:flex-none">
+      <span className="flex min-w-0 flex-1 items-center gap-2 @min-[560px]:w-full @min-[560px]:flex-none">
         <span style={{ color: team.color }}>
           <GroupIcon className="size-[17px]" />
         </span>
         <span className="min-w-0 flex-1 truncate text-sm font-semibold">{team.name}</span>
       </span>
-      <span className="flex shrink-0 items-center gap-2 text-xs text-muted lg:w-full">
+      <span className="flex shrink-0 items-center gap-2 text-xs text-muted @min-[560px]:w-full">
         {team.leader ? <Dot agent={team.leader} /> : <span className="size-2.5 shrink-0 rounded-full border-2 border-muted/45" />}
-        <span className={`hidden truncate lg:inline ${needs ? "text-red" : ""}`}>{leaderLine(team)}</span>
-        <span className={`lg:hidden ${state.className}`}>
+        <span className={`hidden truncate @min-[560px]:inline ${needs ? "text-red" : ""}`}>{leaderLine(team)}</span>
+        <span className={`@min-[560px]:hidden ${state.className}`}>
           {state.text}
           {team.machine && <span className="text-muted"> on {team.machine.name}</span>}
         </span>
       </span>
-      <span className={`min-h-[18px] w-full flex-wrap items-center gap-x-3.5 gap-y-1 text-xs ${team.workers.length > 0 ? "flex" : "hidden lg:flex"}`}>
+      <span className={`min-h-[18px] w-full flex-wrap items-center gap-x-3.5 gap-y-1 text-xs ${team.workers.length > 0 ? "flex" : "hidden @min-[560px]:flex"}`}>
         {team.posts.map((post) => (
           <span key={post.machine?.id ?? ""} className="flex max-w-full items-center gap-2" title={post.sent ? `Sent to ${post.machine?.name ?? "this machine"}` : undefined}>
             <PostName post={post} />

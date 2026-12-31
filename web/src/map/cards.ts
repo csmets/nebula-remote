@@ -186,7 +186,7 @@ export interface Team {
   posts: Post[];
 }
 
-export const ACCENT = "var(--accent)";
+const ACCENT = "var(--accent)";
 
 export function buildTeam(tree: Tree, group: Group, rows: Row[]): Team {
   const mine = new Set(group.workers);
@@ -236,7 +236,7 @@ export interface Hit {
   card?: string;
 }
 
-export interface Found {
+interface Found {
   /** Best first: what Enter opens, and what ↓ and ↑ walk. */
   hits: Hit[];
   /** The cards with a match, holding only what matches. */

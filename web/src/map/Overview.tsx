@@ -81,7 +81,7 @@ export function Overview({
               </button>
             )}
           </div>
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,300px),1fr))] gap-2 lg:grid-cols-[repeat(auto-fill,minmax(220px,1fr))] lg:gap-3">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,300px),1fr))] gap-2 @min-[560px]:grid-cols-[repeat(auto-fill,minmax(220px,1fr))] @min-[560px]:gap-3">
             {teams.map((t) => (
               <TeamChip
                 key={t.id}

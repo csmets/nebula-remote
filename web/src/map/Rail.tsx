@@ -156,6 +156,9 @@ function Waiting({ id, onOpen }: { id: string; onOpen: (agentId: string) => void
   const dialog = screen?.dialog ?? null;
   const [busy, setBusy] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The question that shows in full. Nothing is approved with part of it out
+  // of sight.
+  const [seen, setSeen] = useState<string | null>(null);
   const sending = useRef(false);
 
   // An answer shows once the screen is read again: until then, stay busy.
@@ -190,8 +193,8 @@ function Waiting({ id, onOpen }: { id: string; onOpen: (agentId: string) => void
   const small = "max-w-full rounded-lg border border-line bg-surface px-2.5 py-1 text-left text-[13px] break-words hover:border-accent disabled:opacity-50";
   return (
     <div className="space-y-2 px-2 pb-2">
-      {prompt && <Prompt key={prompt} text={prompt} />}
-      {dialog && (
+      {prompt && <Prompt key={prompt} text={prompt} onSeen={setSeen} />}
+      {dialog && (inPanel || !prompt || seen === prompt) && (
         <div className="flex flex-wrap gap-1.5">
           {inPanel ? (
             <button type="button" onClick={() => onOpen(id)} className={small}>
@@ -236,28 +239,34 @@ function Waiting({ id, onOpen }: { id: string; onOpen: (agentId: string) => void
   );
 }
 
-/** The question, in four lines. A longer one opens up, so that nothing is
- * approved with part of it out of sight. */
-function Prompt({ text }: { text: string }) {
+/** The question, in four lines. A longer one opens up. `onSeen` hears its
+ * text while all of it shows, and null while some is folded away or it isn't
+ * known yet: only then can it be answered. */
+function Prompt({ text, onSeen }: { text: string; onSeen: (text: string | null) => void }) {
   const box = useRef<HTMLParagraphElement>(null);
   const [all, setAll] = useState(false);
-  const [cut, setCut] = useState(false);
+  const [cut, setCut] = useState<boolean | null>(null);
   useEffect(() => {
     const el = box.current;
     if (!el || all) return;
     // Again when its size changes: the list has none while it's hidden.
-    const measure = new ResizeObserver(() => setCut(el.scrollHeight > el.clientHeight + 1));
+    const measure = new ResizeObserver(() => setCut(el.clientHeight === 0 ? null : el.scrollHeight > el.clientHeight + 1));
     measure.observe(el);
     return () => measure.disconnect();
   }, [all]);
+  const seen = all || cut === false;
+  useEffect(() => {
+    onSeen(seen ? text : null);
+    return () => onSeen(null);
+  }, [seen, text, onSeen]);
   return (
     <div className="text-[13px]">
       <p ref={box} className={`break-words whitespace-pre-line ${all ? "" : "line-clamp-4"}`}>
         {text}
       </p>
       {cut && (
-        <button type="button" onClick={() => setAll(!all)} aria-expanded={all} className="text-muted hover:text-text">
-          {all ? "Show less" : "Show all of it"}
+        <button type="button" onClick={() => setAll(!all)} aria-expanded={all} className="text-left text-accent hover:underline">
+          {all ? "Show less" : "Show all of it to answer"}
         </button>
       )}
     </div>
