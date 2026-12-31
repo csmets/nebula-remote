@@ -126,6 +126,29 @@ export function buildCards(tree: Tree, rows: Row[], labels: Labels): ProjectCard
     .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
 
+/** The card with only some of its sessions, and none of its bare branches. */
+function withRows(card: ProjectCard, rows: Row[]): ProjectCard {
+  const counts: Record<Heat, number> = { needs: 0, running: 0, done: 0, background: 0, idle: 0 };
+  for (const r of rows) counts[r.heat]++;
+  return { ...card, rows, spares: [], counts };
+}
+
+/** What an orchestrator is linked to: each of its sessions, quiet ones too,
+ * on its project's card, with the session that leads when one does; and a
+ * group's projects that have none. */
+export function linkedTo(cards: ProjectCard[], team: Team): { linked: ProjectCard[]; others: ProjectCard[] } {
+  const mine = new Set(team.workers.map((r) => r.agent.id));
+  if (team.group?.lead && team.leader) mine.add(team.leader.id);
+  const linked: ProjectCard[] = [];
+  const others: ProjectCard[] = [];
+  for (const card of cards) {
+    const rows = card.rows.filter((r) => mine.has(r.agent.id));
+    if (rows.length > 0) linked.push(withRows(card, rows));
+    else if (team.group && card.group?.id === team.id) others.push(card);
+  }
+  return { linked, others };
+}
+
 /** The card with only what's on one machine ("": this one). */
 export function onOneMachine(tree: Tree, card: ProjectCard, machine: string): ProjectCard {
   const projects = card.projects.filter((p) => (p.machine ?? "") === machine);
@@ -232,8 +255,9 @@ export interface Hit {
   kind: "agent" | "worktree" | "project" | "group";
   id: string;
   label: string;
-  /** The card it's on. */
-  card?: string;
+  /** Where it is, or what it is. */
+  sub: string;
+  agent?: Agent;
 }
 
 interface Found {
@@ -261,11 +285,11 @@ export function find(cards: ProjectCard[], teams: Team[], query: string): Found 
   for (const card of cards) {
     const names = card.projects.map((p) => p.name).join(" ");
     const whole = has(names, ...card.labels);
-    if (whole) ranked.push({ kind: "project", id: card.id, label: card.name, card: card.id, rank: 5, at: card.last });
+    if (whole) ranked.push({ kind: "project", id: card.id, label: card.name, sub: "project", rank: 5, at: card.last });
     const rows = card.rows.filter((r) => has(r.agent.name, names, branchName(r.worktree), r.team?.name, r.machine?.name));
-    for (const r of rows) ranked.push({ kind: "agent", id: r.agent.id, label: r.agent.name, card: card.id, rank: HEAT_RANK[r.heat], at: r.agent.status_changed_at });
+    for (const r of rows) ranked.push({ kind: "agent", id: r.agent.id, label: r.agent.name, sub: `${card.name} · ${branchName(r.worktree)}${r.machine ? ` on ${r.machine.name}` : ""}`, agent: r.agent, rank: HEAT_RANK[r.heat], at: r.agent.status_changed_at });
     const spares = card.spares.filter((s) => has(branchName(s.worktree), names));
-    for (const s of spares) ranked.push({ kind: "worktree", id: s.worktree.id, label: branchName(s.worktree), card: card.id, rank: 4.5, at: 0 });
+    for (const s of spares) ranked.push({ kind: "worktree", id: s.worktree.id, label: branchName(s.worktree), sub: `${card.name} · branch`, rank: 4.5, at: 0 });
     if (!whole && rows.length === 0 && spares.length === 0) continue;
     rowsFound.push(...rows);
     // A project found by its name shows as it always does.
@@ -277,8 +301,8 @@ export function find(cards: ProjectCard[], teams: Team[], query: string): Found 
     if (named) {
       ranked.push(
         t.group
-          ? { kind: "group", id: t.id, label: t.name, rank: t.leader ? Math.min(4.8, HEAT_RANK[heatOf(t.leader)] + 0.5) : 4.8, at: t.leader?.status_changed_at ?? 0 }
-          : { kind: "agent", id: t.id, label: t.name, rank: 4.8, at: t.leader?.status_changed_at ?? 0 },
+          ? { kind: "group", id: t.id, label: t.name, sub: t.group.kind === "task" ? "task orchestrator" : "group", rank: t.leader ? Math.min(4.8, HEAT_RANK[heatOf(t.leader)] + 0.5) : 4.8, at: t.leader?.status_changed_at ?? 0 }
+          : { kind: "agent", id: t.id, label: t.name, sub: "orchestrator", agent: t.leader ?? undefined, rank: 4.8, at: t.leader?.status_changed_at ?? 0 },
       );
     }
     if (named || t.workers.some((r) => found.has(r.agent.id)) || (t.leader && found.has(t.leader.id))) teamsFound.add(t.id);

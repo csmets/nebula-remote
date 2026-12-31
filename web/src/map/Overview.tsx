@@ -1,7 +1,7 @@
 import { useMemo, useRef } from "react";
 import { ago, type Tree } from "../api";
 import { BellIcon, HourglassIcon, RunBars } from "../components/ui";
-import { buildSections, isQuiet, type ProjectCard, type Team } from "./cards";
+import { buildSections, isQuiet, linkedTo, type ProjectCard, type Team } from "./cards";
 import { machineOutline } from "./colors";
 import { Links } from "./Links";
 import { busyTitle, DotsIcon, HEAT_LOOK, longRunning, MachineChip, menuOn, menuUnder, PlusIcon, type OpenMenu, type OpenOverlap, type Place, type Selection } from "./parts";
@@ -18,6 +18,8 @@ export interface Hands {
   onSelect: (sel: Selection) => void;
   /** Opens a session, or an orchestrator, in the panel. */
   onOpen: (agentId: string) => void;
+  /** Opens a task's or group's own panel. */
+  onOpenTeam: (teamId: string) => void;
   onNew: (place: Place & { task?: string }) => void;
   onMenu: OpenMenu;
   onOverlap: OpenOverlap;
@@ -32,6 +34,9 @@ export function Overview({
   hands,
   cards,
   teams,
+  team,
+  everyCard,
+  onLeaveTeam,
   searching,
   linksOn,
   onLinksOn,
@@ -44,6 +49,12 @@ export function Overview({
   /** The projects that pass the filter, or the search. */
   cards: ProjectCard[];
   teams: Team[];
+  /** The orchestrator picked: only what's linked to it shows, whatever the
+   * filter leaves off. */
+  team: Team | null;
+  /** Every project, for that. */
+  everyCard: ProjectCard[];
+  onLeaveTeam: () => void;
   /** The cards hold search results: every session in them shows. */
   searching: boolean;
   /** Every team's lines, not only the one in focus. */
@@ -61,7 +72,7 @@ export function Overview({
   const selected = selection?.kind === "agent" ? selection.id : null;
   // What's selected stays on its card, though it's quiet.
   const small = (c: ProjectCard) => !searching && isQuiet(c) && !c.rows.some((r) => r.agent.id === selected);
-  const drawn = linksOn ? teams : teams.filter((t) => t.id === focus);
+  const drawn = team ? [team] : linksOn ? teams : teams.filter((t) => t.id === focus);
   const quiet = sections.filter((s) => !s.group).flatMap((s) => s.cards.filter(small));
   const linked = teams.some((t) => t.workers.length > 0);
   return (
@@ -71,7 +82,7 @@ export function Overview({
         <section data-strip className="mb-8" aria-label="Orchestrators">
           <div className="mb-2.5 flex min-h-7 items-center gap-3">
             <h2 className={heading}>Orchestrators</h2>
-            {linked && (
+            {linked && !team && (
               <button
                 onClick={() => onLinksOn(!linksOn)}
                 aria-pressed={linksOn}
@@ -83,20 +94,23 @@ export function Overview({
           </div>
           <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,300px),1fr))] gap-2 @min-[560px]:grid-cols-[repeat(auto-fill,minmax(220px,1fr))] @min-[560px]:gap-3">
             {teams.map((t) => (
-              <TeamChip
-                key={t.id}
-                team={t}
-                selected={t.group ? selection?.kind === "group" && selection.id === t.id : selected === t.id}
-                lit={focus === t.id}
-                onOpen={() => (t.group ? onSelect({ kind: "group", id: t.id }) : onOpen(t.id))}
-                onHover={onHoverTeam}
-              />
+              // Where there's little room, the one picked is all that stays.
+              <div key={t.id} className={team && t.id !== team.id ? "hidden @min-[560px]:block" : "min-w-0"}>
+                <TeamChip
+                  team={t}
+                  selected={t.group ? team?.id === t.id || (selection?.kind === "group" && selection.id === t.id) : selected === t.id}
+                  lit={focus === t.id || team?.id === t.id}
+                  onOpen={() => (t.group ? onSelect({ kind: "group", id: t.id }) : onOpen(t.id))}
+                  onHover={onHoverTeam}
+                />
+              </div>
             ))}
           </div>
         </section>
       )}
+      {team && <Linked hands={hands} team={team} cards={everyCard} onLeave={onLeaveTeam} unfolded={unfolded} onUnfold={onUnfold} />}
       <div className="flex flex-wrap items-start gap-x-8 gap-y-7">
-        {sections.map((s) => {
+        {(team ? [] : sections).map((s) => {
           const big = s.cards.filter((c) => !small(c));
           const rest = s.group ? s.cards.filter(small) : [];
           if (big.length === 0 && rest.length === 0) return null;
@@ -115,7 +129,7 @@ export function Overview({
                 </h2>
               </div>
               {big.length > 0 && (
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,290px),1fr))] items-start gap-x-[22px] gap-y-4 @min-[1400px]:grid-cols-[repeat(auto-fill,minmax(400px,1fr))]">
+                <div className={GRID}>
                   {big.map((c) => (
                     <Card key={c.id} hands={hands} card={c} searching={searching} open={unfolded.has(c.id)} onUnfold={() => onUnfold(c.id)} />
                   ))}
@@ -126,13 +140,79 @@ export function Overview({
           );
         })}
       </div>
-      {quiet.length > 0 && (
+      {!team && quiet.length > 0 && (
         <section className="mt-7" aria-label="Quiet projects">
           <h2 className={`${heading} mb-2.5`}>Quiet projects</h2>
           <Shelf cards={quiet} hands={hands} />
         </section>
       )}
     </div>
+  );
+}
+
+const GRID = "grid grid-cols-[repeat(auto-fill,minmax(min(100%,290px),1fr))] items-start gap-x-[22px] gap-y-4 @min-[1400px]:grid-cols-[repeat(auto-fill,minmax(400px,1fr))]";
+
+/** An orchestrator's sessions, every one, on their projects' cards. */
+function Linked({
+  hands,
+  team,
+  cards,
+  onLeave,
+  unfolded,
+  onUnfold,
+}: {
+  hands: Hands;
+  team: Team;
+  cards: ProjectCard[];
+  onLeave: () => void;
+  unfolded: Set<string>;
+  onUnfold: (cardId: string) => void;
+}) {
+  const { linked, others } = linkedTo(cards, team);
+  const n = team.workers.length;
+  const open = hands.selection?.kind === "group" && hands.selection.id === team.id;
+  const busy = others.filter((c) => !isQuiet(c));
+  const quiet = others.filter(isQuiet);
+  // Filled in, as an orchestrator's line can pass behind it.
+  const button = "min-h-10 rounded-lg border border-line bg-bg px-3 text-[13px] font-medium hover:bg-surface-2 lg:min-h-8";
+  return (
+    <>
+      <section aria-label={`Linked to ${team.name}`}>
+        <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+          <h2 className={`${heading} min-w-0 truncate`}>{team.name}</h2>
+          <span className="text-sm text-muted">{n === 0 ? "No linked sessions yet" : n === 1 ? "1 linked session" : `${n} linked sessions`}</span>
+          <span className="flex gap-1.5">
+            {!open && (
+              <button onClick={() => hands.onOpenTeam(team.id)} className={button}>
+                {team.group?.lead ? "Open the task" : "Open its chat"}
+              </button>
+            )}
+            <button onClick={onLeave} className={button}>
+              Show everything
+            </button>
+          </span>
+        </div>
+        {n === 0 && <p className="mb-4 text-sm text-muted">The sessions it starts show here.</p>}
+        <div className={GRID}>
+          {linked.map((c) => (
+            <Card key={c.id} hands={hands} card={c} within={team.id} searching open={false} onUnfold={() => {}} />
+          ))}
+        </div>
+      </section>
+      {others.length > 0 && (
+        <section className="mt-7" aria-label="Its other projects">
+          <h2 className={`${heading} mb-2.5`}>{linked.length > 0 ? "Its other projects" : "Its projects"}</h2>
+          {busy.length > 0 && (
+            <div className={`${GRID} mb-3`}>
+              {busy.map((c) => (
+                <Card key={c.id} hands={hands} card={c} searching={false} open={unfolded.has(c.id)} onUnfold={() => onUnfold(c.id)} />
+              ))}
+            </div>
+          )}
+          {quiet.length > 0 && <Shelf cards={quiet} hands={hands} />}
+        </section>
+      )}
+    </>
   );
 }
 
@@ -193,7 +273,22 @@ export function Counts({ card, now }: { card: ProjectCard; now: number }) {
   );
 }
 
-function Card({ hands, card, searching, open, onUnfold }: { hands: Hands; card: ProjectCard; searching: boolean; open: boolean; onUnfold: () => void }) {
+function Card({
+  hands,
+  card,
+  within,
+  searching,
+  open,
+  onUnfold,
+}: {
+  hands: Hands;
+  card: ProjectCard;
+  /** The task or group all its sessions are part of. */
+  within?: string;
+  searching: boolean;
+  open: boolean;
+  onUnfold: () => void;
+}) {
   const { now, selection, hover, onSelect, onOpen, onNew, onMenu, onOverlap, onHover } = hands;
   const selected = selection?.kind === "agent" ? selection.id : null;
   const worktree = selection?.kind === "worktree" ? selection.id : null;
@@ -260,6 +355,7 @@ function Card({ hands, card, searching, open, onUnfold }: { hands: Hands; card: 
           <SessionRow
             key={r.agent.id}
             row={r}
+            within={within}
             now={now}
             selected={r.agent.id === selected}
             lit={r.agent.id === hover}

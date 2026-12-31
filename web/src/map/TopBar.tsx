@@ -1,10 +1,10 @@
-import type { ReactNode, RefObject } from "react";
+import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { Link, useNavigate } from "react-router";
 import { DecisionsMapLink, useDecisionCount } from "../decisions/Decisions";
-import { DotsIcon, PlusIcon } from "./parts";
+import type { Hit } from "./cards";
+import { VIEWS, type View } from "./nav";
+import { Dot, DotsIcon, GroupIcon, PlusIcon } from "./parts";
 import { Menu } from "./panel";
-
-export type View = "projects" | "tasks";
 
 /** What the map can make. */
 export interface Makes {
@@ -30,15 +30,15 @@ const link = "flex items-center rounded-lg px-2 py-1.5 text-sm whitespace-nowrap
 /** The bar across a wide screen: where you are, how it's arranged, finding
  * things, the other pages, and New. */
 export function DesktopBar({
-  project,
+  place,
   onHome,
   view,
   onView,
   search,
   makes,
 }: {
-  /** The project filling the map. */
-  project: string | null;
+  /** The project or orchestrator filling the map. */
+  place: string | null;
   onHome: () => void;
   view: View;
   onView: (view: View) => void;
@@ -49,14 +49,14 @@ export function DesktopBar({
   return (
     <header className="relative z-30 hidden h-14 shrink-0 items-center gap-3 border-b border-line bg-surface px-4 lg:flex">
       <nav aria-label="Where you are" className="flex min-w-0 items-center gap-2 text-[15px] font-semibold whitespace-nowrap xl:w-[276px] xl:shrink-0">
-        <button onClick={onHome} aria-current={project === null ? "page" : undefined} className="py-1.5 hover:underline">
+        <button onClick={onHome} aria-current={place === null ? "page" : undefined} className="py-1.5 hover:underline">
           Everything
         </button>
-        {project !== null && (
+        {place !== null && (
           <>
             <span className="font-normal text-muted">/</span>
             <span className="max-w-44 min-w-0 truncate" aria-current="page">
-              {project}
+              {place}
             </span>
           </>
         )}
@@ -101,20 +101,21 @@ export function DesktopBar({
   );
 }
 
-/** The bar on a phone: back to the inbox, to the map, to the project. It
+/** The bar on a phone: back to the inbox, to the map, to where you are on it. It
  * stays up over an open session, so each is always one tap away. */
 export function PhoneBar({
   needs,
-  project,
+  place,
   onMap,
-  onProject,
+  onPlace,
   makes,
 }: {
   /** Sessions waiting on you, on the way back to them. */
   needs: number;
-  project: string | null;
+  /** The project or orchestrator filling the map. */
+  place: string | null;
   onMap: () => void;
-  onProject: () => void;
+  onPlace: () => void;
   makes: Makes;
 }) {
   const navigate = useNavigate();
@@ -136,11 +137,11 @@ export function PhoneBar({
         <button onClick={onMap} className={`${crumb} shrink-0`}>
           Map
         </button>
-        {project !== null && (
+        {place !== null && (
           <>
             <span className="text-muted">/</span>
-            <button onClick={onProject} className={crumb}>
-              <span className="truncate">{project}</span>
+            <button onClick={onPlace} className={crumb}>
+              <span className="truncate">{place}</span>
             </button>
           </>
         )}
@@ -164,16 +165,23 @@ export function PhoneBar({
   );
 }
 
-/** By project, or by task. */
+const VIEW_HINT: Record<View, string> = {
+  canvas: "Every project where you put it (V)",
+  projects: "What's going on, project by project (V)",
+  tasks: "What's going on, task by task",
+};
+
+/** The canvas, or the lists: by project, or by task. */
 export function ViewSwitch({ view, onView }: { view: View; onView: (view: View) => void }) {
   return (
-    <div role="group" aria-label="Arrange by" className="flex shrink-0 gap-0.5 rounded-[9px] bg-surface-2 p-[3px]">
-      {(["projects", "tasks"] as const).map((v) => (
+    <div role="group" aria-label="View" className="flex shrink-0 gap-0.5 rounded-[9px] bg-surface-2 p-[3px]">
+      {VIEWS.map((v) => (
         <button
           key={v}
           onClick={() => onView(v)}
           aria-pressed={v === view}
-          className={`h-[34px] rounded-[7px] px-3 text-sm font-medium capitalize lg:h-7 lg:px-3.5 ${v === view ? "bg-surface shadow-sm" : "text-muted hover:text-text"}`}
+          title={VIEW_HINT[v]}
+          className={`h-[34px] rounded-[7px] px-2 text-sm font-medium capitalize lg:h-7 lg:px-3 ${v === view ? "bg-surface shadow-sm" : "text-muted hover:text-text"}`}
         >
           {v}
         </button>
@@ -243,3 +251,41 @@ export function SearchField({
     </label>
   );
 }
+
+/** What a search came to, under its field: for the canvas, which has no list
+ * to narrow. */
+export function HitList({ hits, at, query, onPick }: { hits: Hit[]; at: number; query: string; onPick: (hit: Hit) => void }) {
+  const list = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    list.current?.children[at]?.scrollIntoView({ block: "nearest" });
+  }, [at]);
+  return (
+    <div className="absolute top-full right-0 z-40 mt-1.5 w-[min(560px,calc(100vw-1.5rem))] overflow-hidden rounded-xl border border-line bg-surface shadow-2xl lg:right-auto lg:left-0">
+      {hits.length === 0 && (
+        <p role="status" className="px-4 py-3 text-sm text-muted">
+          Nothing with “{query}”.
+        </p>
+      )}
+      <ul ref={list} aria-label="Found" className="max-h-[50vh] overflow-y-auto py-1 empty:hidden">
+        {hits.slice(0, MOST_HITS).map((h, i) => (
+          <li key={`${h.kind}:${h.id}`}>
+            <button onClick={() => onPick(h)} aria-current={i === at || undefined} className={`flex min-h-11 w-full items-center gap-3 px-4 py-2 text-left hover:bg-surface-2 lg:min-h-0 ${i === at ? "bg-surface-2" : ""}`}>
+              {h.agent ? (
+                <Dot agent={h.agent} />
+              ) : h.kind === "group" ? (
+                <GroupIcon className="-mx-0.5 size-3.5 text-accent" />
+              ) : (
+                <span className="grid size-2.5 place-items-center text-[10px] text-muted">{h.kind === "project" ? "▣" : "⑂"}</span>
+              )}
+              <span className="min-w-0 flex-1 truncate text-sm">{h.label}</span>
+              <span className="max-w-[45%] shrink-0 truncate text-xs text-muted">{h.sub}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** More than this, and typing another letter beats scrolling. */
+export const MOST_HITS = 30;

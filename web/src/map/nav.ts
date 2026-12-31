@@ -2,27 +2,36 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useLocation, useNavigate } from "react-router";
 import type { Selection } from "./parts";
 
-/** Where you are on the map: how it's arranged, the project you're in, and
- * what's open in the panel. */
+/** The canvas you arrange yourself, or lists: by project, or by task. */
+export const VIEWS = ["canvas", "projects", "tasks"] as const;
+export type View = (typeof VIEWS)[number];
+const isView = (v: unknown): v is View => VIEWS.includes(v as View);
+
+/** Where you are on the map: how it's arranged, the orchestrator or project
+ * you're in, and what's open in the panel. */
 export interface Spot {
-  view: "projects" | "tasks";
+  view: View;
+  /** The orchestrator whose linked sessions fill the project view. */
+  team: string | null;
   /** The project filling the map, by any of its projects' ids. */
   project: string | null;
   selection: Selection;
 }
 
-const START: Spot = { view: "projects", project: null, selection: null };
+const START: Spot = { view: "projects", team: null, project: null, selection: null };
 const STORE = "map:spot";
 
 const same = (a: Spot, b: Spot) => JSON.stringify(a) === JSON.stringify(b);
-/** How far in it is: a project is one step, something open is another. */
-const depth = (s: Spot) => Number(s.project !== null) + Number(s.selection !== null);
+/** How far in it is: an orchestrator is a step, so is a project, and
+ * something open is another. */
+const depth = (s: Spot) => Number(s.team !== null) + Number(s.project !== null) + Number(s.selection !== null);
 
 function read(value: unknown): Spot | null {
   if (!value || typeof value !== "object") return null;
   const v = value as Partial<Spot>;
   return {
-    view: v.view === "tasks" ? "tasks" : "projects",
+    view: isView(v.view) ? v.view : START.view,
+    team: typeof v.team === "string" ? v.team : null,
     project: typeof v.project === "string" ? v.project : null,
     selection: v.selection && typeof v.selection === "object" && typeof v.selection.kind === "string" ? v.selection : null,
   };
@@ -32,14 +41,38 @@ function read(value: unknown): Spot | null {
  * `lg`) the map is one column, and what's open covers it. */
 export const wide = () => window.matchMedia("(min-width: 64rem)").matches;
 
+const VIEW_STORE = "map:view";
+
+/** The view last picked in this browser. Until one is, the canvas where
+ * there's room for it. */
+function lastView(): View {
+  try {
+    const view = localStorage.getItem(VIEW_STORE);
+    if (isView(view)) return view;
+  } catch {
+    // Private mode.
+  }
+  return wide() ? "canvas" : "projects";
+}
+
+export function keepView(view: View) {
+  try {
+    localStorage.setItem(VIEW_STORE, view);
+  } catch {
+    // Private mode: it lasts until the page closes.
+  }
+}
+
 /** The spot kept for this tab, for coming back from another page. A phone
  * lands on the map itself: what was open would cover it. */
 function stored(): Spot {
   try {
     const spot = read(JSON.parse(sessionStorage.getItem(STORE) ?? "null")) ?? START;
-    return wide() ? spot : { ...START, view: spot.view };
+    const view = lastView();
+    // Where you were in a list means nothing on the canvas, and the other way round.
+    return wide() ? (spot.view === view ? spot : { ...START, view, selection: spot.selection }) : { ...START, view };
   } catch {
-    return START;
+    return { ...START, view: lastView() };
   }
 }
 
@@ -89,7 +122,9 @@ export function useSpot() {
           return;
         }
       }
-      const further = depth(next) > depth(spot) && !arriving;
+      // Into a project is further in, also when it takes the place of
+      // what was open.
+      const further = (depth(next) > depth(spot) || (spot.project === null && next.project !== null)) && !arriving;
       now.current = { spot: next, trail: further ? [...trail, spot] : trail };
       navigate("/map", { replace: !further, state: now.current });
     },

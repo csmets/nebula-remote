@@ -7,30 +7,36 @@ import { OverlapPopup } from "../overlaps/Overlaps";
 import { useLive } from "../tree";
 import { Plus, type Made } from "./Actions";
 import { restoreAll } from "./Archived";
+import { Canvas, type Flight } from "./canvas/Canvas";
 import { buildCards, buildTeams, cardOf, find, onOneMachine, teamIdOf, type Hit } from "./cards";
-import { EVERYTHING, FilterRow, isFiltering, passes, readLabels, useMapFilter, type Labels } from "./Filter";
+import { FilterRow, isFiltering, passes, readLabels, useMapFilter, type Labels, type MapFilter } from "./Filter";
 import { Inspector, PANEL_DEFAULT } from "./Inspector";
 import { MapMenu, type MenuTarget } from "./MapMenu";
-import { attentionOrder, groupOfOrchestrator, heatOf } from "./model";
-import { useSpot, wide, type Spot } from "./nav";
+import { attentionOrder, groupOfOrchestrator, heatOf, type Heat } from "./model";
+import { keepView, useSpot, wide, type Spot, type View } from "./nav";
 import { Overview, type Hands } from "./Overview";
-import type { OpenMenu, OpenOverlap, Place, Selection } from "./parts";
+import { HEAT_LOOK, type OpenMenu, type OpenOverlap, type Place, type Selection } from "./parts";
 import { ProjectScreen } from "./ProjectScreen";
 import { Rail } from "./Rail";
 import { buildRows } from "./rows";
 import { TasksView } from "./TasksView";
-import { DesktopBar, PhoneBar, SearchField, ViewSwitch, type Makes, type View } from "./TopBar";
+import { DesktopBar, HitList, MOST_HITS, PhoneBar, SearchField, ViewSwitch, type Makes } from "./TopBar";
 
 const NONE: Machine[] = [];
 
-/** Every project and session at a glance, and each up close: what wants you
- * on the left, the projects or the tasks in the middle, what's open on the
- * right. On a phone, one column, with what's open over it. */
+/** Every project and session at a glance, and each up close, with what's open
+ * on the right. Either on a canvas you arrange yourself, or in lists: what
+ * wants you on the left, the projects or the tasks in the middle. On a
+ * phone, one column, with what's open over it. */
 export function MapPage() {
   const { tree, online } = useLive();
   const now = useNow(15_000);
   const [spot, go] = useSpot();
   const { view, selection } = spot;
+  const onCanvas = view === "canvas";
+  // Where the canvas goes next: set with whatever is picked.
+  const [flight, setFlight] = useState<Flight | null>(null);
+  const fly = useCallback((to: Flight["to"], how: Flight["how"] = "fly") => setFlight({ to, how, at: Date.now() }), []);
 
   // -- labels, kept on the PC so every screen has the same --
 
@@ -68,6 +74,8 @@ export function MapPage() {
   const teams = useMemo(() => (tree ? buildTeams(tree, rows) : []), [tree, rows]);
   /** The project filling the map. */
   const project = useMemo(() => (spot.project ? cardOf(cards, spot.project) : undefined), [cards, spot.project]);
+  /** The orchestrator whose sessions do. */
+  const team = useMemo(() => (view === "projects" && !spot.project && teams.find((t) => t.id === spot.team)) || null, [teams, view, spot.project, spot.team]);
 
   /** Labels a project, on every machine it's on: they're one card. */
   const setProjectLabels = useCallback(
@@ -97,7 +105,15 @@ export function MapPage() {
 
   // -- which of it shows --
 
-  const [stored, setFilter] = useMapFilter();
+  const [stored, storeFilter] = useMapFilter();
+  /** A new filter frames what it leaves on the canvas. */
+  const setFilter = useCallback(
+    (f: MapFilter) => {
+      storeFilter(f);
+      fly("everything");
+    },
+    [storeFilter, fly],
+  );
   const machines = tree?.machines ?? NONE;
   // A machine that was unlinked and a label no project has (or none yet, as
   // they load) can't be picked off, so they don't count.
@@ -138,7 +154,8 @@ export function MapPage() {
     setAt(0);
   }, []);
   const found = useMemo(() => (query.trim() ? find(cards, teams, query) : null), [cards, teams, query]);
-  const hit = found?.hits[Math.min(at, found.hits.length - 1)];
+  const hitAt = found ? Math.min(at, found.hits.length - 1, onCanvas ? MOST_HITS - 1 : Infinity) : 0;
+  const hit = found?.hits[hitAt];
   const desktopSearch = useRef<HTMLInputElement>(null);
   const phoneSearch = useRef<HTMLInputElement>(null);
 
@@ -154,12 +171,29 @@ export function MapPage() {
 
   // -- going places --
 
+  /** `panel`: opens it even where that covers the map. */
   const select = useCallback(
-    (sel: Selection) => {
+    (sel: Selection, { panel = false, how = "fly" }: { panel?: boolean; how?: Flight["how"] } = {}) => {
       if (sel?.kind === "agent" && tree) {
         // A group's orchestrator is its group's panel.
         const group = groupOfOrchestrator(tree, sel.id);
-        return go({ selection: group ? { kind: "group", id: group.id } : sel });
+        if (group) return select({ kind: "group", id: group.id }, { panel, how });
+      }
+      fly(sel, how);
+      if (onCanvas) {
+        setQuery("");
+        return go({ selection: sel });
+      }
+      if (sel?.kind === "group" && view === "projects") {
+        // The sessions linked to it fill the map, with its chat beside them.
+        // On a phone that would cover them: it's a tap away.
+        setQuery("");
+        return go({ team: sel.id, project: null, selection: panel || wide() ? sel : null });
+      }
+      if (sel?.kind === "agent") {
+        // Out of the orchestrator's sessions, for one that isn't among them.
+        const works = tree && teamIdOf(tree, rows, sel.id);
+        return go((s) => ({ selection: sel, team: s.team === works ? s.team : null }));
       }
       if (sel?.kind !== "project") return go({ selection: sel });
       setQuery("");
@@ -171,16 +205,36 @@ export function MapPage() {
       const own = (s: Selection) => (s?.kind === "agent" || s?.kind === "worktree") && card?.projects.some((p) => p.id === projectOf(s, tree));
       go((s) => ({ project: id, selection: wide() && own(s.selection) ? s.selection : null }));
     },
-    [tree, cards, go, setQuery],
+    [tree, rows, cards, view, onCanvas, go, fly, setQuery],
   );
   const openAgent = useCallback((id: string) => select({ kind: "agent", id }), [select]);
+  const openTeam = useCallback((id: string) => select({ kind: "group", id }, { panel: true }), [select]);
+  /** Something clicked on the canvas: it's in view already, or nearly. */
+  const pick = useCallback((sel: Selection) => select(sel, { how: "reveal" }), [select]);
+  const onFind = useCallback((sel: Selection) => select(sel), [select]);
   const close = useCallback(() => go({ selection: null }), [go]);
   const goHome = useCallback(() => {
     setQuery("");
     // On a phone what's open covers the map: going to it closes that.
-    go((s) => ({ project: null, selection: wide() ? s.selection : null }));
-  }, [go, setQuery]);
-  const setView = useCallback((v: View) => go({ view: v, project: null }), [go]);
+    // An orchestrator's own panel goes with its sessions.
+    go((s) => ({ team: null, project: null, selection: wide() && !(s.selection?.kind === "group" && s.selection.id === s.team) ? s.selection : null }));
+    // On the canvas that's all of it, but for what a phone was showing over it.
+    if (wide() || !selection) fly("everything");
+  }, [selection, go, fly, setQuery]);
+  const lastList = useRef<View>("projects");
+  if (!onCanvas) lastList.current = view;
+  /** The same things another way: what you were on, you're on there too. */
+  const setView = useCallback(
+    (v: View) => {
+      keepView(v);
+      setQuery("");
+      const on: Selection = selection ?? (v !== "canvas" ? null : spot.project ? { kind: "project", id: spot.project } : spot.team ? { kind: "group", id: spot.team } : null);
+      if (v === "canvas" && on && wide()) fly(on);
+      else setFlight(null);
+      go({ view: v, project: null, team: v === "projects" && on?.kind === "group" ? on.id : null, selection: wide() ? on : selection });
+    },
+    [selection, spot, go, fly, setQuery],
+  );
 
   const openHit = useCallback(
     (h: Hit | undefined) => {
@@ -199,7 +253,7 @@ export function MapPage() {
     const all: { id: string }[] = { agent: tree.agents, worktree: tree.worktrees, group: tree.groups, project: tree.projects }[made.kind];
     if (all.some((x) => x.id === made.id)) {
       setMade(null);
-      select({ kind: made.kind, id: made.id });
+      select({ kind: made.kind, id: made.id }, { panel: true });
       if (made.note) toast(made.note, true);
       return;
     }
@@ -263,21 +317,28 @@ export function MapPage() {
   useEffect(() => {
     if (!arriving || !tree?.agents.some((a) => a.id === arriving)) return;
     const group = groupOfOrchestrator(tree, arriving);
-    go({ selection: group ? { kind: "group", id: group.id } : { kind: "agent", id: arriving } }, true);
-  }, [arriving, tree, go]);
+    const sel: Selection = group ? { kind: "group", id: group.id } : { kind: "agent", id: arriving };
+    fly(sel);
+    go((s) => ({ selection: sel, team: group && s.view === "projects" ? group.id : null, project: group ? null : s.project }), true);
+  }, [arriving, tree, go, fly]);
 
-  /** `.` and `,`: the next session that wants you, as the left list has them. */
+  /** `.` and `,`: the next session that wants you, or that's in one state,
+   * as the left list has them. */
   const jump = useCallback(
-    (step: 1 | -1) => {
+    (step: 1 | -1, heat?: Heat) => {
       if (!tree) return;
-      const list = attentionOrder(tree);
-      if (list.length === 0) return toast("Nothing needs you right now");
+      const list = attentionOrder(tree).filter((a) => !heat || heatOf(a) === heat);
+      if (list.length === 0) return toast(heat ? `Nothing ${HEAT_LOOK[heat].label}` : "Nothing needs you right now");
       const current = selection?.kind === "agent" ? selection.id : selection?.kind === "group" ? tree.groups.find((g) => g.id === selection.id)?.orchestrator : null;
       const from = current ? list.findIndex((a) => a.id === current) : -1;
       openAgent(list[from === -1 ? (step === 1 ? 0 : list.length - 1) : (from + step + list.length) % list.length].id);
     },
     [tree, selection, openAgent, toast],
   );
+
+  const onJump = useCallback((heat: Heat) => jump(1, heat), [jump]);
+  const clearQuery = useCallback(() => setQuery(""), [setQuery]);
+  const onError = useCallback((text: string) => toast(text, true), [toast]);
 
   const onKey = (e: KeyboardEvent) => {
     if ((e.target as HTMLElement).closest("input, textarea, select, [contenteditable=true]")) return;
@@ -302,13 +363,22 @@ export function MapPage() {
         jump(-1);
         break;
       case "h":
-        setFilter({ ...filter, hideQuiet: !filter.hideQuiet });
-        toast(filter.hideQuiet ? "Showing quiet projects" : "Hiding quiet projects");
+        if (onCanvas) {
+          setFilter({ ...filter, hideEmpty: !filter.hideEmpty });
+          toast(filter.hideEmpty ? "Showing empty projects" : "Hiding projects with no sessions");
+        } else {
+          setFilter({ ...filter, hideQuiet: !filter.hideQuiet });
+          toast(filter.hideQuiet ? "Showing quiet projects" : "Hiding quiet projects");
+        }
+        break;
+      case "v":
+        setView(onCanvas ? lastList.current : "canvas");
         break;
       case "Escape":
         if (query) setQuery("");
         else if (selection) close();
-        else if (spot.project) goHome();
+        else if (spot.project) go({ project: null });
+        else if (spot.team) go({ team: null });
         break;
     }
   };
@@ -348,7 +418,7 @@ export function MapPage() {
   const main = useRef<HTMLElement>(null);
   // Each screen keeps its place, so coming back out of a project finds the
   // map where it was.
-  const screen = found ? "search" : (spot.project ?? view);
+  const screen = found ? "search" : (spot.project ?? team?.id ?? view);
   const places = useRef(new Map<string, number>());
   useLayoutEffect(() => {
     if (main.current) main.current.scrollTop = found ? 0 : (places.current.get(screen) ?? 0);
@@ -361,6 +431,11 @@ export function MapPage() {
   }, [lit]);
 
   const [panelWidth, setPanelWidth] = useStoredWidth("map:panel-width", PANEL_DEFAULT);
+  const onResize = (width: number, done: boolean) => {
+    setPanelWidth(width, done);
+    // A wider panel leaves the canvas less: what's open may be off it now.
+    if (done) fly(selection, "reveal");
+  };
 
   // -- drawing --
 
@@ -371,14 +446,19 @@ export function MapPage() {
     onNewGroup: () => go({ selection: { kind: "new-group", projects: project ? [project.project.id] : undefined } }),
   };
   const search = (input: typeof desktopSearch) => (
-    <SearchField
-      input={input}
-      query={query}
-      onQuery={setQuery}
-      onStep={(by) => found && setAt((i) => Math.max(0, Math.min(found.hits.length - 1, i + by)))}
-      onEnter={() => openHit(hit)}
-    />
+    <div className="relative">
+      <SearchField
+        input={input}
+        query={query}
+        onQuery={setQuery}
+        onStep={(by) => found && setAt(Math.max(0, Math.min(found.hits.length - 1, hitAt + by)))}
+        onEnter={() => openHit(hit)}
+      />
+      {onCanvas && found && <HitList hits={found.hits} at={hitAt} query={query.trim()} onPick={openHit} />}
+    </div>
   );
+  /** The project or orchestrator filling the map. */
+  const place = spot.project ? (project?.name ?? "") : (team?.name ?? null);
   const needs = useMemo(() => tree?.agents.filter((a) => heatOf(a) === "needs").length ?? 0, [tree]);
   const active = useMemo(() => cards.filter((c) => c.id === project?.id || c.rows.some((r) => r.heat !== "idle")), [cards, project]);
 
@@ -387,21 +467,42 @@ export function MapPage() {
   let body: ReactNode = null;
   if (!tree) body = <p className="py-16 text-center text-sm text-muted">Loading the map…</p>;
   else {
-    const hands: Hands = { tree, now, selection, hover, onSelect: select, onOpen: openAgent, onNew: newSession, onMenu, onOverlap, onHover: setPointed };
-    const overview = (what: Pick<Parameters<typeof Overview>[0], "cards" | "teams" | "searching">) => (
-      <Overview hands={hands} {...what} linksOn={linksOn} onLinksOn={setLinksOn} focus={focus} onHoverTeam={setPointedTeam} unfolded={unfolded} onUnfold={onUnfold} />
+    const hands: Hands = { tree, now, selection, hover, onSelect: onFind, onOpen: openAgent, onOpenTeam: openTeam, onNew: newSession, onMenu, onOverlap, onHover: setPointed };
+    const overview = (what: Pick<Parameters<typeof Overview>[0], "cards" | "teams" | "team" | "searching">) => (
+      <Overview hands={hands} {...what} everyCard={cards} onLeaveTeam={goHome} linksOn={linksOn} onLinksOn={setLinksOn} focus={focus} onHoverTeam={setPointedTeam} unfolded={unfolded} onUnfold={onUnfold} />
     );
     const tasks = (some: typeof rows, narrowed: boolean) => (
-      <TasksView tree={tree} rows={some} all={rows} filtering={narrowed} now={now} selection={selection} onSelect={select} onNew={newSession} onMenu={onMenu} onHover={setPointed} />
+      <TasksView tree={tree} rows={some} all={rows} filtering={narrowed} now={now} selection={selection} onSelect={onFind} onNew={newSession} onMenu={onMenu} onHover={setPointed} />
     );
-    if (found) {
+    if (onCanvas && (cards.length > 0 || teams.length > 0)) {
+      body = (
+        <Canvas
+          tree={tree}
+          now={now}
+          selection={selection}
+          flight={flight}
+          labels={cardLabels}
+          knownLabels={knownLabels}
+          filter={filter}
+          onFilter={setFilter}
+          onPick={pick}
+          onSelect={onFind}
+          onNew={newSession}
+          onMenu={onMenu}
+          onOverlap={onOverlap}
+          onJump={onJump}
+          onTouch={clearQuery}
+          onError={onError}
+        />
+      );
+    } else if (found) {
       body = (
         <>
           <FoundLine hits={found.hits} hit={hit} query={query.trim()} onOpen={() => openHit(hit)} />
           {found.hits.length > 0 &&
             (view === "tasks" && !spot.project && found.rows.some((r) => r.team || r.heat !== "idle")
               ? tasks(found.rows, true)
-              : overview({ cards: found.cards, teams: teams.filter((t) => found.teams.has(t.id)), searching: true }))}
+              : overview({ cards: found.cards, teams: teams.filter((t) => found.teams.has(t.id)), team: null, searching: true }))}
         </>
       );
     } else if (spot.project) {
@@ -424,12 +525,12 @@ export function MapPage() {
       body = (
         <>
           <FilterRow filter={filter} onChange={setFilter} known={knownLabels} machines={machines} total={cards.length} shown={shown.length} hiddenNeeds={hiddenNeeds} />
-          {filtering && shown.length === 0 ? (
-            <Empty text={`The filter hides all ${cards.length === 1 ? "the project" : `${cards.length} projects`}.`} action="Show every project" onAction={() => setFilter(EVERYTHING)} />
+          {filtering && shown.length === 0 && !team ? (
+            <Empty text={`The filter hides all ${cards.length === 1 ? "the project" : `${cards.length} projects`}.`} action="Show every project" onAction={() => setFilter({ ...filter, labels: [], machine: null, hideQuiet: false })} />
           ) : view === "tasks" ? (
             tasks(shownRows, filter.labels.length > 0 || filter.machine !== null)
           ) : (
-            overview({ cards: shown, teams: shownTeams, searching: false })
+            overview({ cards: shown, teams: team && !shownTeams.includes(team) ? [...shownTeams, team] : shownTeams, team, searching: false })
           )}
         </>
       );
@@ -440,21 +541,23 @@ export function MapPage() {
     <div className="fixed inset-0 flex flex-col overflow-hidden bg-bg pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
       <PhoneBar
         needs={needs}
-        project={spot.project ? (project?.name ?? "") : null}
+        place={place}
         onMap={goHome}
-        onProject={() => {
+        onPlace={() => {
           setQuery("");
           close();
         }}
         makes={makes}
       />
-      <DesktopBar project={spot.project ? (project?.name ?? "") : null} onHome={goHome} view={view} onView={setView} search={search(desktopSearch)} makes={makes} />
+      <DesktopBar place={place} onHome={goHome} view={view} onView={setView} search={search(desktopSearch)} makes={makes} />
       <div className="relative flex min-h-0 flex-1">
-        <aside aria-label="Sessions that want you" className="hidden w-76 shrink-0 border-r border-line bg-surface lg:block">
-          {tree && <Rail tree={tree} rows={rows} now={now} selected={openId(selection, tree)} onOpen={openAgent} onMenu={onMenu} onHover={setPointed} />}
-        </aside>
+        {!onCanvas && (
+          <aside aria-label="Sessions that want you" className="hidden w-76 shrink-0 border-r border-line bg-surface lg:block">
+            {tree && <Rail tree={tree} rows={rows} now={now} selected={openId(selection, tree)} onOpen={openAgent} onMenu={onMenu} onHover={setPointed} />}
+          </aside>
+        )}
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex shrink-0 items-center gap-2 border-b border-line bg-surface px-3 py-2 lg:hidden">
+          <div className="relative z-20 flex shrink-0 items-center gap-2 border-b border-line bg-surface px-3 py-2 lg:hidden">
             <ViewSwitch view={view} onView={setView} />
             <div className="min-w-0 flex-1">{search(phoneSearch)}</div>
           </div>
@@ -466,7 +569,7 @@ export function MapPage() {
           <main
             ref={main}
             onScroll={(e) => !found && places.current.set(screen, e.currentTarget.scrollTop)}
-            className="@container min-h-0 flex-1 overflow-y-auto pt-3 pr-3.5 pb-8 pl-[22px] lg:px-6 lg:pt-5"
+            className={onCanvas ? "relative min-h-0 flex-1" : "@container min-h-0 flex-1 overflow-y-auto pt-3 pr-3.5 pb-8 pl-[22px] lg:px-6 lg:pt-5"}
           >
             {body}
           </main>
@@ -480,8 +583,8 @@ export function MapPage() {
             labels={cardLabels}
             knownLabels={labelNames}
             onLabels={setProjectLabels}
-            onResize={setPanelWidth}
-            onSelect={select}
+            onResize={onResize}
+            onSelect={onFind}
             onCreated={onCreated}
             onClose={close}
           />
@@ -495,7 +598,7 @@ export function MapPage() {
           worktreeId={overlap.worktreeId}
           x={overlap.x}
           y={overlap.y}
-          onSelect={select}
+          onSelect={onFind}
           onClose={closeOverlap}
         />
       )}
@@ -504,7 +607,7 @@ export function MapPage() {
           key={`${menu.kind}:${menu.id}:${menu.x}:${menu.y}`}
           tree={tree}
           target={menu}
-          onSelect={select}
+          onSelect={onFind}
           onNew={newSession}
           onArchived={onArchived}
           onError={(text) => toast(text, true)}

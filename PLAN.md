@@ -281,9 +281,17 @@ sessions in an isolated nebula daemon on a shared clone of it.
 - **Quiet while coordinating.** An orchestrator turn that answered a
   `[group]` note doesn't push "Done" while any worker is still running or
   waiting, or more news is queued; the one after they've all stopped does.
-- **The map** puts a group's projects under one heading, and its
+- **The map's list** puts a group's projects under one heading, and its
   orchestrator in the row at the top (name, state, a dot per worker). The
-  orchestrator's folder project has no card of its own.
+  orchestrator's folder project has no card or region of its own.
+- **The canvas** draws a group as a dashed frame around its projects, with a
+  header that selects and drags the whole group. A new group's projects are
+  laid side by side under everything else, once; one that joins later goes to
+  the right of them. Which projects each group was laid out with is kept in
+  `map.json` beside the positions. When a member grows (its first worker's
+  worktree adds a column) the members it now overlaps step right, or down if
+  they sat below it (`spreadGroup`); that runs on size changes only, so it
+  never fights a drag.
 - **The orchestrator runs this server's binary.** Its shell's PATH comes
   from the user's profile, so the `nebula-remote` it finds first can be an
   older install than the build serving (a branch build in testing). So
@@ -318,7 +326,11 @@ sessions in an isolated nebula daemon on a shared clone of it.
   session counts: once it's archived the task has no leader, and starting
   an orchestrator clears `lead`. TASK.md holds both texts: the parts between
   `<!-- orchestrator -->` and `<!-- leader -->` marks go to one of them.
-- **Lines are measured, not worked out.** `web/src/map/Links.tsx` finds the
+- **Lines are measured in the list, worked out on the canvas.** The canvas
+  (`canvas/links.ts`) gets each row's place from the layout's own sizes
+  (`CARD_HEAD`, `ROW_H`), so lines follow a dragged project and nothing reads
+  the DOM; rows that change height or order must change there too. For the
+  list, `web/src/map/Links.tsx` finds the
   orchestrators and rows by their `data-` attributes and measures them again
   when the page's size changes, so a card can be any height. They run in the
   gaps between cards, and are drawn only for what's pointed at or open
@@ -339,17 +351,26 @@ sessions in an isolated nebula daemon on a shared clone of it.
 
 ## Map findings
 
-- **Nothing is placed by hand.** The map was a canvas to pan, zoom and drag
-  projects around on. With enough projects, finding one meant remembering
-  where it was put. It's now a page: projects by name, busy ones as cards,
-  quiet ones as buttons, so nothing needs arranging. The positions in
-  `map.json` aren't read any more, and are left there.
+- **Two maps, one shell.** The map was a canvas to pan, zoom and drag
+  projects around on, then a list alone: projects by name, busy ones as
+  cards, quiet ones as buttons, nothing to arrange. The list hid too much for
+  someone who knows where they put things, so the canvas came back
+  (`web/src/map/canvas/`) and the two are views of one page: the same bar,
+  panel, menus, search and keys, and what's open stays open across a switch.
+- **Folding hides the workers.** Most sessions are quiet at any moment, and
+  the list folds those away, so an orchestrator with nobody at work seemed to
+  have no sessions. Picking one now shows all it has (`linkedTo`), past the
+  filter. Test the list with nearly everything idle.
+- **Places are read before they're written.** A save sends every position, so
+  `usePlaces` makes none until they've been read, and tries again when that
+  fails. None are made while nebula is away either: groups come without their
+  projects then, and would be laid out anew when they return.
 - **One card per repo.** Projects of the same GitHub repo on this machine and
   linked ones share a card (`cards.ts`), and a label goes on all of them. Two
   clones on one machine stay apart.
 - **Where you are is in the browser's history** (`nav.ts`): the view, the
-  project and what's selected. So Back closes a session, then a project, then
-  the map, which is how a phone gets around.
+  orchestrator, the project and what's selected. So Back closes a session,
+  then a project, then an orchestrator's sessions, then the map, which is how a phone gets around.
 - **Labels can't be edited until they've been read.** A save sends all of
   them, so one made after a failed read would drop the rest.
 

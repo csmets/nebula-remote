@@ -154,6 +154,24 @@ body {
   text-align: left;
 }
 
+/* The canvas: a region with a session waiting on you breathes. */
+@keyframes map-breathe {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+.map-breathe {
+  animation: map-breathe 2.2s ease-in-out infinite;
+}
+/* A region with a session at work breathes too, slower and softer. */
+.map-breathe-slow {
+  animation: map-breathe 3.6s ease-in-out infinite;
+}
+
 /* A session at work. Every one runs on transform or opacity alone, so the
  * map can have many going at once. */
 @keyframes work-spin {
@@ -208,6 +226,30 @@ body {
   pointer-events: none;
 }
 
+/* Zoomed out, its whole card shimmers. The card must already be positioned:
+ * the canvas's are absolute. */
+@keyframes work-shimmer {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+.work-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 25%,
+    color-mix(in srgb, var(--work, var(--amber)) 35%, transparent) 50%,
+    transparent 75%
+  );
+  animation: work-shimmer 2.4s ease-in-out infinite;
+  pointer-events: none;
+}
+
 /* A worktree's RUN TERMINAL at work: green bars bounce, a different look
  * from a session's amber ring, so an app running and an agent working
  * never read as the same thing. The component sizes the box; this only
@@ -236,18 +278,43 @@ body {
   animation-delay: -0.6s;
 }
 
+/* A line from a task's leader to a worker, as thick at any zoom. */
+.map-link {
+  stroke-width: calc(2.5px / var(--k));
+}
+/* The worker is mid-turn: dashes run towards it. */
+.map-link-flow {
+  stroke-dasharray: calc(10px / var(--k)) calc(7px / var(--k));
+  animation: map-link-flow 0.9s linear infinite;
+}
+@keyframes map-link-flow {
+  from {
+    stroke-dashoffset: calc(17px / var(--k));
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .map-link-flow {
+    animation: none;
+  }
   .run-bars > span {
     animation: none;
   }
   .run-bars > span:nth-child(2) {
     transform: scaleY(0.65);
   }
+  .map-breathe,
+  .map-breathe-slow,
   .work-spin::before,
-  .work-sweep::after {
+  .work-sweep::after,
+  .work-shimmer::after {
     animation: none;
   }
-  .work-sweep::after {
+  .work-sweep::after,
+  .work-shimmer::after {
     display: none;
   }
 }

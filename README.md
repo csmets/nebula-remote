@@ -92,32 +92,55 @@ more away, one notification sums up what happened meanwhile ("6 finished,
 
 The map is every project and session on one page, for the PC's big screen.
 (The inbox is for the phone, but the map works there too: **Inbox** at the
-top left goes back.)
+top left goes back.) It has three views, at the top: **Canvas**, **Projects**
+and **Tasks**. **V** switches between the canvas and the list you last had.
+The browser remembers the one you pick; until then it's the canvas on a
+computer and the list on a phone.
+
+### The canvas
+
+Every project is a region that stays where you put it: drag its name to move
+it, a group's header to move the whole group. Drag the canvas to look around
+and use the wheel to zoom; **F** shows everything. The places are kept on the
+PC, so every screen has the same ones.
+
+Up close a region lists its worktrees and their sessions; from afar, its name
+and what's going on there. Click an orchestrator, in the task bar at the top
+or on the canvas, and it moves to have all its sessions in view, each marked,
+with a line to each. The counts beside **Filter** go to the next session that
+needs you, works or is done.
+
+### The lists
 
 - **On the left**, what wants you: sessions waiting on an answer, then the
   ones that finished, then the ones at work. Answer a question right there
-  (a long one has to be opened in full first), or click a session to open it. **.** and **,** step through the ones that
-  want you.
+  (a long one has to be opened in full first), or click a session to open it.
 - **Orchestrators** are a row at the top: what each is doing, and a dot for
-  every worker it has, by machine.
+  every worker it has, by machine. Click one for every session linked to it,
+  quiet or not, on their projects' cards, with its chat beside them (on a
+  phone, **Open its chat**). **Show everything** goes back.
 - **Projects** are cards, by name, with a group's projects together. A card
   lists the sessions with something going on; the quiet ones fold into one
   line. A project with nothing going on is a small button under **Quiet
   projects**. The same repo on two machines is one card, with the machine on
   each session.
-- **Tasks**, beside **Projects** at the top, is the same work by task: each
-  one's workers in columns by project, and how many have finished.
+  Click its name and it fills the page: each session with what it said and
+  changed, the quiet ones, and its branches, notes, rules, issues and reviews.
+- **Tasks** is the same work by task: each one's workers in columns by
+  project, and how many have finished.
 
-Click a session and it opens on the right, beside the map. Click a project's
-name and it fills the page: each session with what it said and changed, the
-quiet ones, and its branches, notes, rules, issues and reviews. **Esc** or
-the browser's Back closes one thing at a time.
+### In every view
+
+Click a session and it opens on the right, beside the map. **Esc** or the
+browser's Back closes one thing at a time. **.** and **,** step through the
+sessions that want you.
 
 **/** finds a session, a branch, a task or a project, whatever is filtered:
-the map narrows as you type, the arrows pick one, and Enter opens it. Filter
-by **label** (add them on a project's page) or by machine, and hide the
-quiet projects with **H**. If the filter hides a session that needs you, the
-map says so. **N** starts a session, **T** opens a terminal.
+the arrows pick one, and Enter opens it. Filter by **label** (add them in a
+project's panel or on its page) or by machine. **H** hides the quiet projects
+in the lists, and the ones with no sessions at all on the canvas. If the
+filter hides a session that needs you, the map says so. **N** starts a
+session, **T** opens a terminal.
 
 ## Tidying up on the map
 
@@ -394,7 +417,7 @@ runs `nebula-remote task new` and hands the task over.
 
 Each one gets a color of its own. Every worker it starts gets a worktree in
 that color, so the map shows which worktrees belong to which task. Running
-tasks are listed under **Orchestrators** on the map: tap one for its
+tasks are listed at the top of the map: click one for its sessions, its
 chat, its workers, and the projects it keeps to. Like a group's
 orchestrator, it plans the work, shows you the plan, starts its workers,
 hears when each finishes or needs you, and reports when it's all done.
@@ -448,11 +471,21 @@ start an orchestrator to take over.
 
 ### Lines on the map
 
-Point at an orchestrator, or at one of its workers, and lines run from it to
-each worker, in the task's color, across projects and machines. A dashed
-line is work sent to another machine. They stay while the task or one of its
-sessions is open, and **Show all links** keeps every task's on. A worker's
-panel lists who it works with, by machine: click one to go to it.
+Lines run from an orchestrator to each of its workers, in the task's color,
+across projects and machines.
+
+On the canvas they're always there, and move while the worker is working.
+Select a session, a branch, a project or a task, and the ones it's part of
+stand out while the rest fade. A task orchestrator has no card there, so its
+lines start at a sign with the task's name, under its first worker's project:
+click it for the task.
+
+In the project list, point at an orchestrator or one of its workers for its
+lines. They stay while the task or one of its sessions is open, and **Show
+all links** keeps every task's on. A dashed line is work sent to another
+machine.
+
+A worker's panel lists who it works with, by machine: click one to go to it.
 
 ### One task on several machines
 
@@ -634,7 +667,7 @@ machine's own ids or routes.
 Data lives in `~/.local/share/nebula-remote/` (TLS cert, VAPID key, paired
 device token hashes, linked machines and their tokens, which of their
 notifications were sent on, the projects open to their orchestrators and the
-workers they started, push subscriptions, notification settings, the map's
-labels, groups and their orchestrators' folders, projects' rules and each
+workers they started, push subscriptions, notification settings, where
+projects sit on the map and their labels, groups and their orchestrators' folders, projects' rules and each
 session's rules report). The local CA is mkcert's, in
 `~/.local/share/mkcert/`. Its private key never leaves the PC.

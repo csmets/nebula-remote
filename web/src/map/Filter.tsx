@@ -1,6 +1,8 @@
 import { useCallback, useState } from "react";
 import type { Machine } from "../api";
+import { Switch } from "../components/form";
 import { isQuiet, type ProjectCard } from "./cards";
+import { Popover } from "./panel";
 
 /** Labels by project id: set from a project's panel and kept on the PC, so
  * every screen has the same ones. */
@@ -13,13 +15,17 @@ export interface MapFilter {
   labels: string[];
   /** Only what's on this linked machine ("" is this one); null: on any. */
   machine: string | null;
-  /** Leave off the projects where nothing is going on. */
+  /** Leave off the projects where nothing is going on: the lists' own. */
   hideQuiet: boolean;
+  /** Leave off the projects with no sessions and no side worktrees: the
+   * canvas's own, where the quiet ones keep their place. */
+  hideEmpty: boolean;
 }
 
 const STORE = "map:filter";
-export const EVERYTHING: MapFilter = { labels: [], machine: null, hideQuiet: false };
+const EVERYTHING: MapFilter = { labels: [], machine: null, hideQuiet: false, hideEmpty: false };
 
+/** Whether the lists leave anything off. */
 export const isFiltering = (f: MapFilter) => f.hideQuiet || f.labels.length > 0 || f.machine !== null;
 
 export function passes(card: ProjectCard, f: MapFilter) {
@@ -32,7 +38,7 @@ export function useMapFilter() {
   const [filter, setState] = useState<MapFilter>(() => {
     try {
       const f = JSON.parse(localStorage.getItem(STORE) ?? "null");
-      return { labels: strings(f?.labels), machine: typeof f?.machine === "string" ? f.machine : null, hideQuiet: f?.hideQuiet === true };
+      return { labels: strings(f?.labels), machine: typeof f?.machine === "string" ? f.machine : null, hideQuiet: f?.hideQuiet === true, hideEmpty: f?.hideEmpty === true };
     } catch {
       return EVERYTHING;
     }
@@ -70,63 +76,81 @@ const pill = (on: boolean) =>
     on ? "border-accent bg-accent/15 text-accent" : "border-line hover:bg-surface-2"
   }`;
 
-/** The filters over the map: labels, machines, and the quiet projects. On a
- * phone they're one row to swipe. */
-export function FilterRow({
-  filter,
-  onChange,
-  known,
-  machines,
-  total,
-  shown,
-  hiddenNeeds,
-}: {
+/** What both filters pick from: labels, then machines. */
+interface Picks {
   filter: MapFilter;
   onChange: (f: MapFilter) => void;
   /** Every label in use, with how many projects have it. */
   known: [string, number][];
   /** The machines linked to this one. */
   machines: Machine[];
+}
+
+/** The labels to pick: one stays listed after its last project drops it, so
+ * it can be unpicked. */
+const listed = ({ filter, known }: Picks): [string, number][] => [
+  ...known,
+  ...filter.labels.filter((l) => !known.some(([k]) => k === l)).map((l): [string, number] => [l, 0]),
+];
+
+function LabelPills(picks: Picks) {
+  const { filter, onChange } = picks;
+  const toggle = (label: string) =>
+    onChange({ ...filter, labels: filter.labels.includes(label) ? filter.labels.filter((l) => l !== label) : [...filter.labels, label] });
+  return listed(picks).map(([label, count]) => (
+    <button key={label} onClick={() => toggle(label)} aria-pressed={filter.labels.includes(label)} className={pill(filter.labels.includes(label))}>
+      {label}
+      <span className="font-normal text-muted">{count}</span>
+    </button>
+  ));
+}
+
+function MachinePills({ filter, onChange, machines }: Picks) {
+  return [{ id: "", name: "This one", online: true }, ...machines].map((m) => (
+    <button
+      key={m.id}
+      onClick={() => onChange({ ...filter, machine: filter.machine === m.id ? null : m.id })}
+      aria-pressed={filter.machine === m.id}
+      title={m.online ? undefined : `${m.name} can't be reached`}
+      className={pill(filter.machine === m.id)}
+    >
+      {m.name}
+      {!m.online && <span className="font-normal text-amber">offline</span>}
+    </button>
+  ));
+}
+
+const needing = (n: number) => (n === 1 ? "1 hidden session needs you" : `${n} hidden sessions need you`);
+
+/** The filters over the lists: labels, machines, and the quiet projects. On
+ * a phone they're one row to swipe. */
+export function FilterRow({
+  total,
+  shown,
+  hiddenNeeds,
+  ...picks
+}: Picks & {
   /** How many projects there are, and how many the filter leaves. */
   total: number;
   shown: number;
   /** Sessions waiting on you in the projects it leaves off. */
   hiddenNeeds: number;
 }) {
-  const toggle = (label: string) =>
-    onChange({ ...filter, labels: filter.labels.includes(label) ? filter.labels.filter((l) => l !== label) : [...filter.labels, label] });
-  // A picked label stays listed after its last project drops it, so it can be unpicked.
-  const listed: [string, number][] = [...known, ...filter.labels.filter((l) => !known.some(([k]) => k === l)).map((l): [string, number] => [l, 0])];
+  const { filter, onChange, machines } = picks;
   const caption = "hidden shrink-0 text-[13px] text-muted lg:inline";
   return (
     <div role="group" aria-label="Filter projects" className="mb-4 flex flex-wrap items-center gap-x-5 gap-y-2 lg:mb-5">
       <div className="-mx-4 flex min-w-0 basis-[calc(100%+2rem)] items-center gap-1.5 overflow-x-auto px-4 [scrollbar-width:none] lg:mx-0 lg:basis-auto lg:flex-wrap lg:gap-x-5 lg:gap-y-2 lg:overflow-visible lg:px-0">
-        {listed.length > 0 && (
+        {listed(picks).length > 0 && (
           <div role="group" aria-label="Label" className="flex items-center gap-1.5 lg:flex-wrap">
             <span className={caption}>Label</span>
-            {listed.map(([label, count]) => (
-              <button key={label} onClick={() => toggle(label)} aria-pressed={filter.labels.includes(label)} className={pill(filter.labels.includes(label))}>
-                {label}
-                <span className="font-normal text-muted">{count}</span>
-              </button>
-            ))}
+            <LabelPills {...picks} />
           </div>
         )}
         {machines.length > 0 && (
           <div role="group" aria-label="Machine" className="flex items-center gap-1.5 lg:flex-wrap">
             <span className={caption}>Machine</span>
-            {[{ id: "", name: "This one", online: true }, ...machines].map((m) => (
-              <button
-                key={m.id}
-                onClick={() => onChange({ ...filter, machine: filter.machine === m.id ? null : m.id })}
-                aria-pressed={filter.machine === m.id}
-                title={m.online ? undefined : `${m.name} can't be reached`}
-                className={pill(filter.machine === m.id)}
-              >
-                {m.name}
-                {!m.online && <span className="font-normal text-amber">offline</span>}
-              </button>
-            ))}
+            <MachinePills {...picks} />
           </div>
         )}
         <button onClick={() => onChange({ ...filter, hideQuiet: !filter.hideQuiet })} aria-pressed={filter.hideQuiet} className={pill(filter.hideQuiet)}>
@@ -139,13 +163,87 @@ export function FilterRow({
           <span>
             {shown} of {total} projects
           </span>
-          {hiddenNeeds > 0 && <span className="font-medium text-red">{hiddenNeeds === 1 ? "1 hidden session needs you" : `${hiddenNeeds} hidden sessions need you`}</span>}
-          <button onClick={() => onChange(EVERYTHING)} className="min-h-10 font-medium text-accent hover:underline lg:min-h-0">
+          {hiddenNeeds > 0 && <span className="font-medium text-red">{needing(hiddenNeeds)}</span>}
+          <button onClick={() => onChange({ ...filter, labels: [], machine: null, hideQuiet: false })} className="min-h-10 font-medium text-accent hover:underline lg:min-h-0">
             Show every project
           </button>
         </div>
       )}
     </div>
+  );
+}
+
+/** The canvas's filter, folded into a button: the canvas has the room. */
+export function FilterButton({
+  empty,
+  hidden,
+  hiddenNeeds,
+  ...picks
+}: Picks & {
+  /** How many projects have no sessions and no side worktrees. */
+  empty: number;
+  /** How many projects the filter leaves off. */
+  hidden: number;
+  /** Sessions waiting on you in those. */
+  hiddenNeeds: number;
+}) {
+  const { filter, onChange, machines } = picks;
+  const on = filter.hideEmpty || filter.labels.length > 0 || filter.machine !== null;
+  const caption = "mb-2 text-xs font-semibold tracking-wide text-muted uppercase";
+  return (
+    <Popover
+      label="Filter the canvas"
+      align="left"
+      width="w-[min(20rem,calc(100vw-2rem))]"
+      buttonClass={`flex min-h-9 items-center gap-1.5 rounded-lg px-2 text-sm hover:bg-surface-2 lg:min-h-7 ${on ? "font-medium text-accent" : "text-muted"}`}
+      button={
+        <>
+          <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden>
+            <path d="M4 5h16l-6 7.5V19l-4-2v-4.5z" />
+          </svg>
+          {on ? `${hidden} hidden` : "Filter"}
+          {hiddenNeeds > 0 && <span className="size-2 rounded-full bg-red" title={needing(hiddenNeeds)} />}
+        </>
+      }
+    >
+      {() => (
+        <div className="space-y-4 p-3.5 text-sm whitespace-normal">
+          <div className="flex items-start gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="font-medium">
+                Hide empty projects <kbd className="ml-1 rounded border border-line px-1 font-mono text-[11px] font-normal text-muted">h</kbd>
+              </div>
+              <p className="text-xs text-muted">{empty === 1 ? "1 project has" : `${empty} projects have`} no sessions or worktrees</p>
+            </div>
+            <Switch label="Hide empty projects" checked={filter.hideEmpty} onChange={(hideEmpty) => onChange({ ...filter, hideEmpty })} />
+          </div>
+          <div>
+            <div className={caption}>Only with a label</div>
+            {listed(picks).length === 0 ? (
+              <p className="text-xs text-muted">Label projects from their panel, then pick a label here to show only those.</p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                <LabelPills {...picks} />
+              </div>
+            )}
+          </div>
+          {machines.length > 0 && (
+            <div>
+              <div className={caption}>Only on a machine</div>
+              <div className="flex flex-wrap gap-1.5">
+                <MachinePills {...picks} />
+              </div>
+            </div>
+          )}
+          {hiddenNeeds > 0 && <p className="text-xs text-red">{needing(hiddenNeeds)}.</p>}
+          {on && (
+            <button onClick={() => onChange({ ...filter, labels: [], machine: null, hideEmpty: false })} className="h-9 w-full rounded-lg bg-surface-2 font-medium hover:bg-line">
+              Show every project
+            </button>
+          )}
+        </div>
+      )}
+    </Popover>
   );
 }
 
