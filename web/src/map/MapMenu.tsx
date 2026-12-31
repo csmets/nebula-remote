@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { api, apiPath, errorText, setProjectMuted, type Tree, type WorktreeCheck } from "../api";
+import { api, apiPath, errorText, setProjectMuted, taskLedBy, type Tree, type WorktreeCheck } from "../api";
 import { DeleteConfirm } from "../pages/Projects";
 import { archivable, archiveAll, archivedIn } from "./Archived";
 import { ColorPicker, colorName } from "./colors";
 import type { Place, Selection } from "./District";
+import { leadItem } from "./Actions";
 import { Confirm, RenameField, useEscape, type MenuItem } from "./panel";
 
 /** What was right-clicked (or long-pressed) on the map, and where. */
@@ -114,9 +115,10 @@ export function MapMenu({
       w && { label: "New session beside it", hint: "In the same checkout", onClick: () => (onClose(), onNew({ worktree: w.id })) },
       w && { label: "Terminal in its checkout", hint: "A shell, as nebula opens one", onClick: () => (onClose(), onSelect({ kind: "worktree", id: w.id, terminal: Date.now() })) },
       w && colorItem(w.color, () => setMode("color"), true),
+      leadItem(tree, agent, (sel) => (onClose(), onSelect(sel))),
       {
         label: "Archive",
-        hint: agent.status === "running" ? "Stops it mid-turn · restore it from its branch" : "Restore it from its branch",
+        hint: taskLedBy(tree, agent.id) ? "The task it leads is left without a leader" : agent.status === "running" ? "Stops it mid-turn · restore it from its branch" : "Restore it from its branch",
         danger: true,
         onClick: archive([agent.id], `Archived “${agent.name}”`),
       },
@@ -146,7 +148,7 @@ export function MapMenu({
     const w = tree.worktrees.find((x) => x.id === target.id);
     if (!w) return null;
     const agents = tree.agents.filter((a) => a.worktree_id === w.id);
-    const done = archivable(agents);
+    const done = archivable(tree, agents);
     const archived = archivedIn(tree, [w.id]).length;
     title = <span className="font-mono">{w.is_main ? "root" : w.branch}</span>;
     subtitle = tree.projects.find((p) => p.id === w.project_id)?.name;
@@ -203,7 +205,7 @@ export function MapMenu({
     if (!project) return null;
     const worktreeIds = tree.worktrees.filter((w) => w.project_id === project.id).map((w) => w.id);
     const agents = tree.agents.filter((a) => worktreeIds.includes(a.worktree_id));
-    const done = archivable(agents);
+    const done = archivable(tree, agents);
     const archived = archivedIn(tree, worktreeIds).length;
     title = project.name;
     subtitle = <span className="font-mono">{project.path}</span>;

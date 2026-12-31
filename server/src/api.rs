@@ -83,6 +83,7 @@ pub fn router(state: AppState, web_dir: PathBuf) -> Router {
         .route("/agents/{id}/delete", post(delete_agent))
         .route("/agents/{id}/rename", post(rename_agent))
         .route("/agents/{id}/take-back", post(take_back))
+        .route("/agents/{id}/lead", post(lead_task))
         .route("/agents/{id}/terminal", get(terminal))
         .route("/agents/{id}/shells", get(background_shells))
         .route("/agents/{id}/shells/{shell}/output", get(background_shell_output))
@@ -1719,7 +1720,7 @@ async fn new_group(State(state): State<AppState>, Json(body): Json<NewGroup>) ->
     let group = match body.kind {
         crate::groups::Kind::Group => state.hub.groups.create(&body.name, projects),
         crate::groups::Kind::Task => {
-            state.hub.groups.create_task(&body.name, projects, remote, body.color.as_deref(), body.brief.as_deref())
+            state.hub.groups.create_task(&body.name, projects, remote, body.color.as_deref(), body.brief.as_deref(), None)
         }
     }
     .map_err(action_failed)?;
@@ -1727,6 +1728,46 @@ async fn new_group(State(state): State<AppState>, Json(body): Json<NewGroup>) ->
     state.hub.groups_changed();
     let error = start_orchestrator(&state, &group.id).await.err().map(|(_, e)| e);
     Ok(Json(GroupMade { group_id: group.id, error }))
+}
+
+#[derive(Deserialize)]
+struct LeadTask {
+    name: String,
+    /// None: any project on this machine.
+    #[serde(default)]
+    projects: Vec<String>,
+    #[serde(default)]
+    remote: Vec<RemotePick>,
+    color: Option<String>,
+    brief: Option<String>,
+}
+
+/// Makes an ordinary session a new task's leader, and tells it so. A route
+/// of its own, so it goes to the machine the session is on, and an older
+/// server there refuses it instead of starting an orchestrator.
+async fn lead_task(State(state): State<AppState>, Path(id): Path<String>, Json(body): Json<LeadTask>) -> ApiResult<Json<GroupMade>> {
+    let id = known(&state, id)?;
+    let agent = state.hub.agent(&id).ok_or((StatusCode::NOT_FOUND, "no such session".to_string()))?;
+    let checkout = state.hub.worktree(&agent.worktree_id).and_then(|w| state.hub.project_path(&w.project_id));
+    let checkout = checkout.ok_or((StatusCode::NOT_FOUND, "that session is in no project".to_string()))?;
+    // One the CLI just made counts too.
+    state.hub.groups.reload_tasks();
+    crate::groups::may_lead(&state.hub.groups.list(), &agent, &checkout).map_err(action_failed)?;
+    let projects = group_projects(&state, body.projects)?;
+    let remote = remote_projects(&state, body.remote, &[])?;
+    let task = state
+        .hub
+        .groups
+        .create_task(&body.name, projects, remote, body.color.as_deref(), body.brief.as_deref(), Some(id.as_str()))
+        .map_err(action_failed)?;
+    // It leads nothing it wasn't told about, such as while a dialog is open.
+    if let Err(e) = screen::send_message(&id, &crate::groups::lead_message(&task), false).await {
+        state.hub.groups.remove(&task.id).map_err(failed)?;
+        return Err(action_failed(e.context("couldn't tell the session")));
+    }
+    tracing::info!(group = %task.id, agent = %id, name = %task.name, "a session leads a new task");
+    state.hub.groups_changed();
+    Ok(Json(GroupMade { group_id: task.id, error: None }))
 }
 
 async fn start_orchestrator(state: &AppState, id: &str) -> ApiResult<String> {
@@ -1771,7 +1812,8 @@ async fn edit_group(State(state): State<AppState>, Path(id): Path<String>, Json(
             let name = crate::groups::project_name(&group);
             let _ = crate::daemon::acked(ClientRequest::RenameProject { req_id: 1, id: project, name }, 1).await;
         }
-        if let Some(agent) = state.hub.orchestrator_of(&group) {
+        // A session that leads keeps the name it has.
+        if let Some(agent) = state.hub.orchestrator_of(&group).filter(|_| !group.lead) {
             let name = crate::groups::orchestrator_name(&group);
             let _ = crate::daemon::acked(ClientRequest::RenameAgent { req_id: 1, id: agent.id, name }, 1).await;
         }
@@ -1799,6 +1841,9 @@ async fn group_worker(State(state): State<AppState>, Path(id): Path<String>, Jso
         if state.hub.agent(&agent).is_some_and(|a| a.role == nebula_core::AgentRole::Orchestrator) {
             return Err(bad("that session is an orchestrator, not a worker"));
         }
+        if let Some(led) = crate::groups::led_from(&state.hub.groups.list(), agent.as_str()) {
+            return Err(bad(format!("that session leads the task “{}”: it isn't a worker", led.name)));
+        }
         crate::groups::track(&id, agent.as_str()).map_err(failed)?;
     } else if let Some(there) = crate::groups::remote_workers(&id).into_iter().find(|w| w.session == body.session) {
         crate::remote::release(&state.peers, &id, &there).await.map_err(failed)?;
@@ -1810,11 +1855,12 @@ async fn group_worker(State(state): State<AppState>, Path(id): Path<String>, Jso
 }
 
 /// Ungroups the projects. The orchestrator's folder leaves nebula (its
-/// session stops); the projects and their sessions stay as they are.
+/// session stops); the projects and their sessions stay as they are. So does
+/// an ordinary session that led a task: it has no folder to take away.
 async fn delete_group(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
-    known_group(&state, &id)?;
+    let group = known_group(&state, &id)?;
     tracing::info!(group = %id, "deleting a group");
-    if let Some(project) = state.hub.group_project(&id) {
+    if let Some(project) = state.hub.group_project(&id).filter(|_| !group.lead) {
         crate::daemon::acked(ClientRequest::RemoveProject { req_id: 1, id: project }, 1).await.map_err(failed)?;
     }
     let there = crate::groups::remote_workers(&id);

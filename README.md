@@ -393,6 +393,37 @@ and uses these from its own session:
 nebula's orchestrator uses `nebula-remote task new --name <name> [--project
 <p>]... [--color <c>] <task>` and `nebula-remote task list`.
 
+### Let a session lead a task
+
+A task doesn't need an orchestrator of its own. When a session you're
+already talking to should hand out work, let it lead: **Let this session
+lead a task…** on its menu on the map, or ask it to run
+
+```
+nebula-remote task new --name <name> --lead [<task>]
+```
+
+It prints the rules for coordinating, and from then on `task show`,
+`spawn`, `read` and `send` work from that session without `--task`. News
+from its workers is typed into it between its turns. It stays an ordinary
+session in its own project, and may still write code itself.
+`nebula-remote task rules` prints the rules again.
+
+A session leads one task at a time. While it does, **Tidy** and "archive
+the finished ones" leave it alone. **End task** only stops the
+coordinating: the session is never stopped or archived. If you archive the
+session yourself, the task stays without a leader, and its panel offers to
+start an orchestrator to take over.
+
+### Lines on the map
+
+A line runs from whoever leads a task or a group to each of its workers, in
+the task's color, across projects and linked machines. It moves while the
+worker is working. Select a session, a branch, a project or a task, and the
+lines it's part of stand out while the rest fade. A task orchestrator has
+no card on the map, so its lines start at a sign with the task's name,
+under its first worker's project: click it for the task.
+
 ### One task on several machines
 
 A task orchestrator can lead workers on this PC and on a

@@ -64,16 +64,19 @@ export function NewGroupPanel({
   tree,
   task = false,
   projects: initial = [],
+  lead,
   onCreated,
   onClose,
 }: {
   tree: Tree;
   task?: boolean;
   projects?: string[];
+  /** The session that leads the task, instead of an orchestrator. */
+  lead?: Agent;
   onCreated: (made: Made) => void;
   onClose: () => void;
 }) {
-  const [name, setName] = useState("");
+  const [name, setName] = useState(lead?.name.slice(0, 60) ?? "");
   const [brief, setBrief] = useState("");
   const [picked, setPicked] = useState<string[]>(initial);
   const [busy, setBusy] = useState(false);
@@ -83,7 +86,11 @@ export function NewGroupPanel({
   const machines = [...new Set(pickedProjects.map((p) => p.machine ?? ""))];
   // Across machines, a task's orchestrator runs here.
   const across = machines.length > 1;
-  const runsOn = across ? undefined : machineById(tree, machines[0]);
+  const runsOn = lead ? machineById(tree, lead.machine) : across ? undefined : machineById(tree, machines[0]);
+  // A leader stays where it is: from here it reaches linked machines, from
+  // one of those only its own projects.
+  const reachable = (p: Project) =>
+    lead ? (lead.machine ? p.machine === lead.machine : !p.machine || openHere(tree, p)) : together(tree, [...pickedProjects, p], task);
   const closed = task && options.some((p) => p.machine && !openHere(tree, p));
 
   const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
@@ -91,10 +98,11 @@ export function NewGroupPanel({
     setBusy(true);
     setError(null);
     try {
-      const here = pickedProjects.filter((p) => !across || !p.machine).map((p) => p.id);
-      const remote = across ? pickedProjects.filter((p) => p.machine).map((p) => ({ machine: p.machine, project: p.id })) : [];
+      const split = lead ? !lead.machine : across;
+      const here = pickedProjects.filter((p) => !split || !p.machine).map((p) => p.id);
+      const remote = split ? pickedProjects.filter((p) => p.machine).map((p) => ({ machine: p.machine, project: p.id })) : [];
       const body = task ? { name, projects: here, remote, kind: "task", brief } : { name, projects: here };
-      const made = await api<{ group_id: string; error: string | null }>("/api/groups", { body });
+      const made = await api<{ group_id: string; error: string | null }>(lead ? apiPath`/api/agents/${lead.id}/lead` : "/api/groups", { body });
       onCreated({ kind: "group", id: made.group_id, note: made.error ?? undefined });
     } catch (e) {
       setError(errorText(e));
@@ -107,8 +115,8 @@ export function NewGroupPanel({
     <>
       <PanelHeader
         lead={<Lead />}
-        title={task ? "New task orchestrator" : "New group"}
-        subtitle={task ? "One piece of work, with an orchestrator of its own" : "Projects a feature spans, with an orchestrator of their own"}
+        title={lead ? "Lead a task" : task ? "New task orchestrator" : "New group"}
+        subtitle={lead ? `Led by “${lead.name}”, from where it is` : task ? "One piece of work, with an orchestrator of its own" : "Projects a feature spans, with an orchestrator of their own"}
         onClose={onClose}
       />
       <form
@@ -137,7 +145,11 @@ export function NewGroupPanel({
               value={brief}
               onChange={(e) => setBrief(e.target.value)}
               rows={5}
-              placeholder="The task, as you'd tell it. It plans the work, shows you the plan, then starts its workers. Leave it empty to tell it in its chat."
+              placeholder={
+                lead
+                  ? "The task, as you'd tell it. Leave it empty when it's what the session is working on already."
+                  : "The task, as you'd tell it. It plans the work, shows you the plan, then starts its workers. Leave it empty to tell it in its chat."
+              }
               className={`${field} h-auto py-2`}
             />
           </Label>
@@ -149,7 +161,7 @@ export function NewGroupPanel({
               // Tasks share projects; a group's frame holds a project alone.
               const taken = task ? undefined : groupOf(tree, p.id);
               const machine = machineById(tree, p.machine);
-              const elsewhere = !picked.includes(p.id) && !together(tree, [...pickedProjects, p], task);
+              const elsewhere = !picked.includes(p.id) && !reachable(p);
               return (
                 <li key={p.id}>
                   <label className={`flex items-center gap-3 px-3 py-2.5 ${taken || elsewhere ? "opacity-50" : "cursor-pointer hover:bg-surface-2"}`}>
@@ -182,12 +194,12 @@ export function NewGroupPanel({
           <span className="block text-xs text-muted">
             {task
               ? picked.length === 0
-                ? "None picked: it may work in any project on this machine. Other orchestrators can work in the same projects; it keeps to its own worktrees, which get its color on the map."
+                ? `None picked: it may work in any project on ${runsOn?.name ?? "this machine"}. Other orchestrators can work in the same projects; it keeps to its own worktrees, which get its color on the map.`
                 : "It works only in the projects you pick, in worktrees of its own that get its color on the map. Other orchestrators can work there too."
               : "Each project stays where it is on disk. The group gets its own orchestrator, which can read every project you pick and starts a worker in each to build its part."}
           </span>
-          {across && <span className="block text-xs text-muted">The orchestrator runs on this machine and starts workers on each.</span>}
-          {task && runsOn && <span className="block text-xs text-muted">The orchestrator runs on {runsOn.name}, where its projects are.</span>}
+          {across && !lead && <span className="block text-xs text-muted">The orchestrator runs on this machine and starts workers on each.</span>}
+          {task && runsOn && !lead && <span className="block text-xs text-muted">The orchestrator runs on {runsOn.name}, where its projects are.</span>}
           {closed && (
             <span className="block text-xs text-muted">
               To work across machines, turn the project on on the machine it's on: Settings → Machines → Linked to this one.
@@ -196,7 +208,11 @@ export function NewGroupPanel({
         </div>
         {error && <p className="rounded-lg bg-red/10 p-3 text-sm text-red">{error}</p>}
         <button type="submit" disabled={busy || !ready} className={primary}>
-          {task
+          {lead
+            ? busy
+              ? "Telling the session…"
+              : "Let it lead"
+            : task
             ? busy
               ? "Starting the task orchestrator…"
               : "Start the task orchestrator"
@@ -233,6 +249,8 @@ export function GroupPanel({
   const state = orchestratorState(orchestrator);
   const task = group.kind === "task";
   const noun = task ? "task" : "group";
+  /** An ordinary session leads it: not the task's to restart or stop. */
+  const led = Boolean(group.lead);
   // Its workers on another machine are started by its orchestrator alone.
   const onlyRemote = group.projects.length === 0 && (group.remote ?? []).length > 0;
   // A session of the task's own: one of its workers, in its color.
@@ -258,7 +276,7 @@ export function GroupPanel({
           renaming ? undefined : (
             <span>
               {groupProjects(tree, group).join(" + ") || (task ? "any project" : "no projects")} ·{" "}
-              <span className={state.className}>orchestrator {state.text}</span>
+              <span className={state.className}>{led ? (orchestrator ? `leader ${state.text}` : "no leader") : `orchestrator ${state.text}`}</span>
             </span>
           )
         }
@@ -283,7 +301,12 @@ export function GroupPanel({
                   hint: task ? "Its workers, and where it may work" : "Add or remove projects",
                   onClick: () => setTab("projects"),
                 },
-                orchestrator && {
+                led && orchestrator && {
+                  label: "Go to the session leading it",
+                  hint: "An ordinary session, in its own project",
+                  onClick: () => onSelect({ kind: "agent", id: orchestrator.id }),
+                },
+                !led && orchestrator && {
                   label: "Restart orchestrator…",
                   hint: "Its CLI is killed and resumed",
                   onClick: () => setAsking("restart"),
@@ -301,7 +324,9 @@ export function GroupPanel({
         <Confirm
           title={task ? `End the task “${group.name}”?` : `Delete the group “${group.name}”?`}
           detail={
-            task
+            led
+              ? "The session leading it stops hearing about the workers, and carries on as it is. The workers, their worktrees and their colors stay too."
+              : task
               ? "Its orchestrator stops and leaves nebula. Its workers, their worktrees and their colors stay as they are."
               : "Its orchestrator stops and leaves nebula. The projects, their worktrees and their sessions stay as they are."
           }
@@ -334,7 +359,7 @@ export function GroupPanel({
       <Tabs
         value={tab}
         options={[
-          ["orchestrator", "Orchestrator"],
+          ["orchestrator", led ? "Leader" : "Orchestrator"],
           ["projects", `${task ? "Workers" : "Projects"} · ${group.workers.length} worker${group.workers.length === 1 ? "" : "s"}`],
         ]}
         onChange={setTab}
@@ -342,7 +367,7 @@ export function GroupPanel({
       {tab === "orchestrator" ? (
         orchestrator ? (
           <>
-            {!orchestrator.last_prompt && (task ? <FirstTask /> : <FirstTime members={members} />)}
+            {!led && !orchestrator.last_prompt && (task ? <FirstTask /> : <FirstTime members={members} />)}
             <ChatPane key={orchestrator.id} agent={orchestrator} />
           </>
         ) : (
@@ -407,7 +432,9 @@ function StartOrchestrator({ group }: { group: Group }) {
     <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
       <GroupIcon className="size-10 text-muted" />
       <p className="text-sm text-muted">
-        {group.kind === "task"
+        {group.lead
+          ? "The session that led this task is archived or gone. Restore it from its branch, or start an orchestrator to take over."
+          : group.kind === "task"
           ? "The task has no orchestrator running. Start one to plan the work and coordinate the sessions that do it."
           : "The group has no orchestrator running. Start one to plan a feature across its projects and coordinate the sessions that build it."}
       </p>
@@ -484,7 +511,7 @@ function ProjectsTab({
         const sessions = sessionsIn(p.id);
         const mine = sessions.filter((s) => workers.has(s.agent.id));
         // A task anywhere would list every session in nebula: only its own.
-        const others = anywhere ? [] : sessions.filter((s) => !workers.has(s.agent.id));
+        const others = anywhere ? [] : sessions.filter((s) => !workers.has(s.agent.id) && s.agent.id !== group.orchestrator);
         return (
           <section key={p.id} className="border-b border-line">
             <div className="flex items-center gap-2 px-4 pt-3 pb-1.5">
@@ -616,7 +643,7 @@ function ProjectsTab({
         </div>
         <p className="text-xs text-muted">
           {task
-            ? "Once it keeps to some projects, it can't start workers elsewhere. Restart the orchestrator if it was mid-task."
+            ? "Once it keeps to some projects, it can't start workers elsewhere. " + (group.lead ? "Tell the session leading it if it's mid-task." : "Restart the orchestrator if it was mid-task.")
             : "The orchestrator can read a project as soon as it joins. Restart the orchestrator if it was mid-task."}
         </p>
       </div>

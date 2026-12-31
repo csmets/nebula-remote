@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { useNavigate } from "react-router";
-import { ago, api, apiPath, errorText, etaOf, placeOf, type Agent, type Transcript, type Tree, type Worktree } from "../api";
+import { ago, api, apiPath, errorText, etaOf, placeOf, taskLedBy, type Agent, type Transcript, type Tree, type Worktree } from "../api";
 import { ShellsChip } from "../components/BackgroundShells";
 import { Composer } from "../components/Composer";
 import { DialogPanel } from "../components/DialogPanel";
@@ -12,7 +12,7 @@ import { ChangeList, PrCard, useWorktreeChanges, type Scope } from "../pages/Cha
 import { Chat, useScreen } from "../pages/Session";
 import { codeUrl } from "../code/url";
 import { ArchivedList, archivable, archiveAll } from "./Archived";
-import { AddProjectPanel, NewSessionPanel, Plus, ProjectPanel, useAgentActions, useWorktreeDelete, type Made } from "./Actions";
+import { AddProjectPanel, leadItem, NewSessionPanel, Plus, ProjectPanel, useAgentActions, useWorktreeDelete, type Made } from "./Actions";
 import { Dot, HEAT_LOOK, type Selection } from "./District";
 import { GroupPanel, NewGroupPanel } from "./GroupPanel";
 import type { Labels } from "./Filter";
@@ -125,7 +125,7 @@ export function Inspector({
       ) : selection.kind === "new-group" ? (
         <NewGroupPanel tree={tree} projects={selection.projects} onCreated={onCreated} onClose={onClose} />
       ) : selection.kind === "new-task" ? (
-        <NewGroupPanel task tree={tree} projects={selection.projects} onCreated={onCreated} onClose={onClose} />
+        <NewGroupPanel key={selection.lead ?? ""} task tree={tree} projects={selection.projects} lead={tree.agents.find((a) => a.id === selection.lead)} onCreated={onCreated} onClose={onClose} />
       ) : (
         <>
           <PanelHeader title="Gone" subtitle="It was archived or removed." onClose={onClose} />
@@ -166,6 +166,8 @@ function AgentPanel({
   onClose: () => void;
 }) {
   const { project, projectId, branch, isMain } = placeOf(tree, agent);
+  // The task it leads, else the one it works for.
+  const task = taskLedBy(tree, agent.id) ?? tree.groups.find((g) => g.workers.includes(agent.id));
   const [tab, setTab] = useState<"chat" | "changes" | "terminal">("chat");
   const actions = useAgentActions(agent, () => onSelect({ kind: "worktree", id: worktree.id }));
 
@@ -188,7 +190,16 @@ function AgentPanel({
               <Crumb mono={!isMain} onClick={() => onSelect({ kind: "worktree", id: worktree.id })}>
                 {isMain ? "root" : branch}
               </Crumb>
-              {agent.led_by && (
+              {task && (
+                <>
+                  <span>·</span>
+                  <ColorDot color={task.color} className="size-2 self-center" />
+                  <Crumb onClick={() => onSelect({ kind: "group", id: task.id })}>
+                    {task.orchestrator === agent.id ? "leads" : "for"} {task.name}
+                  </Crumb>
+                </>
+              )}
+              {agent.led_by && !task && (
                 <>
                   <span>·</span>
                   <span className="truncate">
@@ -214,6 +225,7 @@ function AgentPanel({
               label="Session actions"
               items={[
                 ...actions.items,
+                leadItem(tree, agent, onSelect),
                 { label: "New session beside it", hint: "In the same checkout", onClick: () => onSelect({ kind: "new", worktree: worktree.id }) },
                 {
                   label: "Terminal in its checkout",
@@ -413,7 +425,7 @@ function WorktreePanel({
   const agents = tree.agents.filter((a) => a.worktree_id === worktree.id).sort((a, b) => a.id.localeCompare(b.id));
   const remove = useWorktreeDelete(worktree, agents.length, () => onSelect({ kind: "project", id: worktree.project_id }));
   const newHere = () => onSelect({ kind: "new", worktree: worktree.id });
-  const done = archivable(agents);
+  const done = archivable(tree, agents);
   const [tab, setTab] = useState<"sessions" | "terminal">(terminal !== undefined ? "terminal" : "sessions");
   const [startShell] = useState(() => terminal !== undefined && Date.now() - terminal < 5000);
   const shells = shellsIn(tree, worktree.id).length;

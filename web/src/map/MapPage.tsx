@@ -21,6 +21,8 @@ import { restoreAll } from "./Archived";
 import { MapMenu, type MenuTarget } from "./MapMenu";
 import { GroupFrame, GroupIcon } from "./GroupFrame";
 import { TaskDock } from "./TaskDock";
+import { LinkLines } from "./LinkLines";
+import { buildLinks } from "./links";
 import { FilterButton, isFiltering, passes, readLabels, useMapFilter, type Labels, type MapFilter } from "./Filter";
 import { Inspector, PANEL_DEFAULT, panelWidthFor } from "./Inspector";
 import { Menu } from "./panel";
@@ -255,6 +257,33 @@ export function MapPage() {
     return out;
   }, [groups, districtRect]);
 
+  // -- the lines between leaders and their workers --
+
+  const leads = useMemo(() => new Map((tree?.groups ?? []).flatMap((g) => (g.lead && g.orchestrator ? [[g.orchestrator, g] as const] : []))), [tree]);
+  const { links, hubs } = useMemo(() => {
+    if (!tree) return { links: [], hubs: [] };
+    const projectOfWorktree = new Map(tree.worktrees.map((w) => [w.id, w.project_id]));
+    return buildLinks(tree, {
+      card: (id) => (shownWorktrees.has(id) ? cardRect(id) : null),
+      district: (id) => districtRect(projectOfWorktree.get(id) ?? ""),
+      frame: (id) => frames.get(id) ?? null,
+    });
+  }, [tree, shownWorktrees, cardRect, districtRect, frames]);
+  /** The tasks and groups what's selected is part of: their lines stand out. */
+  const linkFocus = useMemo(() => {
+    const out = new Set<string>();
+    if (!tree || !selection) return out;
+    if (selection.kind === "group") return out.add(selection.id);
+    if (selection.kind !== "agent" && selection.kind !== "worktree" && selection.kind !== "project") return out;
+    const worktrees = new Set(tree.worktrees.filter((w) => w.id === selection.id || w.project_id === selection.id).map((w) => w.id));
+    const picked = new Set(tree.agents.filter((a) => a.id === selection.id || worktrees.has(a.worktree_id)).map((a) => a.id));
+    const linked = new Set(links.map((l) => l.group));
+    for (const g of tree.groups) {
+      if (linked.has(g.id) && ((g.orchestrator && picked.has(g.orchestrator)) || g.workers.some((w) => picked.has(w)))) out.add(g.id);
+    }
+    return out;
+  }, [tree, selection, links]);
+
   /** The screen area left for the map, beside the inspector when it's open. */
   const view = useCallback(
     (withPanel: boolean): Rect => ({
@@ -289,12 +318,12 @@ export function MapPage() {
     },
     [view, flyTo],
   );
-  /** Where a task orchestrator's workers are on the map. */
+  /** Where a task's workers are on the map, and the session leading it. */
   const taskRect = useCallback(
     (id: string): Rect | null => {
       const task = tree?.groups.find((g) => g.id === id);
       if (!task) return null;
-      const worktrees = new Set(task.workers.map((w) => tree?.agents.find((a) => a.id === w)?.worktree_id));
+      const worktrees = new Set([...task.workers, task.orchestrator].map((w) => tree?.agents.find((a) => a.id === w)?.worktree_id));
       return bounds([...worktrees].map((w) => (w ? cardRect(w) : null)).filter((r): r is Rect => r !== null));
     },
     [tree, cardRect],
@@ -764,6 +793,7 @@ export function MapPage() {
                 ghost={!visible.has(n.project.id)}
                 detail={detail}
                 selection={selection}
+                leads={leads}
                 now={now}
                 onSelect={onSelect}
                 onNew={onNew}
@@ -773,6 +803,7 @@ export function MapPage() {
                 onFocus={focusDistrict}
               />
             ))}
+          <LinkLines links={links} hubs={hubs} focus={linkFocus} onSelect={onSelectGroup} />
         </div>
       </div>
 

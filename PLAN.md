@@ -316,6 +316,18 @@ sessions in an isolated nebula daemon on a shared clone of it.
   `t`, and the folders sit beside the groups' (`<data>/groups/<id>`), so
   `orchestrator::find`, tidy and the map's hidden orchestrator projects
   treat them alike with no new cases.
+- **A leader is a task's orchestrator without the role.** `task new --lead`
+  stores the calling session (`NEBULA_AGENT_ID`) as the task's
+  `orchestrator`, with `lead: true` and no folder. nebula refuses
+  `nebula orchestrator …` from a session without the Orchestrator role, so
+  its workers are started through the user's launch path instead. Only that
+  session counts: once it's archived the task has no leader, and starting
+  an orchestrator clears `lead`. TASK.md holds both texts: the parts between
+  `<!-- orchestrator -->` and `<!-- leader -->` marks go to one of them.
+- **Lines are worked out, not measured.** `web/src/map/links.ts` gets each
+  row's place from the layout's own sizes (`CARD_HEAD`, `ROW_H`), so lines
+  follow a dragged project and nothing reads the DOM. Rows that change
+  height or order must change there too.
 - **One orchestrator per worker.** Worker news goes to the first group or
   task tracking the session. So tracking a session (spawn, adopt,
   Coordinate) removes it from every other group's and task's workers.

@@ -278,7 +278,28 @@ body {
   animation-delay: -0.6s;
 }
 
+/* A line from a task's leader to a worker, as thick at any zoom. */
+.map-link {
+  stroke-width: calc(2.5px / var(--k));
+}
+/* The worker is mid-turn: dashes run towards it. */
+.map-link-flow {
+  stroke-dasharray: calc(10px / var(--k)) calc(7px / var(--k));
+  animation: map-link-flow 0.9s linear infinite;
+}
+@keyframes map-link-flow {
+  from {
+    stroke-dashoffset: calc(17px / var(--k));
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .map-link-flow {
+    animation: none;
+  }
   .run-bars > span {
     animation: none;
   }

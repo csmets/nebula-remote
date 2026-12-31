@@ -23,6 +23,11 @@
 //! `<data>/tasks/<id>.json`, so the global orchestrator can start one from
 //! the CLI (`nebula-remote task new`) while the server runs; the server
 //! reads the folder again every couple of seconds.
+//!
+//! A task can be LED BY A SESSION instead ([`Group::lead`]; `task new
+//! --lead`, or from the map): an ordinary session coordinates it from its
+//! own project, with no folder and no orchestrator role. It's the user's
+//! session, so nothing done to the task renames, stops or archives it.
 
 use crate::colors;
 use crate::config::{data_dir, now_ms, write_private};
@@ -40,7 +45,7 @@ use nebula_core::{
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Starts a message nebula-remote typed into a group's orchestrator.
 pub const GROUP_TAG: &str = "[group]";
@@ -84,6 +89,10 @@ pub struct Group {
     /// A task's projects on machines linked to this one, picked by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remote: Vec<Remote>,
+    /// A task's `orchestrator` is an ordinary session that leads it: not
+    /// ours to rename, stop or archive.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lead: bool,
 }
 
 /// A project on a linked machine.
@@ -201,6 +210,37 @@ pub fn orchestrator_ids() -> HashSet<String> {
     read_all().into_iter().filter_map(|g| g.orchestrator).collect()
 }
 
+/// The task an ordinary session leads.
+pub fn led_from<'a>(groups: &'a [Group], session: &str) -> Option<&'a Group> {
+    groups.iter().find(|g| g.lead && g.orchestrator.as_deref() == Some(session))
+}
+
+/// The ordinary sessions that lead a task.
+pub fn leaders() -> HashSet<String> {
+    read_tasks().into_iter().filter(|t| t.lead).filter_map(|t| t.orchestrator).collect()
+}
+
+/// Refuses a session that can't lead a new task. `checkout` is its
+/// project's.
+pub fn may_lead(groups: &[Group], agent: &Agent, checkout: &Path) -> Result<()> {
+    let name = &agent.name;
+    let why = if agent.archived {
+        format!("“{name}” is archived")
+    } else if agent.role == AgentRole::Orchestrator {
+        format!("“{name}” is an orchestrator already: start a task orchestrator instead")
+    } else if checkout.starts_with(root()) {
+        // Ending that group or task takes its folder, and this with it.
+        format!("“{name}” is in an orchestrator's folder: lead from a session in a project")
+    } else if let Some(t) = led_from(groups, agent.id.as_str()) {
+        format!("“{name}” leads the task “{}” already: end that one first", t.name)
+    } else if crate::workers::is_led(agent.id.as_str()) {
+        format!("“{name}” works for a linked machine's orchestrator: take it back first")
+    } else {
+        return Ok(());
+    };
+    Err(Conflict(why).into())
+}
+
 /// The server's copy of the groups, and the only writer of the file.
 pub struct GroupStore {
     groups: RwLock<Vec<Group>>,
@@ -255,17 +295,19 @@ impl GroupStore {
             color: None,
             brief: None,
             remote: Vec::new(),
+            lead: false,
         };
         groups.push(group.clone());
         save(&groups)?;
         Ok(group)
     }
 
-    /// A task orchestrator (not yet started): see [`new_task`].
-    pub fn create_task(&self, name: &str, projects: Vec<String>, remote: Vec<Remote>, color: Option<&str>, brief: Option<&str>) -> Result<Group> {
+    /// A task (its orchestrator not yet started, unless it's the session
+    /// `lead`): see [`new_task`].
+    pub fn create_task(&self, name: &str, projects: Vec<String>, remote: Vec<Remote>, color: Option<&str>, brief: Option<&str>, lead: Option<&str>) -> Result<Group> {
         let mut groups = self.groups.write();
         let taken: HashSet<String> = groups.iter().filter_map(|g| g.color.clone()).collect();
-        let task = new_task(name, projects, remote, color, brief, &taken)?;
+        let task = new_task(name, projects, remote, color, brief, &taken, lead)?;
         groups.push(task.clone());
         Ok(task)
     }
@@ -299,6 +341,8 @@ impl GroupStore {
         let mut groups = self.groups.write();
         let group = groups.iter_mut().find(|g| g.id == id).context("no such group")?;
         group.orchestrator = Some(agent.to_string());
+        // One in the task's own folder, taking over from a session that's gone.
+        group.lead = false;
         if group.is_task() {
             let task = group.clone();
             save_task(&task)
@@ -337,8 +381,9 @@ fn new_id(prefix: char) -> String {
 
 /// Makes a task orchestrator's file: its name, the projects it keeps to
 /// (none: any), its color (given, else one no task or worktree has yet)
-/// and its brief. `taken` is the other tasks' colors.
-pub fn new_task(name: &str, projects: Vec<String>, remote: Vec<Remote>, color: Option<&str>, brief: Option<&str>, taken: &HashSet<String>) -> Result<Group> {
+/// and its brief. `taken` is the other tasks' colors; `lead`, the ordinary
+/// session that leads it, checked with [`may_lead`].
+pub fn new_task(name: &str, projects: Vec<String>, remote: Vec<Remote>, color: Option<&str>, brief: Option<&str>, taken: &HashSet<String>, lead: Option<&str>) -> Result<Group> {
     let mut scope: Vec<String> = Vec::new();
     for p in projects {
         if !scope.contains(&p) {
@@ -355,11 +400,12 @@ pub fn new_task(name: &str, projects: Vec<String>, remote: Vec<Remote>, color: O
         kind: Kind::Task,
         name: clean_name(name)?,
         projects: scope,
-        orchestrator: None,
+        orchestrator: lead.map(str::to_string),
         created_at: now_ms(),
         color: Some(color),
         brief,
         remote: each_once(remote),
+        lead: lead.is_some(),
     };
     save_task(&task)?;
     Ok(task)
@@ -481,7 +527,7 @@ pub fn write_folder(group: &Group, members: &[Member]) -> Result<()> {
         Kind::Group => (CLAUDE_MD.to_string(), ("group.md", group_md(group, members, exe.as_deref()))),
         Kind::Task => {
             let machines = if group.remote.is_empty() { Vec::new() } else { Peers::load().names() };
-            (TASK_MD.to_string(), ("task.md", task_md(group, members, &machines, exe.as_deref())))
+            (guidance(TASK_MD, false), ("task.md", task_md(group, members, &machines, exe.as_deref())))
         }
     };
     let files = [
@@ -500,6 +546,63 @@ pub fn write_folder(group: &Group, members: &[Member]) -> Result<()> {
         orchestrator::git(&dir, &["commit", "-q", "--allow-empty", "-m", "Group orchestrator"])?;
     }
     Ok(())
+}
+
+/// TASK.md as one kind of reader gets it: a task orchestrator, or an
+/// ordinary session that leads a task. Lines between `<!-- orchestrator -->`
+/// and `<!-- /orchestrator -->` are for the first alone, `leader` ones for
+/// the second, and the marks go.
+fn guidance(text: &str, leader: bool) -> String {
+    let mut out = String::new();
+    let mut keep = true;
+    for line in text.lines() {
+        match line.trim() {
+            "<!-- orchestrator -->" => keep = !leader,
+            "<!-- leader -->" => keep = leader,
+            "<!-- /orchestrator -->" | "<!-- /leader -->" => keep = true,
+            _ if keep => {
+                out.push_str(line);
+                out.push('\n');
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// `nebula-remote task rules`: how to run the task, for whoever does.
+pub fn rules(task: &Group) -> String {
+    let mut out = guidance(TASK_MD, task.lead);
+    if !task.lead {
+        return out;
+    }
+    if let Some(exe) = own_exe() {
+        out.push_str(&format!(
+            "\nThe nebula-remote that manages this task is `{exe}`: if `nebula-remote task` isn't a command \
+             where you are, or doesn't know the task, run `{exe} task ...` instead.\n"
+        ));
+    }
+    out.push_str(&format!("\n## The task: {}\n\n", task.name));
+    match &task.brief {
+        Some(brief) => brief.lines().for_each(|l| out.push_str(&format!("> {l}\n"))),
+        None => out.push_str("What you and the user are working on in this session. Ask them if that isn't clear.\n"),
+    }
+    out
+}
+
+/// What the server types into a session made a task's leader from the map.
+/// The rules are long, so it's told how to read them.
+pub fn lead_message(task: &Group) -> String {
+    let exe = own_exe().unwrap_or_else(|| "nebula-remote".into());
+    let about = match &task.brief {
+        Some(brief) => format!("What it's for:\n\n{brief}"),
+        None => "It's for what we're working on in this session: ask me if that isn't clear.".into(),
+    };
+    format!(
+        "[task] You lead the task “{}” now: this session coordinates it, and starts workers for its parts. \
+         Run `{exe} task rules` first to read how.\n\n{about}",
+        task.name
+    )
 }
 
 /// This server's own binary, for when the `nebula-remote` first on the
@@ -648,7 +751,7 @@ pub async fn start_orchestrator(store: &GroupStore, id: &str, members: &[Member]
 /// brief as the first prompt, the first time) and names the project.
 async fn start(group: &Group, members: &[Member]) -> Result<AgentId> {
     write_folder(group, members)?;
-    let first = group.brief.clone().filter(|_| group.is_task() && group.orchestrator.is_none());
+    let first = group.brief.clone().filter(|_| group.is_task() && (group.orchestrator.is_none() || group.lead));
     let (project, agent) = orchestrator::start_in(&folder(&group.id), &orchestrator_name(group), first).await?;
     let rename = ClientRequest::RenameProject { req_id: 1, id: project, name: project_name(group) };
     if let Err(e) = daemon::acked(rename, 1).await {
@@ -665,13 +768,16 @@ pub fn folder_project<'a>(id: &str, projects: impl IntoIterator<Item = &'a Proje
 }
 
 /// The group's orchestrator: the session it started, or else any live
-/// orchestrator in its folder.
+/// orchestrator in its folder. A task led by a session has that one or none.
 pub fn find_orchestrator<'a>(
     group: &Group,
     projects: &[&Project],
     worktrees: &[&Worktree],
     agents: &'a [&'a Agent],
 ) -> Option<&'a Agent> {
+    if group.lead {
+        return agents.iter().find(|a| !a.archived && group.orchestrator.as_deref() == Some(a.id.as_str())).copied();
+    }
     let usable = |a: &&&Agent| !a.archived && a.role == AgentRole::Orchestrator;
     if let Some(a) = agents.iter().filter(usable).find(|a| group.orchestrator.as_deref() == Some(a.id.as_str())) {
         return Some(a);
@@ -943,7 +1049,7 @@ pub async fn show(group: &Group, json: bool) -> Result<()> {
     if json {
         let out = serde_json::json!({
             "id": group.id, "kind": group.kind, "name": group.name, "color": group.color,
-            "any_project": group.any_project(),
+            "any_project": group.any_project(), "led_by_session": group.orchestrator.as_ref().filter(|_| group.lead),
             "projects": members, "workers": workers,
             "remote_projects": group.remote.iter().map(|r| serde_json::json!({
                 "id": r.project, "name": r.name, "machine": remote::machine_name(&machines, &r.machine), "project": remote::project_handle(r, &machines),
@@ -960,6 +1066,10 @@ pub async fn show(group: &Group, json: bool) -> Result<()> {
     }
     if let Some(color) = &group.color {
         println!("Color: {}", colors::describe(color));
+    }
+    if let Some(leader) = group.orchestrator.as_ref().filter(|_| group.lead) {
+        let name = t.agents.iter().find(|a| a.id.as_str() == leader && !a.archived).map_or("gone", |a| a.name.as_str());
+        println!("Led by the session “{name}” ({leader})");
     }
     println!("\nProjects{}:", if any { " (any: this task isn't limited to some)" } else { "" });
     if members.is_empty() && group.remote.is_empty() {
@@ -1017,7 +1127,7 @@ pub struct Spawn<'a> {
 /// on `branch` (found or cut) or in the root checkout, tracked so the
 /// orchestrator hears when it finishes.
 pub async fn spawn(group: &Group, how: Spawn<'_>, task: &str) -> Result<()> {
-    let Spawn { project, branch, name, color } = &how;
+    let Spawn { project, branch, color, .. } = &how;
     let task = task.trim();
     if task.is_empty() {
         bail!("give the worker a task");
@@ -1045,37 +1155,9 @@ pub async fn spawn(group: &Group, how: Spawn<'_>, task: &str) -> Result<()> {
         }
     }
     let m = member(&members, project)?;
-    // The spawn runs as the group's orchestrator, whoever types it: the
-    // daemon refuses any other caller, such as an ordinary session.
-    let caller = group
-        .orchestrator
-        .clone()
-        .or_else(|| nebula_core::env::non_empty(nebula_core::env::AGENT_ID))
-        .with_context(|| format!("the {} has no orchestrator yet: start it from the map", group.noun()))?;
-    let branch = branch.map(str::trim).filter(|b| !b.is_empty());
-    let worktree = branch.and_then(|b| {
-        t.worktrees.iter().find(|w| w.project_id.as_str() == m.id && w.id.as_str() == b).map(|w| w.id.clone())
-    });
-    let (kind, custom_harness, model, effort) = launch::default_harness();
-    let req = ClientRequest::OrchestratorSpawn {
-        req_id: 1,
-        caller: AgentId::from(caller),
-        project: ProjectId::from(m.id.clone()),
-        branch: if worktree.is_some() { None } else { branch.map(str::to_string) },
-        worktree,
-        base: None,
-        name: name.map(str::trim).unwrap_or_default().chars().take(MAX_NAME).collect(),
-        kind,
-        custom_harness,
-        model,
-        effort,
-        starting_prompt: task.to_string(),
-    };
-    let agent = match created(req, WORKTREE_TIMEOUT).await? {
-        EntityId::Agent(id) => id,
-        other => bail!("nebula created {other:?}, not a session"),
-    };
+    let agent = if group.lead { spawn_as_user(m, &how, task, &t).await? } else { spawn_as_orchestrator(group, m, &how, task, &t).await? };
     track(&group.id, agent.as_str())?;
+    let branch = branch.map(str::trim).filter(|b| !b.is_empty());
     let place = branch.map_or_else(|| "its root checkout".to_string(), |b| format!("branch {b}"));
     println!("started worker {agent} in {} on {place}", m.name);
     if let Some(color) = color {
@@ -1091,6 +1173,68 @@ pub async fn spawn(group: &Group, how: Spawn<'_>, task: &str) -> Result<()> {
     }
     println!("you'll get a {GROUP_TAG} message when it finishes a turn or needs the user");
     Ok(())
+}
+
+/// A worker for a task an ordinary session leads. The daemon lets only an
+/// orchestrator ask for a spawn, so it's started as the map starts one: the
+/// project's worktree on the branch, or a new one, and a session in it.
+async fn spawn_as_user(m: &Member, how: &Spawn<'_>, task: &str, t: &Tree) -> Result<AgentId> {
+    let mut places = t.worktrees.iter().filter(|w| w.project_id.as_str() == m.id);
+    // Joined as `create_worktree` joins it, so a second worker finds the first's.
+    let branch = how.branch.map(|b| b.split_whitespace().collect::<Vec<_>>().join("-")).filter(|b| !b.is_empty());
+    let worktree = match &branch {
+        None => places.find(|w| w.is_main).map(|w| w.id.clone()).context("the project has no root checkout")?,
+        Some(b) => match places.find(|w| w.branch == *b || w.id.as_str() == b) {
+            Some(w) => w.id.clone(),
+            None => launch::create_worktree(&ProjectId::from(m.id.clone()), b, None).await?,
+        },
+    };
+    let (kind, custom, model, effort) = launch::default_harness();
+    let session = launch::NewSession {
+        project_id: m.id.clone(),
+        place: launch::Place::Worktree { id: worktree.to_string() },
+        harness: custom.unwrap_or_else(|| kind.as_str().to_string()),
+        model,
+        effort,
+        prompt: task.to_string(),
+        name: how.name.unwrap_or_default().to_string(),
+        preset: None,
+    };
+    let taken = |w: &WorktreeId| t.agents.iter().filter(|a| a.worktree_id == *w).map(|a| a.name.clone()).collect();
+    Ok(AgentId::from(launch::start(session, None, taken).await?.agent_id))
+}
+
+async fn spawn_as_orchestrator(group: &Group, m: &Member, how: &Spawn<'_>, task: &str, t: &Tree) -> Result<AgentId> {
+    // The spawn runs as the group's orchestrator, whoever types it: the
+    // daemon refuses any other caller, such as an ordinary session.
+    let caller = group
+        .orchestrator
+        .clone()
+        .or_else(|| nebula_core::env::non_empty(nebula_core::env::AGENT_ID))
+        .with_context(|| format!("the {} has no orchestrator yet: start it from the map", group.noun()))?;
+    let branch = how.branch.map(str::trim).filter(|b| !b.is_empty());
+    let worktree = branch.and_then(|b| {
+        t.worktrees.iter().find(|w| w.project_id.as_str() == m.id && w.id.as_str() == b).map(|w| w.id.clone())
+    });
+    let (kind, custom_harness, model, effort) = launch::default_harness();
+    let req = ClientRequest::OrchestratorSpawn {
+        req_id: 1,
+        caller: AgentId::from(caller),
+        project: ProjectId::from(m.id.clone()),
+        branch: if worktree.is_some() { None } else { branch.map(str::to_string) },
+        worktree,
+        base: None,
+        name: how.name.map(str::trim).unwrap_or_default().chars().take(MAX_NAME).collect(),
+        kind,
+        custom_harness,
+        model,
+        effort,
+        starting_prompt: task.to_string(),
+    };
+    match created(req, WORKTREE_TIMEOUT).await? {
+        EntityId::Agent(id) => Ok(id),
+        other => bail!("nebula created {other:?}, not a session"),
+    }
 }
 
 /// `nebula-remote group adopt`: coordinate a session started some other way.
@@ -1109,7 +1253,11 @@ pub async fn adopt(group: &Group, session: &str) -> Result<()> {
     if agent.role == AgentRole::Orchestrator {
         bail!("“{}” is an orchestrator, not a worker", agent.name);
     }
-    let before = read_all()
+    let all = read_all();
+    if let Some(led) = led_from(&all, agent.id.as_str()) {
+        bail!("“{}” leads the task “{}”: it isn't a worker", agent.name, led.name);
+    }
+    let before = all
         .into_iter()
         .find(|g| g.id != group.id && workers(&g.id).iter().any(|w| w == agent.id.as_str()));
     track(&group.id, agent.id.as_str())?;
@@ -1144,9 +1292,22 @@ pub struct NewTask<'a> {
     pub projects: &'a [String],
     pub color: Option<&'a str>,
     pub brief: &'a str,
+    /// The session running this leads it: no orchestrator is started.
+    pub lead: bool,
 }
 
-/// `nebula-remote task new`: a task orchestrator, started on its brief.
+/// The session running this, if it may lead a task.
+fn calling_leader(t: &Tree, groups: &[Group]) -> Result<AgentId> {
+    let id = nebula_core::env::non_empty(nebula_core::env::AGENT_ID)
+        .context("--lead makes the session that runs this the leader: run it from a nebula session")?;
+    let agent = t.agents.iter().find(|a| a.id.as_str() == id).with_context(|| format!("nebula has no session {id:?}"))?;
+    let project = t.project_of(agent).and_then(|p| t.projects.iter().find(|x| x.id == *p)).context("this session is in no project")?;
+    may_lead(groups, agent, &project.repo_path)?;
+    Ok(agent.id.clone())
+}
+
+/// `nebula-remote task new`: a task orchestrator, started on its brief, or
+/// (`--lead`) the calling session as the task's leader, told how to lead.
 /// The server picks its file up on its own.
 pub async fn new_task_cli(how: NewTask<'_>) -> Result<()> {
     let t = tree().await?;
@@ -1168,13 +1329,22 @@ pub async fn new_task_cli(how: NewTask<'_>) -> Result<()> {
         }
         scope.push(p.id.to_string());
     }
-    let taken: HashSet<String> = read_all().into_iter().filter_map(|g| g.color).collect();
+    let all = read_all();
+    let leader = if how.lead { Some(calling_leader(&t, &all)?) } else { None };
+    let taken: HashSet<String> = all.into_iter().filter_map(|g| g.color).collect();
     let brief = how.brief.trim();
-    if brief.is_empty() {
+    if brief.is_empty() && leader.is_none() {
         bail!("say what the task is: it's the new orchestrator's first prompt");
     }
-    let mut task = new_task(how.name, scope, elsewhere, how.color, Some(brief), &taken)?;
+    let mut task = new_task(how.name, scope, elsewhere, how.color, Some(brief), &taken, leader.as_ref().map(AgentId::as_str))?;
     let members = t.members(&task);
+    if leader.is_some() {
+        println!("this session leads the task “{}” ({}) now, color {}", task.name, task.id, task.color.as_deref().map(colors::describe).unwrap_or_default());
+        print_scope(&task, &members);
+        println!("news of its workers is typed here between your turns, as {GROUP_TAG} messages\n");
+        print!("{}", rules(&task));
+        return Ok(());
+    }
     let agent = match start(&task, &members).await {
         Ok(agent) => agent,
         Err(e) => {
@@ -1186,6 +1356,12 @@ pub async fn new_task_cli(how: NewTask<'_>) -> Result<()> {
     save_task(&task)?;
     let color = task.color.as_deref().map(colors::describe).unwrap_or_default();
     println!("started the task orchestrator “{}” ({}), session {agent}, color {color}", task.name, task.id);
+    print_scope(&task, &members);
+    println!("talk to it with `nebula orchestrator send {agent} \"...\"`; if Claude asks it to trust its folder, the user answers that in nebula");
+    Ok(())
+}
+
+fn print_scope(task: &Group, members: &[Member]) {
     match task.scope() {
         None => println!("it may work in any project"),
         Some(_) => {
@@ -1194,8 +1370,6 @@ pub async fn new_task_cli(how: NewTask<'_>) -> Result<()> {
             println!("it keeps to {}", members.iter().map(|m| m.name.clone()).chain(there).collect::<Vec<_>>().join(", "));
         }
     }
-    println!("talk to it with `nebula orchestrator send {agent} \"...\"`; if Claude asks it to trust its folder, the user answers that in nebula");
-    Ok(())
 }
 
 #[derive(Serialize)]
@@ -1209,6 +1383,8 @@ struct TaskView {
     remote_workers: Vec<String>,
     orchestrator: Option<String>,
     status: Option<&'static str>,
+    /// `orchestrator` is an ordinary session that leads it.
+    lead: bool,
     workers: Vec<WorkerView>,
 }
 
@@ -1234,6 +1410,7 @@ pub async fn list_tasks_cli(json: bool) -> Result<()> {
                 remote_workers: remote_workers(&task.id).into_iter().map(|w| w.session).collect(),
                 orchestrator: orchestrator.map(|a| a.id.to_string()),
                 status: orchestrator.map(|a| a.status.as_str()),
+                lead: task.lead,
                 workers: t.worker_views(&task.id),
                 id: task.id,
                 name: task.name,
@@ -1252,6 +1429,7 @@ pub async fn list_tasks_cli(json: bool) -> Result<()> {
         let scope = if v.projects.is_empty() { "any project".to_string() } else { v.projects.join(", ") };
         let color = v.color.as_deref().map(colors::describe).unwrap_or_default();
         let who = match (&v.orchestrator, v.status) {
+            (Some(id), Some(status)) if v.lead => format!("led by session {id} {status}"),
             (Some(id), Some(status)) => format!("orchestrator {id} {status}"),
             _ => "no orchestrator running".to_string(),
         };
@@ -1282,6 +1460,7 @@ mod tests {
             color: None,
             brief: None,
             remote: Vec::new(),
+            lead: false,
         }
     }
 
@@ -1318,6 +1497,65 @@ mod tests {
         assert!(md.contains("Keep to these projects") && md.contains("| a p i | Mac Mini | `a p i@mac-mini` |"), "{md}");
         assert!(kept.contains("| api | `p1` | `/home/u/api` | `main` |"), "{kept}");
         assert_eq!(project_name(&task("t1", &[])), "T1 (task)");
+    }
+
+    fn agent(id: &str, role: &str, archived: bool) -> Agent {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "worktree_id": "w1", "name": id, "status": "finished", "archived": archived,
+            "status_changed_at": 1, "session_id": null, "role": role, "sort_order": 0, "alive": false,
+        }))
+        .unwrap()
+    }
+
+    fn led(id: &str, by: &str) -> Group {
+        Group { orchestrator: Some(by.into()), lead: true, ..task(id, &[]) }
+    }
+
+    #[test]
+    fn a_leader_gets_the_rules_without_the_orchestrators_own() {
+        let orchestrator = guidance(TASK_MD, false);
+        let leader = guidance(TASK_MD, true);
+        for text in [&orchestrator, &leader] {
+            assert!(!text.contains("<!--"), "{text}");
+            for shared in ["nebula-remote task spawn --project", "## How to run the task", "## Work on another machine", "## Rules"] {
+                assert!(text.contains(shared), "{shared}");
+            }
+            assert_eq!(text.matches("```").count(), 2);
+        }
+        assert!(orchestrator.starts_with("# Task orchestrator\n") && orchestrator.contains("\n@task.md\n"));
+        assert!(orchestrator.contains("You don't write code") && orchestrator.contains("nebula orchestrator review") && orchestrator.contains("## Voice"));
+        assert!(leader.starts_with("# Leading a task\n"));
+        // Nothing it can't do, and no file it doesn't have.
+        for not in ["write code", "nebula orchestrator send", "nebula orchestrator list", "`review`", "task.md", "[voice]"] {
+            assert!(!leader.contains(not), "{not}");
+        }
+        let rules = rules(&led("t1", "A1"));
+        assert!(rules.contains("## The task: T1\n\n> Fix the\n> login\n"), "{rules}");
+    }
+
+    #[test]
+    fn a_led_task_has_its_session_or_nobody() {
+        let (boss, other, gone) = (agent("A1", "worker", false), agent("O1", "orchestrator", false), agent("A1", "worker", true));
+        let find = |g: &Group, agents: &[&Agent]| find_orchestrator(g, &[], &[], agents).map(|a| a.id.to_string());
+        assert_eq!(find(&led("t1", "A1"), &[&other, &boss]).as_deref(), Some("A1"));
+        assert_eq!(find(&led("t1", "A1"), &[&other, &gone]), None);
+        // Only a task marked so: any other needs a real orchestrator.
+        assert_eq!(find(&Group { lead: false, ..led("t1", "A1") }, &[&boss]), None);
+        // Kept in its file, and left out of every other task's.
+        let json = serde_json::to_string(&led("t1", "A1")).unwrap();
+        assert!(serde_json::from_str::<Group>(&json).unwrap().lead);
+        assert!(!serde_json::to_string(&task("t1", &[])).unwrap().contains("lead"));
+    }
+
+    #[test]
+    fn only_a_free_ordinary_session_may_lead() {
+        let app = Path::new("/home/u/app");
+        let tasks = [led("t1", "A1")];
+        assert!(may_lead(&tasks, &agent("A2", "worker", false), app).is_ok());
+        assert!(may_lead(&tasks, &agent("A1", "worker", false), app).is_err());
+        assert!(may_lead(&[], &agent("A2", "worker", true), app).is_err());
+        assert!(may_lead(&[], &agent("O1", "orchestrator", false), app).is_err());
+        assert!(may_lead(&[], &agent("A2", "worker", false), &folder("t9")).is_err());
     }
 
     #[test]

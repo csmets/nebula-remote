@@ -1237,6 +1237,7 @@ impl Hub {
                         .filter(|w| tree.agents.get(&AgentId::from(w.clone())).is_some_and(|a| !a.archived) || there.contains_key(w))
                         .collect(),
                     remote: g.remote,
+                    lead: g.lead,
                     id: g.id,
                     name: g.name,
                 }
@@ -1325,6 +1326,9 @@ struct GroupView {
     workers: Vec<String>,
     /// A task's projects on linked machines.
     remote: Vec<groups::Remote>,
+    /// Its orchestrator is an ordinary session that leads it, with a place
+    /// of its own on the map.
+    lead: bool,
 }
 
 #[derive(Serialize)]

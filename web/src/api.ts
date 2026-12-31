@@ -345,7 +345,13 @@ export interface Group {
   workers: string[];
   /** A task's projects on machines linked to the one it's on. */
   remote?: RemoteProject[];
+  /** Its `orchestrator` is an ordinary session that leads the task from its
+   * own project. An older server doesn't say. */
+  lead?: boolean;
 }
+
+/** The task an ordinary session leads, if it does. */
+export const taskLedBy = (tree: Tree, agentId: string) => tree.groups.find((g) => g.lead && g.orchestrator === agentId);
 
 export interface RemoteProject {
   /** The machine's id, on the machine the task is on. */

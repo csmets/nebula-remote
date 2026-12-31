@@ -148,7 +148,7 @@ export function buildGroups(tree: Tree, nodes: ProjectNode[]): GroupNode[] {
 }
 
 /** The group a session belongs to on the map: as its orchestrator, which
- * has no card of its own. */
+ * has no card of its own. A session that leads a task does. */
 export function groupOfOrchestrator(tree: Tree, agentId: string): Group | undefined {
-  return tree.groups.find((g) => g.orchestrator === agentId);
+  return tree.groups.find((g) => g.orchestrator === agentId && !g.lead);
 }
