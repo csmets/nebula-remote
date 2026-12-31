@@ -46,7 +46,16 @@ export function TasksView({
     .map((group) => ({ group, workers: workersOf(all, group), shown: workersOf(rows, group) }))
     .filter((l) => l.group.kind === "task" || l.workers.length > 0);
   const visible = filtering ? lanes.filter((l) => l.shown.length > 0) : lanes;
-  const loose = rows.filter((r) => !r.team && r.heat !== "idle");
+  const others = rows.filter((r) => !r.team && r.heat !== "idle");
+  const loose = others.filter((r) => !r.agent.led_by);
+  // Theirs is another machine's task: it has no lane here, only its name.
+  const away = new Map<string, Row[]>();
+  for (const row of others) {
+    const by = row.agent.led_by;
+    if (!by) continue;
+    const name = `${by.task}, on ${by.machine}`;
+    away.set(name, [...(away.get(name) ?? []), row]);
+  }
 
   const card = (row: Row, withProject = false) => (
     <Card
@@ -101,6 +110,15 @@ export function TasksView({
               </button>
             )}
           </div>
+        </section>
+      ))}
+      {filtering && visible.length === 0 && others.length === 0 && (
+        <p className="py-5 text-sm text-muted">No tasks, and no sessions with anything going on, in what the filter shows.</p>
+      )}
+      {[...away].map(([name, led]) => (
+        <section key={name} className="space-y-3 py-5">
+          <h2 className="text-sm font-semibold break-words">{name}</h2>
+          <div className={COLUMNS}>{led.map((row) => card(row, true))}</div>
         </section>
       ))}
       {loose.length > 0 && (
