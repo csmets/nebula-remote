@@ -4,16 +4,22 @@
 //! own `/effort` picker, as someone at the keyboard would. Not
 //! `/effort <level>`: that also makes the level the default for every new
 //! session, and the picker has a key for "this session only". The switch
-//! counts from Claude's next request, in the middle of a turn too, and is
-//! gone when the session is started again.
+//! counts from Claude's next request, in the middle of a turn too.
+//!
+//! Claude forgets it when its process ends, and that's often: nebula stops
+//! a session nobody looks at after a few idle minutes, and resumes it with
+//! `--effort` and the level it was made with. So the level is also kept as
+//! the session's own in nebula's store ([`keep`]).
 
 use crate::launch;
 use crate::screen::{self, Conflict, Live, BACKSPACE, ENTER, ESC};
-use anyhow::{bail, Result};
-use nebula_core::{Agent, AgentId, AgentKind};
+use anyhow::{bail, Context, Result};
+use nebula_core::{paths, Agent, AgentId, AgentKind};
 use parking_lot::Mutex;
+use rusqlite::{params, Connection, OpenFlags};
 use serde::Serialize;
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -144,8 +150,9 @@ fn mark(line: &str) -> Option<(usize, usize, usize)> {
     (before + after >= 10).then_some((mark - before, mark, mark + after))
 }
 
-/// Puts a session on `level`, for as long as it runs; one that isn't
-/// running is started first. Nothing is typed over a question or a draft.
+/// Puts a session on `level`, now and whenever it's started again; one that
+/// isn't running is started first. Nothing is typed over a question or a
+/// draft.
 pub async fn switch(id: &AgentId, level: &str) -> Result<()> {
     let _typing = screen::typing(id).await;
     let mut live = Live::attach_ready(id).await?;
@@ -164,7 +171,29 @@ pub async fn switch(id: &AgentId, level: &str) -> Result<()> {
         SWITCHED.lock().insert(id.clone(), (level.to_string(), now));
     }
     live.detach().await;
-    result
+    result?;
+    let (session, to) = (id.clone(), level.to_string());
+    let kept = tokio::task::spawn_blocking(move || keep(&paths::db_path(), &session, &to)).await?;
+    kept.map_err(|e| {
+        tracing::warn!(agent = %id, error = format!("{e:#}"), "couldn't keep the session's effort");
+        Conflict(format!("switched to {level}, but couldn't save it — the session goes back when it's next restarted")).into()
+    })
+}
+
+/// Makes `level` the one nebula starts the session with. nebula has no
+/// request for this, but reads the session's row afresh at every start, and
+/// does the same itself when a Codex session's effort is switched. Only ever
+/// this column of this row: the store is nebula's, so it's never created
+/// here, and one that has changed shape is an error.
+fn keep(store: &Path, id: &AgentId, level: &str) -> Result<()> {
+    let db = Connection::open_with_flags(store, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        .context("opening nebula's store")?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    let changed = db.execute("UPDATE agents SET effort = ?2 WHERE id = ?1", params![id.as_str(), level])?;
+    if changed != 1 {
+        bail!("nebula's store has no such session");
+    }
+    Ok(())
 }
 
 async fn pick(live: &mut Live, level: &str, opened: &mut bool) -> Result<()> {
@@ -252,6 +281,42 @@ mod tests {
         assert_eq!(switched(Some(&last), Some(90)).as_deref(), Some("max"));
         assert_eq!(switched(Some(&last), Some(110)), None);
         assert_eq!(switched(None, Some(90)), None);
+    }
+
+    #[test]
+    fn keeps_the_level_for_the_next_start() {
+        let dir = std::env::temp_dir().join(format!("nebula-remote-test-effort-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("nebula.db");
+        let id = |id: &str| AgentId::from(id.to_string());
+
+        // Not there: an error, and not made.
+        assert!(keep(&path, &id("a"), "high").is_err());
+        assert!(!path.exists());
+
+        // nebula has it open too, as its daemon does.
+        let nebula = Connection::open(&path).unwrap();
+        nebula
+            .execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE agents (id TEXT PRIMARY KEY, model TEXT, effort TEXT);
+                 INSERT INTO agents VALUES ('a', 'opus', 'xhigh'), ('b', 'opus', NULL);",
+            )
+            .unwrap();
+        keep(&path, &id("a"), "high").unwrap();
+        let rows: Vec<(String, String, Option<String>)> = nebula
+            .prepare("SELECT id, model, effort FROM agents ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(rows, [("a".into(), "opus".into(), Some("high".into())), ("b".into(), "opus".into(), None)]);
+
+        assert!(keep(&path, &id("' OR 1=1 --"), "low").is_err());
+        drop(nebula);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
