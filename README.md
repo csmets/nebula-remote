@@ -74,8 +74,12 @@ working, and the chat notes it.
 
 - **This chat only.** Your default for new sessions stays as it is (typing
   `/effort high` changes that too).
-- **Until the session is started again.** Then it's back on the level nebula
-  starts it with. Picking a level for a session that isn't running wakes it.
+- **It sticks.** nebula stops idle sessions and resumes them later; the
+  session comes back on the level you picked. (nebula has no request for
+  this, so the level is written to the session's row in nebula's own
+  database.) Picking a level for a session that isn't running wakes it. A
+  level picked with `/effort` in the terminal still goes back when the
+  session is next restarted.
 - **Nothing is typed over your work.** With a question open, or an unsent
   message in the session's own prompt on the computer, it says so instead.
 
